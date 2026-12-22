@@ -1,0 +1,4 @@
+pkg/
+.blood/
+out/
+*-bin

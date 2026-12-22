@@ -1,0 +1,171 @@
+namespace blotion
+
+/// A colour as video stores it: BT.709, limited range.
+@derive(Copy, Eq)
+pub struct Ink { pub y: u8, pub u: u8, pub v: u8 }
+
+/// `rgb` is 0xRRGGBB.
+pub fn ink(rgb: u32) -> Ink {
+    let r = ((rgb >> 16) & 255).to_f64() / 255.0
+    let g = ((rgb >> 8) & 255).to_f64() / 255.0
+    let b = (rgb & 255).to_f64() / 255.0
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    Ink { y: (16.5 + 219.0 * y).to_u8(), u: (128.5 + 224.0 * (b - y) / 1.8556).to_u8(), v: (128.5 + 224.0 * (r - y) / 1.5748).to_u8() }
+}
+
+/// One picture in planar 4:2:0, the layout decoders give and encoders want. Both sides are even.
+pub struct Frame { pub w: u64, pub h: u64, pub px: Vec<u8> }
+
+pub fn bytes_of(w: u64, h: u64) -> u64 { w * h * 3 / 2 }
+
+pub fn Frame.new(w: u64, h: u64) -> Frame requires w % 2 == 0 && h % 2 == 0 {
+    Frame { w, h, px: std.Vec.filled<u8>(bytes_of(w, h), 0u8) }
+}
+
+/// Where the two colour planes start.
+fn Frame.at_u(f: Frame) -> u64 { f.w * f.h }
+fn Frame.at_v(f: Frame) -> u64 { f.w * f.h * 5 / 4 }
+
+fn fill(mut d: [u8], v: u8) { for x in mut d { x = v } }
+
+/// Paints the whole picture.
+pub fn Frame.clear(mut f: Frame, c: Ink) {
+    let a = f.at_u()
+    let b = f.at_v()
+    let n = f.px.len()
+    fill(mut f.px.items.slice_mut(0, a), c.y)
+    fill(mut f.px.items.slice_mut(a, b), c.u)
+    fill(mut f.px.items.slice_mut(b, n), c.v)
+}
+
+/// Whole pixels, from the top left. Kept even by `Box.even`, so colour lines up with light.
+@derive(Copy, Eq)
+pub struct Box { pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+
+pub fn Box.even(b: Box) -> Box { Box { x: b.x / 2 * 2, y: b.y / 2 * 2, w: b.w / 2 * 2, h: b.h / 2 * 2 } }
+fn Box.half(b: Box) -> Box { Box { x: b.x / 2, y: b.y / 2, w: b.w / 2, h: b.h / 2 } }
+
+/// A placement that can sit between pixels.
+@derive(Copy)
+pub struct Place { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// Working memory for `Frame.clip`, kept between frames so nothing is allocated while rendering.
+pub struct Scratch { ix: Vec<u32>, fx: Vec<u16>, a: Vec<u16>, b: Vec<u16>, corners: Vec<u8> }
+
+pub fn Scratch.new() -> Scratch { Scratch { ix: [], fx: [], a: [], b: [], corners: [] } }
+
+/// One source row squeezed or stretched to the output's columns, 8 fraction bits kept.
+@overflow(wrap)
+fn across(row: [u8], ix: [u32], fx: [u16], mut out: [u16]) requires ix.len == out.len && fx.len == out.len {
+    for i in 0..out.len {
+        let s = ix[i].to_u64()
+        let f = fx[i].to_u32()
+        out[i] = (row[s].to_u32() * (256 - f) + row[s + 1].to_u32() * f).to_u16()
+    }
+}
+
+/// Two such rows blended into one line of the picture.
+@overflow(wrap)
+fn down(a: [u16], b: [u16], g: u32, mut out: [u8]) requires a.len == out.len && b.len == out.len {
+    let k = 256 - g
+    for i in 0..out.len { out[i] = ((a[i].to_u32() * k + b[i].to_u32() * g + 32768) >> 16).to_u8() }
+}
+
+/// Splits a source position into a whole sample and 256ths, staying inside `n` samples.
+fn split(p: f64, n: u64) -> (u64, u32) {
+    let top = (n - 2).to_f64()
+    if p <= 0.0 { return (0, 0) }
+    if p >= top + 1.0 { return (n - 2, 256) }
+    let i = std.f64.floor(p)
+    (i.to_u64(), ((p - i) * 256.0).to_u32())
+}
+
+/// Bilinear, plane by plane. Output sample `i` reads source position `i * step + from`.
+fn plane(src: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, box: Box, sx: f64, x0: f64, sy: f64, y0: f64, mut s: Scratch) {
+    s.ix.clear()
+    s.fx.clear()
+    for i in 0..box.w {
+        let (at, part) = split((box.x + i).to_f64() * sx + x0, sw)
+        s.ix.push(at.to_u32())
+        s.fx.push(part.to_u16())
+    }
+    while s.a.len() < box.w { s.a.push(0); s.b.push(0) }
+    let none = std.u64.MAX
+    let in_a = none
+    let in_b = none
+    for j in 0..box.h {
+        let (row, g) = split((box.y + j).to_f64() * sy + y0, sh)
+        // Rows come in order, so the lower row of one line is often the upper row of the next.
+        if in_a != row {
+            if in_b == row { std.mem.swap(mut s.a, mut s.b); in_a = row; in_b = none }
+            else { across(src[row * sw..(row + 1) * sw], s.ix.view_of(), s.fx.view_of(), mut s.a.items.slice_mut(0, box.w)); in_a = row }
+        }
+        if in_b != row + 1 { across(src[(row + 1) * sw..(row + 2) * sw], s.ix.view_of(), s.fx.view_of(), mut s.b.items.slice_mut(0, box.w)); in_b = row + 1 }
+        let at = (box.y + j) * dw + box.x
+        down(s.a.view_of()[0..box.w], s.b.view_of()[0..box.w], g, mut dst[at..at + box.w])
+    }
+}
+
+/// How much of the pixel at (`x`, `y`) lies inside a corner of `r`, 0 to 255. Distances from the box's edges.
+fn corner(x: u64, y: u64, r: f64) -> u32 {
+    let dx = r - x.to_f64() - 0.5
+    let dy = r - y.to_f64() - 0.5
+    if dx <= 0.0 || dy <= 0.0 { return 255 }
+    let c = r - std.f64.sqrt(dx * dx + dy * dy) + 0.5
+    if c <= 0.0 { 0 } else if c >= 1.0 { 255 } else { (c * 255.0).to_u32() }
+}
+
+/// Copies the four corner blocks out, or mixes them back in where the corner is round.
+@overflow(wrap)
+fn corners(mut d: [u8], dw: u64, b: Box, r: f64, mut keep: Vec<u8>, save: bool) {
+    let n = std.f64.ceil(r).to_u64()
+    if save { keep.clear() }
+    let at: u64 = 0
+    for j in 0..n {
+        for i in 0..n {
+            let cov = corner(i, j, r)
+            for q in 0..4u64 {
+                let x = if q % 2 == 0 { b.x + i } else { b.x + b.w - 1 - i }
+                let y = if q < 2 { b.y + j } else { b.y + b.h - 1 - j }
+                let p = y * dw + x
+                if save { keep.push(d[p]) } else {
+                    d[p] = ((d[p].to_u32() * cov + keep[at].to_u32() * (255 - cov) + 127) / 255).to_u8()
+                    at += 1
+                }
+            }
+        }
+    }
+}
+
+/// Draws footage: all of `src` laid over `to`, cut to `box` with corners of `radius`.
+pub fn Frame.clip(mut f: Frame, src: [u8], sw: u64, sh: u64, to: Place, box: Box, radius: f64, mut s: Scratch) requires sw >= 4 && sh >= 4 {
+    let b = box.even()
+    let c = b.half()
+    let kx = sw.to_f64() / to.w
+    let ky = sh.to_f64() / to.h
+    let a = f.at_u()
+    let e = f.at_v()
+    let n = f.px.len()
+    let sa = sw * sh
+    let se = sa * 5 / 4
+    let bx = (0.5 - to.x) * kx - 0.5
+    let by = (0.5 - to.y) * ky - 0.5
+    let cx = bx / 2.0
+    // Colour sits level with light sideways and halfway between two lines downwards.
+    let cy = ((1.0 - to.y) * ky - 1.0) / 2.0
+    let w = f.w
+    let round = radius > 0.5
+    {
+        let d = f.px.items.slice_mut(0, a)
+        if round { corners(mut d, w, b, radius, mut s.corners, true) }
+        plane(src[0..sa], sw, sh, mut d, w, b, kx, bx, ky, by, mut s)
+        if round { corners(mut d, w, b, radius, mut s.corners, false) }
+    }
+    for q in 0..2u64 {
+        let d = if q == 0 { f.px.items.slice_mut(a, e) } else { f.px.items.slice_mut(e, n) }
+        let from = if q == 0 { src[sa..se] } else { src[se..sa * 3 / 2] }
+        if round { corners(mut d, w / 2, c, radius / 2.0, mut s.corners, true) }
+        plane(from, sw / 2, sh / 2, mut d, w / 2, c, kx, cx, ky, cy, mut s)
+        if round { corners(mut d, w / 2, c, radius / 2.0, mut s.corners, false) }
+    }
+}

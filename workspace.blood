@@ -1,0 +1,16 @@
+Workspace {
+    members: [
+        "blotion",
+        "examples/titles",
+        "examples/footage",
+        "pkg/ui",
+        "pkg/motion",
+        "pkg/abi",
+        "pkg/ui/authority",
+        "pkg/ui/doc",
+        "pkg/ui/handoff",
+        "pkg/ui/render_plan",
+        "pkg/ui/tokens",
+        "pkg/verify",
+    ]
+}

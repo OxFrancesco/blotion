@@ -1,0 +1,6 @@
+/// A slow zoom into a clip, in a rounded frame. `footage info CLIP` or `footage draw FROM TO CLIP`.
+Package {
+    name: "footage"
+    entry: "footage.main"
+    deps: [Dep { name: "blotion" }, Dep { name: "motion" }]
+}

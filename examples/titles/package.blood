@@ -1,0 +1,6 @@
+/// Words and shapes, no footage. `titles info FONT` or `titles draw FROM TO FONT`.
+Package {
+    name: "titles"
+    entry: "titles.main"
+    deps: [Dep { name: "blotion" }, Dep { name: "ui", allow_ffi: true }, Dep { name: "motion" }]
+}

@@ -1,0 +1,18 @@
+namespace blotion
+
+/// Rounds half up, like JavaScript's `Math.round`.
+pub fn round(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
+
+/// Remotion's `interpolate`, clamped at both ends: `x` along rising `keys`, eased within each span.
+pub fn track(x: f64, keys: [f64], vals: [f64], e: motion.Ease) -> f64 {
+    let n = keys.len()
+    if n == 0 { return 0.0 }
+    if x <= keys[0] { return vals[0] }
+    for i in 1..n {
+        if x < keys[i] {
+            let u = (x - keys[i - 1]) / (keys[i] - keys[i - 1])
+            return vals[i - 1] + (vals[i] - vals[i - 1]) * motion.ease_at(e, u.to_f32()).to_f64()
+        }
+    }
+    vals[n - 1]
+}

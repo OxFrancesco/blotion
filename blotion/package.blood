@@ -1,0 +1,8 @@
+/// `blotion`: video from code, drawn in the video's own colour format. A frame is a pure function of its number.
+Package {
+    name: "blotion"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "motion" }
+    ]
+}

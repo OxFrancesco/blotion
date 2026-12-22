@@ -1,0 +1,18 @@
+namespace blotion
+
+test "round goes half up like JavaScript" {
+    assert blotion.round(2.5) == 3
+    assert blotion.round(-2.5) == -2
+    assert blotion.round(249.23) == 249
+}
+
+test "track clamps and hits its keys" {
+    let k: Vec<f64> = [0.0, 10.0, 30.0]
+    let v: Vec<f64> = [1.0, 2.0, 0.0]
+    let e = motion.Ease.Bezier { x1: 0.77, y1: 0.0, x2: 0.175, y2: 1.0 }
+    assert blotion.track(-5.0, k.view_of(), v.view_of(), e) == 1.0
+    assert blotion.track(10.0, k.view_of(), v.view_of(), e) == 2.0
+    assert blotion.track(99.0, k.view_of(), v.view_of(), e) == 0.0
+    let mid = blotion.track(5.0, k.view_of(), v.view_of(), e)
+    assert mid > 1.4 && mid < 1.6
+}

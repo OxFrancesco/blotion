@@ -1,0 +1,47 @@
+namespace blotion
+
+/// Footage behind a stretch of the video. `start` is where it begins in the file, in seconds.
+pub struct Source { pub path: str, pub start: f64, pub w: u64, pub h: u64 }
+
+/// Frames `from` up to `to`. A cut is where one segment ends and the next begins.
+pub struct Segment { pub from: u64, pub to: u64, pub clip: Option<Source> }
+
+pub struct Reel { pub w: u64, pub h: u64, pub fps: u64, pub segments: Vec<Segment> }
+
+pub struct Refused { why: str }
+
+/// What the `blotion` command asks a program first: the size, then every segment, tab separated.
+pub fn Reel.describe(r: Reel) -> str {
+    let out = "size\t${r.w}\t${r.h}\t${r.fps}\n"
+    for s in r.segments {
+        match s.clip {
+            .Some(c) => out.push("segment\t${s.from}\t${s.to}\t${c.start}\t${c.path}\n")
+            .None => out.push("segment\t${s.from}\t${s.to}\n")
+        }
+    }
+    out
+}
+
+fn Reel.find(r: Reel, n: u64) -> u64 fails { Refused } {
+    for i in 0..r.segments.len() { if n >= r.segments[i].from && n < r.segments[i].to { return i } }
+    fail Refused { why: "frame $n is in no segment" }
+}
+
+/// Draws frames `from` up to `to`, all in one segment, to stdout. Footage arrives on stdin, one picture a frame.
+/// `draw` gets the canvas, the footage (empty without any), the frame number and working memory.
+pub fn Reel.pump(r: Reel, from: u64, to: u64, draw: (mut Frame, [u8], u64, mut Scratch) -> ()) needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let ix = r.find(from)?
+    if to <= from || to > r.segments[ix].to { fail Refused { why: "frames $from to $to cross a cut" } }
+    let f = Frame.new(r.w, r.h)
+    let scratch = Scratch.new()
+    let size = if r.segments[ix].clip is .Some(c) { bytes_of(c.w, c.h) } else { 0 }
+    let pic = std.bytes.Bytes.with_capacity(size)
+    for n in from..to {
+        pic.clear()
+        while pic.len() < size {
+            if std.sys.Stdio.read_in_max(mut pic, size - pic.len())? == 0 { fail Refused { why: "the footage ran out at frame $n" } }
+        }
+        draw(mut f, pic.view_of(), n, mut scratch)
+        std.sys.Stdio.write_out(f.px.view_of())?
+    }
+}

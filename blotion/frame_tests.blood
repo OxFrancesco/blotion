@@ -1,0 +1,54 @@
+namespace blotion
+
+test "white, black and red land on their video values" {
+    assert ink(0xffffff) == Ink { y: 235, u: 128, v: 128 }
+    assert ink(0x000000) == Ink { y: 16, u: 128, v: 128 }
+    assert ink(0xff0000).v == 240
+}
+
+test "footage at its own size comes through untouched" {
+    let f = Frame.new(16, 16)
+    let src: Vec<u8> = [(i * 7 % 251).to_u8() for i in 0..bytes_of(16, 16)]
+    let s = Scratch.new()
+    f.clip(src.view_of(), 16, 16, Place { x: 0.0, y: 0.0, w: 16.0, h: 16.0 }, Box { x: 0, y: 0, w: 16, h: 16 }, 0.0, mut s)
+    for i in 0..src.len() { assert f.px[i] == src[i] }
+}
+
+test "a flat clip stays flat at any zoom, and leaves the rest alone" {
+    let f = Frame.new(32, 32)
+    f.clear(Ink { y: 16, u: 128, v: 128 })
+    let src: Vec<u8> = [90u8 for _ in 0..bytes_of(16, 16)]
+    let s = Scratch.new()
+    f.clip(src.view_of(), 16, 16, Place { x: 1.3, y: -4.7, w: 40.0, h: 40.0 }, Box { x: 8, y: 8, w: 16, h: 16 }, 0.0, mut s)
+    assert f.px[8 * 32 + 8] == 90 && f.px[23 * 32 + 23] == 90
+    assert f.px[7 * 32 + 8] == 16 && f.px[24 * 32 + 23] == 16
+}
+
+test "round corners show what was there" {
+    let f = Frame.new(32, 32)
+    f.clear(Ink { y: 16, u: 128, v: 128 })
+    let src: Vec<u8> = [200u8 for _ in 0..bytes_of(16, 16)]
+    let s = Scratch.new()
+    f.clip(src.view_of(), 16, 16, Place { x: 0.0, y: 0.0, w: 32.0, h: 32.0 }, Box { x: 0, y: 0, w: 32, h: 32 }, 8.0, mut s)
+    assert f.px[0] == 16 && f.px[31] == 16 && f.px[31 * 32] == 16
+    assert f.px[16 * 32 + 16] == 200 && f.px[16] == 200
+}
+
+test "a stamp moved out of its box is gone" {
+    let f = Frame.new(16, 16)
+    f.clear(Ink { y: 16, u: 128, v: 128 })
+    let s = Stamp { w: 4, h: 4, mask: [255u8 for _ in 0..16u64] }
+    f.stamp(s, 4, 4, 4.0, ink(0xffffff))
+    assert f.px[4 * 16 + 4] == 16
+    f.stamp(s, 4, 4, 2.0, ink(0xffffff))
+    assert f.px[5 * 16 + 4] == 16 && f.px[6 * 16 + 4] == 235
+}
+
+test "a rounded box fills its middle and spares its corners" {
+    let f = Frame.new(32, 32)
+    f.clear(Ink { y: 16, u: 128, v: 128 })
+    f.rect(Box { x: 4, y: 4, w: 24, h: 24 }, 8.0, ink(0xffffff), 1.0)
+    assert f.px[16 * 32 + 16] == 235 && f.px[4 * 32 + 4] == 16 && f.px[4 * 32 + 16] == 235
+    f.rect(Box { x: 4, y: 4, w: 24, h: 24 }, 0.0, ink(0x000000), 0.5)
+    assert f.px[16 * 32 + 16] > 120 && f.px[16 * 32 + 16] < 130
+}
