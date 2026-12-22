@@ -1,8 +1,10 @@
 # Blotion
 
-Make videos with code, in [Blood](https://github.com/anomalyco/blood). A frame is a function of its number. No browser and no graphics card.
+A port of [Remotion](https://www.remotion.dev) to [Blood](https://github.com/anomalyco/blood). Make videos with code, where a frame is a function of its number. It rendered our test reel 13 times faster than Remotion, with no browser and no graphics card.
 
-> Early and small. Blood itself is pre-alpha, and Blotion is pinned to Blood 0.0.19.
+> Early and small: it ports Remotion's core idea and a few of its building blocks, not its whole API, and it doesn't run Remotion projects. Blood itself is pre-alpha, and Blotion is pinned to Blood 0.0.19.
+>
+> Unofficial. Blotion isn't affiliated with or endorsed by Remotion, and contains none of its code.
 
 ## Speed
 
@@ -35,6 +37,18 @@ blood build titles.main -o out/titles
 
 [`examples/titles`](examples/titles/main.blood) is words and shapes. [`examples/footage`](examples/footage/main.blood) zooms into a clip.
 
+## Coming from Remotion
+
+| Remotion | Blotion |
+|---|---|
+| `<Composition>` | `Reel` |
+| `<Sequence>` | `Segment`, for stretches that follow each other |
+| `useCurrentFrame()` | The frame number passed to your `draw` |
+| `interpolate()` with `Easing.bezier()` | `track()` with `motion.Ease.Bezier` |
+| `<OffthreadVideo>` | `Source` and `Frame.clip` |
+| Text in a `<div>` | `Setter.set`, then `Frame.stamp` |
+| `npx remotion render` | `./blotion.sh render` |
+
 ## How a video is written
 
 Describe the video as segments, then draw any frame when asked:
@@ -49,7 +63,7 @@ fn draw(mut f: blotion.Frame, line: blotion.Stamp, n: u64) {
 
 | | |
 |---|---|
-| `track` | A value over time between keyframes, eased, like Remotion's `interpolate` |
+| `track` | A value over time between keyframes, eased |
 | `Frame.clip` | Footage placed anywhere, zoomed, cut to a box with round corners |
 | `Frame.rect` | A filled box with round corners and opacity |
 | `Setter.set`, `Frame.stamp` | A line of text, set once and then moved |
