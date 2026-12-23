@@ -1,0 +1,89 @@
+namespace teaching
+
+/// How the board gets onto the picture. It takes (`u`, `v`, `n`, 1), metres right, down and out of the board, to (X, Y, W), and
+/// the pixel is (X / W, Y / W). Twelve numbers, row by row, like the camera files.
+@derive(Copy)
+pub struct ChalkView { pub m: [f64; 12] }
+
+/// Straight on: the board's top left corner lands on (`x`, `y`) and a metre is `scale` pixels. `away` is how far off the viewer
+/// stands, in metres, which only shows in things that stick out, such as the chalk.
+pub fn ChalkView.flat(x: f64, y: f64, scale: f64, away: f64) -> ChalkView {
+    // What sticks out grows around the middle of a 1920 by 1080 picture.
+    let q = -1.0 / away
+    ChalkView { m: [scale, 0.0, 960.0 * q, x, 0.0, scale, 540.0 * q, y, 0.0, 0.0, q, 1.0] }
+}
+
+/// Through a 3x4 camera, for the board of the shared scene: 4.2 by 1.4 metres in the plane y = 0, its centre at (0, 0, 1.65).
+pub fn ChalkView.board(p: [f64; 12]) -> ChalkView { ChalkView.wall(p, [-2.1, 0.0, 2.35], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]) }
+
+/// Through a 3x4 camera, for any flat surface. `from` is where (0, 0) is, and `right` and `down` are the ways `u` and `v` run, one metre long.
+pub fn ChalkView.wall(p: [f64; 12], from: [f64; 3], right: [f64; 3], down: [f64; 3]) -> ChalkView {
+    let out: [f64; 3] = [down[1] * right[2] - down[2] * right[1], down[2] * right[0] - down[0] * right[2], down[0] * right[1] - down[1] * right[0]]
+    let m: [f64; 12] = [0.0; 12]
+    for r in 0..3u64 {
+        let q = r * 4
+        for k in 0..3u64 {
+            m[q] += p[q + k] * right[k]
+            m[q + 1] += p[q + k] * down[k]
+            m[q + 2] += p[q + k] * out[k]
+            m[q + 3] += p[q + k] * from[k]
+        }
+        m[q + 3] += p[q + 3]
+    }
+    ChalkView { m }
+}
+
+/// The pixel of a point `n` metres out from the board.
+pub fn ChalkView.at(c: ChalkView, u: f64, v: f64, n: f64) -> (f64, f64) {
+    let m = c.m
+    let w = m[8] * u + m[9] * v + m[10] * n + m[11]
+    ((m[0] * u + m[1] * v + m[2] * n + m[3]) / w, (m[4] * u + m[5] * v + m[6] * n + m[7]) / w)
+}
+
+/// Whether a point is in front of the camera.
+fn ChalkView.sees(c: ChalkView, u: f64, v: f64) -> bool { c.m[8] * u + c.m[9] * v + c.m[11] > 0.0001 }
+
+/// How pixels move with metres around a point: across for u and v, then down for u and v.
+fn ChalkView.slopes(c: ChalkView, u: f64, v: f64) -> [f64; 4] {
+    let m = c.m
+    let w = m[8] * u + m[9] * v + m[11]
+    let (x, y) = c.at(u, v, 0.0)
+    [(m[0] - x * m[8]) / w, (m[1] - x * m[9]) / w, (m[4] - y * m[8]) / w, (m[5] - y * m[9]) / w]
+}
+
+/// Pixels to a metre around a point.
+pub fn ChalkView.scale(c: ChalkView, u: f64, v: f64) -> f64 { let j = c.slopes(u, v); std.f64.sqrt(std.f64.abs(j[0] * j[3] - j[1] * j[2])) }
+
+/// The way back, from pixels to metres on the board. `.None` when the board is seen from its edge.
+fn ChalkView.back(c: ChalkView) -> Option<blotion.Matrix> {
+    let m = c.m
+    blotion.Matrix { a: m[0], b: m[1], c: m[3], d: m[4], e: m[5], f: m[7], g: m[8], h: m[9], i: m[11] }.back()
+}
+
+/// Everything the view depends on, for `Frame.custom`.
+pub fn ChalkView.notes(c: ChalkView) -> [f64; 12] { c.m }
+
+/// A camera file: one 3x4 matrix a frame, starting at frame `from`.
+pub struct ChalkCamera { pub from: u64, pub frames: Vec<[f64; 12]> }
+
+pub fn ChalkCamera.load(path: str) -> ChalkCamera needs { std.sys.Fs } fails { blotion.Refused } {
+    let s = std.sys.Fs.read_text(path) catch { _ => fail blotion.Refused { why: "cannot read camera $path" } }
+    ChalkCamera.parse(s)?
+}
+pub fn ChalkCamera.parse(s: str) -> ChalkCamera fails { blotion.Refused } {
+    let o = blotion.Options.parse(s)?
+    let c = ChalkCamera { from: o.num("from", 0.0).to_u64(), frames: [] }
+    if o.v.get_view("frames") is .Some(all) {
+        for i in 0..all.len() {
+            if all.at_view(i) is .Some(one) {
+                let m: [f64; 12] = [0.0; 12]
+                for k in 0..12u64 { if one.at_view(k) is .Some(x) { m[k] = std.num.parse_f64(x.encode()) catch { _ => 0.0 } } }
+                c.frames.push(m)
+            }
+        }
+    }
+    if c.frames.len() == 0 { fail blotion.Refused { why: "this camera has no frames" } }
+    c
+}
+/// The camera of frame `n`. Before the first and after the last it stands still.
+pub fn ChalkCamera.at(c: ChalkCamera, n: u64) -> [f64; 12] { c.frames[std.num.min(if n > c.from { n - c.from } else { 0 }, c.frames.len() - 1)] }

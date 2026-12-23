@@ -1,0 +1,6 @@
+/// A chalk board that writes a title and draws a small diagram. Everything is drawn here, with no picture files. `board render OUT.mp4`.
+Package {
+    name: "board"
+    entry: "board.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }, Dep { name: "teaching" }]
+}

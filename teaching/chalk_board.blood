@@ -1,0 +1,94 @@
+namespace teaching
+
+/// A green board made from nothing, for videos without photographs or 3D pictures of one: the board, and the same board as if every
+/// bit of it were covered in chalk, under the same light. Use them the way a pair of 3D plates is used.
+pub struct ChalkBoard { pub plate: blotion.Pic, pub white: blotion.Pic, pub scale: f64 }
+
+/// How the made board looks.
+@derive(Copy)
+pub struct ChalkBoardLook {
+    pub green: u32 = 0x2f3a29
+    pub chalk: u32 = 0xf3ead8
+    /// Low sun through a window, from 0 to 1, and how dark the rest is.
+    pub sun: f64 = 1.0
+    pub dim: f64 = 0.40
+    /// How much old chalk is left from lessons before.
+    pub worn: f64 = 1.0
+    pub seed: u64 = 1
+}
+
+/// `wide` by `high` metres at `scale` pixels a metre. It takes about a second for 6 million pixels, so make it once.
+pub fn ChalkBoard.new(wide: f64, high: f64, scale: f64, look: ChalkBoardLook) -> ChalkBoard {
+    let w = (wide * scale).to_u64() / 2 * 2
+    let h = (high * scale).to_u64() / 2 * 2
+    let t = chalk_tile(look.seed + 3)
+    let old = ChalkMask.new(w, h)
+    if look.worn > 0.0 { old.lessons(wide, high, scale, look) }
+    let a: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    let b: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    let green = chalk_rgb(look.green)
+    let white = chalk_rgb(look.chalk)
+    for y in 0..h {
+        for x in 0..w {
+            let u = (x.to_f64() / scale).to_f32()
+            let v = (y.to_f64() / scale).to_f32()
+            let n = t.view_of()[0..65536]
+            // Fine grain, cloudy patches, and the long strokes of a wet cloth.
+            let fine = chalk_noise(n, u * 520.0, v * 260.0)
+            let cloud = chalk_noise(n, u * 2.1 + 9.0, v * 2.7 + 4.0) * 0.6 + chalk_noise(n, u * 6.3, v * 5.1 + 40.0) * 0.4
+            let cloth = chalk_noise(n, u * 1.1 + v * 0.5 + 20.0, v * 46.0 - u * 5.0) * 0.5 + chalk_noise(n, u * 2.3 + 60.0, v * 120.0) * 0.5
+            let tone = 1.0 + 0.05 * fine + 0.12 * cloud + 0.022 * cloth
+            let dust = (0.030 + 0.028 * cloud + 0.010 * cloth) * look.worn.to_f32() + old.a[y * w + x] * 0.30
+            let film = chalk_unit(dust)
+            let sun = chalk_window(u, v, wide.to_f32(), high.to_f32()) * look.sun.to_f32()
+            let edge = chalk_unit(1.15 - 0.75 * std.f32.sqrt((u / wide.to_f32() - 0.42) * (u / wide.to_f32() - 0.42) * 1.5 + (v / high.to_f32() - 0.45) * (v / high.to_f32() - 0.45) * 0.9))
+            let shade = look.dim.to_f32() * edge
+            let lr = shade * 0.96 + sun * 0.90 * edge
+            let lg = shade * 0.98 + sun * 0.74 * edge
+            let lb = shade * 0.90 + sun * 0.50 * edge
+            a.push(chalk_byte((green[0] * tone * (1.0 - film) + white[0] * film) * lr)); a.push(chalk_byte((green[1] * tone * (1.0 - film) + white[1] * film) * lg)); a.push(chalk_byte((green[2] * tone * (1.0 - film) + white[2] * film) * lb)); a.push(255)
+            // Chalk in the shade still catches the light of the room, more than the dark board does.
+            let sky = 0.70 * chalk_unit(0.35 + 0.8 * edge)
+            b.push(chalk_byte(white[0] * (sky * 0.93 + sun * 0.34 * edge))); b.push(chalk_byte(white[1] * (sky + sun * 0.26 * edge))); b.push(chalk_byte(white[2] * (sky * 1.10 + sun * 0.10 * edge))); b.push(255)
+        }
+    }
+    ChalkBoard { plate: blotion.Pic.of_rgba(w, h, a.view_of()), white: blotion.Pic.of_rgba(w, h, b.view_of()), scale }
+}
+
+fn chalk_rgb(c: u32) -> [f32; 3] { [((c >> 16) & 255).to_f32() / 255.0, ((c >> 8) & 255).to_f32() / 255.0, (c & 255).to_f32() / 255.0] }
+fn chalk_byte(x: f32) -> u8 { (chalk_unit(x) * 255.0 + 0.5).to_u8() }
+
+/// Sunlight through a window with two bars across and one down, falling at a slant with soft edges.
+fn chalk_window(u: f32, v: f32, w: f32, h: f32) -> f32 {
+    let x = (u / w - 0.04) + 0.02 * (v / h)
+    let y = v / h - 0.10 - (u / w) * 0.50
+    let pane = chalk_ease(0.0, 0.05, x) * (1.0 - chalk_ease(0.60, 0.70, x)) * chalk_ease(-0.02, 0.04, y) * (1.0 - chalk_ease(0.72, 0.84, y))
+    let bars = 1.0 - chalk_ease(0.045, 0.028, std.f32.abs(x - 0.235)) - chalk_ease(0.045, 0.028, std.f32.abs(x - 0.44))
+    let rail = 1.0 - chalk_ease(0.075, 0.045, std.f32.abs(y - 0.34))
+    pane * chalk_unit(bars) * rail
+}
+
+/// Sums and words of lessons before, wiped but not gone.
+fn ChalkMask.lessons(mut m: ChalkMask, wide: f64, high: f64, scale: f64, look: ChalkBoardLook) {
+    let hand = ChalkHand.school()
+    let c = ChalkView.flat(0.0, 0.0, scale, 100.0)
+    let words: [str; 7] = ["x + 8 = 152", "water", "a, b, c", "7 × 6", "north", "√2", "1 + 2 + 3"]
+    let l = ChalkLines.new(high * 0.1, look.seed)
+    for i in 0..words.len() {
+        let size = high * (0.05 + 0.06 * chalk_dice(i, look.seed + 20))
+        let _ = l.text(hand, words[i], wide * (0.04 + 0.78 * chalk_dice(i, look.seed + 21)), high * (0.15 + 0.8 * chalk_dice(i, look.seed + 22)), size)
+    }
+    m.draw(l, ChalkLook { width: high * 0.0045, press: 0.62, opacity: 0.5 * look.worn, seed: look.seed }, c, 1.0e9)
+    let cloth = ChalkLines.new(high * 0.4, look.seed + 5)
+    cloth.scribble(0.0 - high * 0.1, 0.0 - high * 0.1, wide + high * 0.2, high * 1.2, high * 0.34)
+    m.wipe(cloth, ChalkWipe { width: high * 0.22, left: 0.35, smear: 0.5, seed: look.seed }, c, 1.0e9)
+}
+
+/// Lays the board on the frame at (`x`, `y`) with a metre `scale` pixels long, and gives back the view that puts chalk on it.
+pub fn ChalkBoard.show(b: ChalkBoard, mut f: blotion.Frame, x: f64, y: f64, scale: f64) -> ChalkView {
+    f.picture(b.plate, b.box(x, y, scale), blotion.Look {})
+    ChalkView.flat(x, y, scale, 1920.0 / scale * 1.4)
+}
+/// The white plate at the same place, for `ChalkMask.show`.
+pub fn ChalkBoard.lit(b: ChalkBoard, mut f: blotion.Frame, x: f64, y: f64, scale: f64) -> blotion.Frame { let g = f.open_solid(); g.clear(blotion.ink(0)); g.picture(b.white, b.box(x, y, scale), blotion.Look {}); g }
+fn ChalkBoard.box(b: ChalkBoard, x: f64, y: f64, scale: f64) -> blotion.Place { let k = scale / b.scale; blotion.Place { x, y, w: b.plate.w.to_f64() * k, h: b.plate.h.to_f64() * k } }

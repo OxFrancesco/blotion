@@ -1,0 +1,247 @@
+namespace teaching
+
+/// How a cloth or a wiper cleans.
+@derive(Copy)
+pub struct ChalkWipe {
+    /// How wide the cleaned track is, in metres.
+    pub width: f64
+    /// How much of the chalk stays, and how much is smeared into a pale haze.
+    pub left: f64 = 0.07
+    pub smear: f64 = 0.30
+    pub seed: u64 = 1
+}
+
+const CHALK_COARSE: u64 = 32
+
+/// Wipes what's on the mask along `path`, up to second `now`. Draw what's wiped first, and what's written later after it.
+pub fn ChalkMask.wipe(mut m: ChalkMask, path: ChalkLines, k: ChalkWipe, c: ChalkView, now: f64) {
+    if path.at.len() < 2 || now <= 0.0 || m.used.x1 <= m.used.x0 { return }
+    let haze = m.coarse()
+    m.shape(path, c, k.width / 2.0, 1.12, -1.0, now, false, k.seed)
+    let b = m.box
+    if b.x1 <= b.x0 { return }
+    let cw = m.w / CHALK_COARSE + 2
+    m.used = m.used.with(b)
+    let seed = (k.seed % 50).to_f32() * 4.7
+    let left = k.left.to_f32()
+    let smear = k.smear.to_f32()
+    for y in b.y0..b.y1 {
+        for x in b.x0..b.x1 {
+            let i = y * m.w + x
+            let near = m.near[i]
+            if near <= CHALK_FAR { continue }
+            m.near[i] = CHALK_FAR
+            let edge = chalk_unit((near + 0.06) * 9.0)
+            if edge <= 0.0 { continue }
+            // Streaks run along the wipe: fine ones from the cloth's weave, wide ones from how it was held.
+            let s = m.side[i]
+            let a = m.along[i]
+            let fine = chalk_noise(m.tile.view_of()[0..65536], a * 0.55 + seed, s * 34.0 + 9.0)
+            let wide = chalk_noise(m.tile.view_of()[0..65536], a * 0.22 + 50.0 + seed, s * 7.0 + 71.0)
+            let streak = chalk_unit(0.42 + 0.42 * fine + 0.42 * wide)
+            let keep = left * (0.3 + 1.6 * streak)
+            let fx = x.to_f32() / 32.0
+            let fy = y.to_f32() / 32.0
+            let cx = fx.to_u64()
+            let cy = fy.to_u64()
+            let gx = fx - cx.to_f32()
+            let gy = fy - cy.to_f32()
+            let q = cy * cw + cx
+            let there = (haze[q] * (1.0 - gx) + haze[q + 1] * gx) * (1.0 - gy) + (haze[q + cw] * (1.0 - gx) + haze[q + cw + 1] * gx) * gy
+            let pale = smear * there * (0.25 + 1.1 * streak)
+            // A little of what was pushed along gathers at the edge.
+            let ridge = chalk_unit(1.0 - std.f32.abs(near - 0.02) * 22.0) * there * 0.35 * chalk_unit(0.5 + fine)
+            let was = m.a[i]
+            let lit = m.b[i]
+            let after = was * keep + (pale + ridge) * (1.0 - was * keep)
+            m.a[i] = was + (after - was) * edge
+            m.b[i] = lit + (after - lit) * edge
+        }
+    }
+}
+
+/// How much chalk there is around each point of a coarse grid, spread out so it can be smeared.
+fn ChalkMask.coarse(m: ChalkMask) -> Vec<f32> {
+    let cw = m.w / CHALK_COARSE + 2
+    let ch = m.h / CHALK_COARSE + 2
+    let g: Vec<f32> = Vec.filled<f32>(cw * ch, 0.0f32)
+    // Every other pixel each way is enough for an average.
+    let y = m.used.y0 / 2 * 2
+    while y < m.used.y1 {
+        let x = m.used.x0 / 2 * 2
+        while x < m.used.x1 { g[(y + 16) / 32 * cw + (x + 16) / 32] += m.a[y * m.w + x]; x += 2 }
+        y += 2
+    }
+    for pass in 0..4u64 {
+        let o = g.clone()
+        let across = pass % 2 == 0
+        for y in 0..ch {
+            for x in 0..cw {
+                let i = y * cw + x
+                let before = if across { if x > 0 { o[i - 1] } else { 0.0 } } else { if y > 0 { o[i - cw] } else { 0.0 } }
+                let after = if across { if x + 1 < cw { o[i + 1] } else { 0.0 } } else { if y + 1 < ch { o[i + cw] } else { 0.0 } }
+                g[i] = o[i] * 0.4 + (before + after) * 0.3
+            }
+        }
+    }
+    for x in mut g { x = chalk_unit(x * 0.0086) }
+    g
+}
+
+/// The wiper: a block with felt under it, `long` by `wide` by `deep` metres, turned by `turn` degrees. `wood` is how warm its colour is.
+@derive(Copy)
+pub struct ChalkWiper { pub long: f64 = 0.15, pub wide: f64 = 0.055, pub deep: f64 = 0.03, pub turn: f64 = 12.0, pub sun: [f64; 3] = [1.0, 0.30, 0.55], pub shadow: f64 = 0.8, pub opacity: f64 = 1.0, pub wood: f64 = 1.0 }
+
+pub fn ChalkMask.wiper(mut m: ChalkMask, c: ChalkView, p: ChalkPen, k: ChalkWiper) {
+    if k.opacity <= 0.0 || !c.sees(p.u, p.v) { return }
+    let (s, q) = std.f64.sin_cos(k.turn * blotion.PI / 180.0)
+    let sides: [(f64, f64); 4] = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+    let at: Vec<(f64, f64)> = []
+    for e in sides { at.push((p.u + e.0 * k.long * q - e.1 * k.wide * s, p.v + e.0 * k.long * s + e.1 * k.wide * q)) }
+    let low = p.up
+    let high = p.up + k.deep
+    // Its shadow is the box pushed along the light.
+    if k.shadow > 0.0 && k.sun[2] > 0.0 {
+        let (su, sv) = (k.sun[0] / k.sun[2], k.sun[1] / k.sun[2])
+        let all: Vec<(f64, f64)> = []
+        for e in at { all.push(c.at(e.0 + su * low, e.1 + sv * low, 0.0)); all.push(c.at(e.0 + su * high, e.1 + sv * high, 0.0)) }
+        m.sheet(chalk_hull(all), k.shadow * k.opacity, 0.0, 0.0, 1.6, 0.0)
+    }
+    // The sides turned to us, then the top.
+    for i in 0..4u64 {
+        let j = (i + 1) % 4
+        let a = c.at(at[i].0, at[i].1, low)
+        let b = c.at(at[j].0, at[j].1, low)
+        let d = c.at(at[i].0, at[i].1, high)
+        let e = c.at(at[j].0, at[j].1, high)
+        if (b.0 - a.0) * (d.1 - a.1) - (d.0 - a.0) * (b.1 - a.1) <= 0.0 { continue }
+        m.sheet([a, b, e, d], k.opacity, if i % 2 == 0 { 0.36 } else { 0.28 }, 0.05, 0.8, k.wood)
+    }
+    let top: Vec<(f64, f64)> = []
+    for e in at { top.push(c.at(e.0, e.1, high)) }
+    m.sheet(top, k.opacity, 0.60, 0.07, 0.8, k.wood)
+}
+
+/// The outline around points.
+fn chalk_hull(p: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let o: Vec<(f64, f64)> = []
+    if p.len() < 3 { return o }
+    let first: u64 = 0
+    for i in 1..p.len() { if p[i].0 < p[first].0 { first = i } }
+    let now = first
+    for _ in 0..p.len() {
+        o.push(p[now])
+        let to = (now + 1) % p.len()
+        for i in 0..p.len() {
+            if (p[to].0 - p[now].0) * (p[i].1 - p[now].1) - (p[to].1 - p[now].1) * (p[i].0 - p[now].0) < 0.0 { to = i }
+        }
+        now = to
+        if now == first { break }
+    }
+    o
+}
+
+/// A flat shape without dents, in one lightness with some grain.
+fn ChalkMask.sheet(mut m: ChalkMask, p: Vec<(f64, f64)>, cover: f64, light: f64, grain: f64, soft: f64, warm: f64) {
+    let n = p.len()
+    if n < 3 { return }
+    let (x0, y0, x1, y1) = (1.0e18f64, 1.0e18f64, -1.0e18f64, -1.0e18f64)
+    let area: f64 = 0.0
+    for i in 0..n {
+        let a = p[i]
+        let b = p[(i + 1) % n]
+        x0 = std.num.min(x0, a.0); y0 = std.num.min(y0, a.1); x1 = std.num.max(x1, a.0); y1 = std.num.max(y1, a.1)
+        area += a.0 * b.1 - b.0 * a.1
+    }
+    if std.f64.abs(area) < 0.01 { return }
+    let turn: f64 = if area > 0.0 { 1.0 } else { -1.0 }
+    let .Some(b) = m.cut(x0 - soft, y0 - soft, x1 + soft, y1 + soft) else { return }
+    m.used = m.used.with(b)
+    let all = m.w * m.h
+    if warm > 0.0 { if m.warm.len() == 0 { m.warm = Vec.filled<f32>(all, 0.0f32) }; m.warmed = m.warmed.with(b) }
+    for y in b.y0..b.y1 {
+        for x in b.x0..b.x1 {
+            let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let inside: f64 = 1.0e9
+            for i in 0..n {
+                let a = p[i]
+                let q = p[(i + 1) % n]
+                let long = std.f64.hypot(q.0 - a.0, q.1 - a.1)
+                if long > 0.0001 { inside = std.num.min(inside, ((q.0 - a.0) * (py - a.1) - (q.1 - a.1) * (px - a.0)) / long * turn) }
+            }
+            let c = chalk_clip(inside / soft + 0.5) * cover
+            if c <= 0.0 { continue }
+            let l = if grain > 0.0 { light + grain * chalk_noise(m.tile.view_of()[0..65536], ((px - x0) * 0.35).to_f32(), ((py - y0) * 0.08).to_f32()).to_f64() } else { light }
+            if warm > 0.0 { let i = y * m.w + x; m.warm[i] = m.warm[i] + (warm.to_f32() - m.warm[i]) * c.to_f32() }
+            chalk_over(mut m.a.items.slice_mut(0, all), mut m.b.items.slice_mut(0, all), y * m.w + x, c.to_f32(), l.to_f32())
+        }
+    }
+}
+
+/// Writing that lets go of the board and runs down as dust, in columns.
+@derive(Copy)
+pub struct ChalkFall {
+    /// The width of a column in metres, and how fast it falls, in metres a second each second.
+    pub column: f64
+    pub fall: f64
+    /// Seconds until the last column has let go, and until one is gone.
+    pub spread: f64 = 0.8
+    pub life: f64 = 1.6
+    pub seed: u64 = 1
+}
+
+/// Lets everything on the mask fall. `age` is seconds since it began: before 0 nothing happens, and in the end the board is clean.
+pub fn ChalkMask.fall(mut m: ChalkMask, k: ChalkFall, c: ChalkView, age: f64) {
+    if age <= 0.0 || m.used.x1 <= m.used.x0 { return }
+    let .Some(back) = c.back() else { return }
+    let w = m.w
+    let h = m.h
+    let b = m.used
+    let (x0, x1, y0) = (b.x0, b.x1, b.y0)
+    let level = (b.y0 + b.y1).to_f64() / 2.0
+    let (cu, cv) = back.at((x0 + x1).to_f64() / 2.0, level)
+    let scale = c.scale(cu, cv)
+    m.used = ChalkBox { x0, x1, y0, y1: h }
+    let held: Vec<f32> = Vec.filled<f32>(w, 0.0f32)
+    let drop: Vec<f32> = Vec.filled<f32>(w, 0.0f32)
+    let stay: Vec<f32> = Vec.filled<f32>(w, 1.0f32)
+    let gone: Vec<f32> = Vec.filled<f32>(w, 0.0f32)
+    let long: Vec<f32> = Vec.filled<f32>(w, 0.0f32)
+    let fine: Vec<f32> = Vec.filled<f32>(w, 0.0f32)
+    for x in x0..x1 {
+        let (u, _) = back.at(x.to_f64() + 0.5, level)
+        let col = std.f64.floor(u / k.column)
+        let i = (col + 65536.0).to_u64()
+        // The middle of a column lets go before its sides, which gives it a round top.
+        let off = 2.0 * (u / k.column - col) - 1.0
+        let mine = age - chalk_dice(i, k.seed) * k.spread - off * off * 0.10
+        if mine <= 0.0 { continue }
+        let fast = k.fall * (0.7 + 0.6 * chalk_dice(i, k.seed + 1))
+        drop[x] = (fast * mine * mine / 2.0 * scale).to_f32()
+        stay[x] = chalk_clip(1.0 - mine / (k.life * 0.45)).to_f32()
+        gone[x] = (chalk_clip(1.0 - mine / k.life) * chalk_clip(mine * 8.0)).to_f32()
+        // How far the dust is drawn out: about what separates slow grains from fast ones.
+        long[x] = std.f64.exp(-1.0 / std.num.max(1.0, fast * mine * mine * 0.35 * scale)).to_f32()
+        fine[x] = chalk_clip(0.56 + 0.68 * chalk_swing(x, k.seed + 2)).to_f32()
+    }
+    let was = m.a.clone()
+    for y in y0..h {
+        for x in x0..x1 {
+            let d = drop[x]
+            if d <= 0.0 { continue }
+            let i = y * w + x
+            let high = y.to_f32() - d * 0.4
+            let src = if high >= y0.to_f32() { was[high.to_u64() * w + x] } else { 0.0 }
+            let load = held[x] * long[x] + src * (1.0 - long[x])
+            held[x] = load
+            let grit = chalk_noise(m.tile.view_of()[0..65536], x.to_f32() * 0.7, (y.to_f32() - d) * 0.16)
+            let fallen = chalk_unit(load * 2.6 * fine[x] * (0.65 + 0.9 * grit)) * gone[x]
+            // What's left goes in patches, thin places first.
+            let hold = chalk_noise(m.tile.view_of()[0..65536], x.to_f32() * 0.23 + 5.0, y.to_f32() * 0.11 + 8.0)
+            let rest = was[i] * chalk_unit(stay[x] * 2.4 - 0.7 + hold * 0.7)
+            let a = rest + fallen * (1.0 - rest)
+            m.a[i] = a
+            m.b[i] = a * 0.97
+        }
+    }
+}

@@ -3,6 +3,7 @@ Workspace {
         "blotion",
         "teaching",
         "teaching/examples",
+        "teaching/examples/board",
         "examples/titles",
         "examples/footage",
         "examples/gallery",
