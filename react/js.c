@@ -3,13 +3,19 @@
 //
 // The engine has a stack of its own. When a script needs the size of an element it stops half-way, Blood lays the page out, and it goes on.
 #define _GNU_SOURCE
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fts.h>
+#include <limits.h>
 #include <spawn.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -64,6 +70,48 @@ static int run_jobs(void) {
 #define ARG_STR(v, i) const char *v = JS_ToCString(ctx, argv[i]); if (!v) return JS_EXCEPTION
 #define FN(name) static JSValue name(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 
+// ---- what a script may touch: it reads in the project's folders and writes in the cache, whatever it asks for
+
+static char **reads, *cache_dir, *public_dir; static size_t n_reads;
+static void add_read(const char *p) { reads = realloc(reads, (n_reads + 1) * sizeof *reads); size_t n = strlen(p); while (n && p[n - 1] == '/') n--; reads[n_reads++] = dup_n((const uint8_t *)p, n); }
+// Blood names them before any script runs. `what`: 0 a folder or file to read, 1 the cache, 2 the public folder.
+void rjs_allow(uint32_t what, const uint8_t *path, size_t n) {
+  char *p = dup_n(path, n), r[PATH_MAX];
+  add_read(p); if (realpath(p, r) && strcmp(p, r)) add_read(r);
+  if (what == 1) cache_dir = p; else if (what == 2) public_dir = p; else free(p);
+}
+// Hidden files, such as .env and what's in .git, are nobody's pictures.
+static bool listed(const char *p) {
+  for (size_t i = 0; i < n_reads; i++) {
+    size_t n = strlen(reads[i]);
+    if (strncmp(p, reads[i], n) || (p[n] && p[n] != '/')) continue;
+    if (!p[n] || (strrchr(p + n, '/')[1] != '.' && !strstr(p + n, "/.git/"))) return true;
+  }
+  return false;
+}
+// A link that lies in the project counts as part of it, so footage can stay on another disk.
+static bool may_read(const char *p) {
+  size_t n = strlen(p); char r[PATH_MAX];
+  if (*p != '/') return false;
+  if (!strstr(p, "/../") && !(n > 2 && !strcmp(p + n - 3, "/..")) && listed(p)) return true;
+  if (realpath(p, r) && listed(r)) return true;
+  // Said once a file, for the first few.
+  static char *told[5]; int i = 0; struct stat s;
+  while (i < 5 && told[i] && strcmp(told[i], p)) i++;
+  if (i < 5 && !told[i] && !stat(p, &s) && S_ISREG(s.st_mode)) { told[i] = strdup(p); fprintf(stderr, "blotion: %s is outside the project's folders, so its code can't read it. To allow that, name the folder in BLOTION_READ\n", p); }
+  return false;
+}
+// The plain name of a file straight in the cache, or null. `kind` is what it has to start with.
+static const char *cached(const char *p, const char *kind) {
+  size_t n = cache_dir ? strlen(cache_dir) : 0;
+  if (!n || strncmp(p, cache_dir, n) || p[n] != '/') return NULL;
+  p += n + 1;
+  if (!isalnum((unsigned char)*p) || strlen(p) > 200 || strncmp(p, kind, strlen(kind))) return NULL;
+  for (const char *c = p; *c; c++) if (!isalnum((unsigned char)*c) && !strchr("._-", *c)) return NULL;
+  return p;
+}
+static FILE *write_new(const char *p) { int d = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644); return d < 0 ? NULL : fdopen(d, "wb"); }
+
 static uint8_t *slurp(const char *p, size_t *n) {
   FILE *f = fopen(p, "rb");
   struct stat s;
@@ -75,9 +123,9 @@ static uint8_t *slurp(const char *p, size_t *n) {
 }
 static void *free_ab(JSRuntime *r, void *o, void *p, size_t n) { if (n) return realloc(p, n); free(p); return NULL; }
 
-FN(js_read_text) { ARG_STR(p, 0); size_t n; uint8_t *b = slurp(p, &n); JSValue v = b ? JS_NewStringLen(ctx, (char *)b, n) : JS_NULL; free(b); JS_FreeCString(ctx, p); return v; }
-FN(js_read_bytes) { ARG_STR(p, 0); size_t n; uint8_t *b = slurp(p, &n); JS_FreeCString(ctx, p); return b ? JS_NewArrayBuffer(ctx, b, n, 0, free_ab, NULL, false) : JS_NULL; }
-FN(js_exists) { ARG_STR(p, 0); struct stat s; int r = stat(p, &s); JS_FreeCString(ctx, p); return JS_NewInt32(ctx, r ? 0 : S_ISDIR(s.st_mode) ? 2 : 1); }
+FN(js_read_text) { ARG_STR(p, 0); size_t n; uint8_t *b = may_read(p) ? slurp(p, &n) : NULL; JSValue v = b ? JS_NewStringLen(ctx, (char *)b, n) : JS_NULL; free(b); JS_FreeCString(ctx, p); return v; }
+FN(js_read_bytes) { ARG_STR(p, 0); size_t n; uint8_t *b = may_read(p) ? slurp(p, &n) : NULL; JS_FreeCString(ctx, p); return b ? JS_NewArrayBuffer(ctx, b, n, 0, free_ab, NULL, false) : JS_NULL; }
+FN(js_exists) { ARG_STR(p, 0); struct stat s; int r = !may_read(p) || stat(p, &s); JS_FreeCString(ctx, p); return JS_NewInt32(ctx, r ? 0 : S_ISDIR(s.st_mode) ? 2 : 1); }
 
 static const uint8_t *bytes_of(JSContext *ctx, JSValueConst v, size_t *n) {
   size_t off, len, el, whole;
@@ -93,8 +141,9 @@ static const uint8_t *bytes_of(JSContext *ctx, JSValueConst v, size_t *n) {
 FN(js_write_bytes) {
   ARG_STR(p, 0);
   size_t n; const uint8_t *b = bytes_of(ctx, argv[1], &n);
-  char t[4096]; snprintf(t, sizeof t, "%s.%d", p, getpid());
-  FILE *f = b ? fopen(t, "wb") : NULL;
+  if (!cached(p, "")) { JS_FreeCString(ctx, p); return JS_FALSE; }
+  char t[PATH_MAX]; snprintf(t, sizeof t, "%s.%d", p, getpid());
+  FILE *f = b ? write_new(t) : NULL;
   int ok = f && fwrite(b, 1, n, f) == n;
   if (f && fclose(f)) ok = 0;
   ok = ok && !rename(t, p);
@@ -102,13 +151,8 @@ FN(js_write_bytes) {
   return JS_NewBool(ctx, ok);
 }
 
-// Runs a program with a list of arguments, no shell, and gives back what it prints. Null when it fails.
-FN(js_run) {
-  int64_t n = 0;
-  JSValue l = JS_GetPropertyStr(ctx, argv[0], "length"); JS_ToInt64(ctx, &n, l); JS_FreeValue(ctx, l);
-  if (n < 1 || n > 60) return JS_NULL;
-  char *a[64] = {0};
-  for (int i = 0; i < n; i++) { JSValue v = JS_GetPropertyUint32(ctx, argv[0], i); const char *s = JS_ToCString(ctx, v); a[i] = strdup(s ? s : ""); if (s) JS_FreeCString(ctx, s); JS_FreeValue(ctx, v); }
+// Runs one of the two programs below with a list of arguments, no shell, and gives back what it prints. Null when it fails. Scripts can't call it.
+static char *run(char **a, size_t *size) {
   int fd[2]; pid_t pid; int st = 1; char *b = NULL; size_t len = 0, cap = 0;
   if (!pipe2(fd, O_CLOEXEC)) {
     posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
@@ -117,15 +161,77 @@ FN(js_run) {
     int bad = posix_spawnp(&pid, a[0], &fa, NULL, a, environ);
     posix_spawn_file_actions_destroy(&fa); close(fd[1]);
     if (!bad) {
-      for (;;) { if (len + 65536 > cap) b = realloc(b, cap = cap * 2 + 65536); ssize_t r = read(fd[0], b + len, 65536); if (r < 0 && errno == EINTR) continue; if (r <= 0) break; len += r; }
+      for (;;) { if (len + 65537 > cap) b = realloc(b, cap = cap * 2 + 65537); ssize_t r = read(fd[0], b + len, 65536); if (r < 0 && errno == EINTR) continue; if (r <= 0) break; len += r; }
       while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     }
     close(fd[0]);
   }
-  for (int i = 0; i < n; i++) free(a[i]);
-  JSValue v = st == 0 ? JS_NewStringLen(ctx, b ? b : "", len) : JS_NULL;
-  free(b);
+  if (st || !b) { free(b); return NULL; }
+  b[len] = 0; *size = len;
+  return b;
+}
+
+// fetch(address, file in the cache, headers): curl gets a page from the web. The headers are a list of "Name: value".
+FN(js_fetch) {
+  ARG_STR(u, 0); const char *p = JS_ToCString(ctx, argv[1]); if (!p) { JS_FreeCString(ctx, u); return JS_EXCEPTION; }
+  bool ok = cached(p, "") && (!strncasecmp(u, "http://", 7) || !strncasecmp(u, "https://", 8));
+  char part[PATH_MAX]; snprintf(part, sizeof part, "%s.%d.part", p, getpid());
+  char *a[100] = {"curl", "-fsSL", "--globoff", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-o", part}; int n = 11, own = n;
+  int64_t many = 0; JSValue l = JS_GetPropertyStr(ctx, argv[2], "length"); JS_ToInt64(ctx, &many, l); JS_FreeValue(ctx, l);
+  if (many > 40) ok = false;
+  for (int i = 0; ok && i < many; i++) {
+    JSValue v = JS_GetPropertyUint32(ctx, argv[2], i); const char *s = JS_ToCString(ctx, v);
+    // curl reads a header that starts with @ from a file, so a name has to be a name.
+    size_t k = s ? strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") : 0;
+    if (!k || s[k] != ':' || strpbrk(s, "\r\n")) ok = false; else { a[n++] = "-H"; a[n++] = strdup(s); }
+    if (s) JS_FreeCString(ctx, s); JS_FreeValue(ctx, v);
+  }
+  if (ok) { a[n] = "--"; a[n + 1] = (char *)u; unlink(part); size_t size; char *b = run(a, &size); ok = b && !rename(part, p); free(b); if (!ok) unlink(part); }
+  for (int i = own; i < n; i += 2) free(a[i + 1]);
+  JS_FreeCString(ctx, u); JS_FreeCString(ctx, p);
+  return JS_NewBool(ctx, ok);
+}
+// fontMatch(family, weight as fontconfig counts, slanted): the file of a font on this computer, its family, and whether it holds a range of weights.
+FN(js_font_match) {
+  ARG_STR(s, 0); int32_t w = 80; JS_ToInt32(ctx, &w, argv[1]); int slant = JS_ToBool(ctx, argv[2]);
+  char q[600]; size_t k = 0;
+  for (const char *c = s; *c && k < 500; c++) { if (strchr("-:,\\=", *c)) q[k++] = '\\'; q[k++] = *c; }
+  snprintf(q + k, sizeof q - k, ":weight=%d%s", w, slant ? ":slant=100" : "");
+  JS_FreeCString(ctx, s);
+  char *a[] = {"fc-match", "-f", "%{file}\n%{family}\n%{variable}", "--", q, NULL}; size_t n; char *b = run(a, &n);
+  if (!b) return JS_NULL;
+  char *e = strchr(b, '\n'); if (e) { *e = 0; if (!listed(b)) add_read(b); *e = '\n'; }
+  JSValue v = JS_NewStringLen(ctx, b, n); free(b);
   return v;
+}
+// link(file, link-… in the cache): a second name for a file that can be read anyway.
+FN(js_link) {
+  ARG_STR(to, 0); const char *p = JS_ToCString(ctx, argv[1]); if (!p) { JS_FreeCString(ctx, to); return JS_EXCEPTION; }
+  char t[PATH_MAX]; snprintf(t, sizeof t, "%s.%d", p, getpid());
+  bool ok = cached(p, "link-") && may_read(to);
+  if (ok) { unlink(t); ok = !symlink(to, t) && !rename(t, p); }
+  JS_FreeCString(ctx, to); JS_FreeCString(ctx, p);
+  return JS_NewBool(ctx, ok);
+}
+static int by_name(const FTSENT **a, const FTSENT **b) { return strcmp((*a)->fts_name, (*b)->fts_name); }
+// The files of the public folder, a line for each: name, size and when it changed.
+FN(js_files) {
+  if (!public_dir) return JS_NewString(ctx, "");
+  char *at[] = {public_dir, NULL}, *b = NULL; size_t n = 0, skip = strlen(public_dir) + 1; FILE *o = open_memstream(&b, &n); FTS *f = fts_open(at, FTS_LOGICAL | FTS_NOCHDIR, by_name); FTSENT *e;
+  while (f && (e = fts_read(f))) if (e->fts_info == FTS_F) fprintf(o, "%s\t%lld\t%lld.%09ld\n", e->fts_path + skip, (long long)e->fts_statp->st_size, (long long)e->fts_statp->st_mtim.tv_sec, e->fts_statp->st_mtim.tv_nsec);
+  if (f) fts_close(f);
+  fclose(o); JSValue v = JS_NewStringLen(ctx, b, n); free(b);
+  return v;
+}
+// Takes away a canvas that Blood painted, once it has been read.
+FN(js_drop) { ARG_STR(p, 0); if (cached(p, "canvas-")) unlink(p); JS_FreeCString(ctx, p); return JS_UNDEFINED; }
+// Takes away the pictures this run made for single frames.
+static int own_pid;
+FN(js_tidy) {
+  char k[32]; snprintf(k, sizeof k, "px-%d-", own_pid); DIR *d = cache_dir ? opendir(cache_dir) : NULL; struct dirent *e;
+  while (d && (e = readdir(d))) if (!strncmp(e->d_name, k, strlen(k))) unlinkat(dirfd(d), e->d_name, 0);
+  if (d) closedir(d);
+  return JS_UNDEFINED;
 }
 
 // Straight RGBA as a QOI file (https://qoiformat.org, a public domain format). `flip` when the first row is the lowest, as OpenGL has it.
@@ -133,6 +239,7 @@ FN(js_write_qoi) {
   ARG_STR(p, 0);
   size_t n; const uint8_t *px = bytes_of(ctx, argv[1], &n); int32_t w, h;
   JS_ToInt32(ctx, &w, argv[2]); JS_ToInt32(ctx, &h, argv[3]); int flip = argc > 4 && JS_ToBool(ctx, argv[4]); int32_t how = 0; if (argc > 5) JS_ToInt32(ctx, &how, argv[5]);
+  if (!cached(p, "px-")) { JS_FreeCString(ctx, p); return JS_FALSE; }
   if (!px || w < 1 || h < 1 || (size_t)w * h * 4 > n) { JS_FreeCString(ctx, p); return JS_ThrowRangeError(ctx, "not enough pixels"); }
   int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip, int how);
   int r = rjs_write_qoi(p, px, w, h, flip, how);
@@ -172,7 +279,7 @@ int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip, int 
   }
   if (run) *o++ = 0xc0 | (run - 1);
   memcpy(o, "\0\0\0\0\0\0\0\1", 8); o += 8;
-  FILE *f = fopen(p, "wb");
+  FILE *f = write_new(p);
   int ok = f && fwrite(b, 1, o - b, f) == (size_t)(o - b);
   if (f && fclose(f)) ok = 0;
   free(b);
@@ -180,16 +287,7 @@ int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip, int 
 }
 
 FN(js_log) { ARG_STR(s, 0); fprintf(stderr, "%s\n", s); JS_FreeCString(ctx, s); return JS_UNDEFINED; }
-FN(js_now) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return JS_NewFloat64(ctx, t.tv_sec * 1e3 + t.tv_nsec / 1e6); }
 FN(js_jobs) { return JS_NewInt32(ctx, run_jobs()); }
-FN(js_eval) {
-  size_t n; const char *s = JS_ToCStringLen(ctx, &n, argv[0]);
-  if (!s) return JS_EXCEPTION;
-  const char *f = JS_ToCString(ctx, argv[1]);
-  JSValue v = JS_Eval(ctx, s, n, f ? f : "script", JS_EVAL_TYPE_GLOBAL);
-  JS_FreeCString(ctx, s); if (f) JS_FreeCString(ctx, f);
-  return v;
-}
 
 // Stops the script and hands a question to Blood.
 FN(js_ask) {
@@ -214,7 +312,8 @@ int32_t blot_covers(int64_t h, uint32_t c);
 
 static JSValue fail_native(JSContext *ctx) { char b[513]; b[blot_why((uint8_t *)b, 512)] = 0; return JS_ThrowInternalError(ctx, "%s", b); }
 
-FN(js_font) { ARG_STR(p, 0); int64_t h = blot_font_open((const uint8_t *)p, strlen(p)); JS_FreeCString(ctx, p); return h < 0 ? fail_native(ctx) : JS_NewInt64(ctx, h); }
+static JSValue outside_of(JSContext *ctx, const char *p) { JSValue v = JS_ThrowInternalError(ctx, "%s is outside the project's folders", p); JS_FreeCString(ctx, p); return v; }
+FN(js_font) { ARG_STR(p, 0); if (!may_read(p)) return outside_of(ctx, p); int64_t h = blot_font_open((const uint8_t *)p, strlen(p)); JS_FreeCString(ctx, p); return h < 0 ? fail_native(ctx) : JS_NewInt64(ctx, h); }
 FN(js_covers) { int64_t h; uint32_t c; JS_ToInt64(ctx, &h, argv[0]); JS_ToUint32(ctx, &c, argv[1]); return JS_NewBool(ctx, blot_covers(h, c) != 0); }
 FN(js_font_box) {
   int64_t h; double s, w, o[8] = {0};
@@ -238,7 +337,7 @@ FN(js_text_width) {
 }
 // A sound as stereo floats at 48000 a second.
 FN(js_sound) {
-  ARG_STR(p, 0);
+  ARG_STR(p, 0); if (!may_read(p)) return outside_of(ctx, p);
   int32_t rate = 48000; if (argc > 1) JS_ToInt32(ctx, &rate, argv[1]);
   int64_t h = blot_audio_open((const uint8_t *)p, strlen(p), (const uint8_t *)"", 0, 0, -1, rate);
   JS_FreeCString(ctx, p);
@@ -249,7 +348,7 @@ FN(js_sound) {
 }
 // What's in a media file, without decoding it.
 FN(js_probe) {
-  ARG_STR(p, 0);
+  ARG_STR(p, 0); if (!may_read(p)) { JS_FreeCString(ctx, p); return JS_NULL; }
   AVFormatContext *f = NULL;
   int e = avformat_open_input(&f, p, NULL, NULL);
   JS_FreeCString(ctx, p);
@@ -300,7 +399,8 @@ static int reel_step(Reel *r) {
   }
 }
 FN(js_pixels) {
-  ARG_STR(p, 0); double at = 0; if (argc > 1) JS_ToFloat64(ctx, &at, argv[1]);
+  ARG_STR(p, 0); if (!may_read(p)) { JS_FreeCString(ctx, p); return JS_NULL; }
+  double at = 0; if (argc > 1) JS_ToFloat64(ctx, &at, argv[1]);
   Reel *r = reel_open(p); JS_FreeCString(ctx, p);
   if (!r) return JS_NULL;
   // Backwards, or far ahead: from the keyframe before it.
@@ -336,11 +436,12 @@ static int start(void) {
   cx = JS_NewContext(rt);
   JSValue g = JS_GetGlobalObject(cx), n = JS_NewObject(cx);
   static const struct { const char *n; JSCFunction *f; int a; } all[] = {
-    {"readText", js_read_text, 1}, {"readBytes", js_read_bytes, 1}, {"writeBytes", js_write_bytes, 2}, {"exists", js_exists, 1}, {"writeQoi", js_write_qoi, 6}, {"pixels", js_pixels, 2}, {"run", js_run, 1}, {"log", js_log, 1}, {"now", js_now, 0},
-    {"jobs", js_jobs, 0}, {"evalScript", js_eval, 2}, {"ask", js_ask, 1}, {"font", js_font, 1}, {"covers", js_covers, 2}, {"fontBox", js_font_box, 3}, {"textWidth", js_text_width, 5}, {"sound", js_sound, 2}, {"probe", js_probe, 1}};
+    {"readText", js_read_text, 1}, {"readBytes", js_read_bytes, 1}, {"writeBytes", js_write_bytes, 2}, {"exists", js_exists, 1}, {"writeQoi", js_write_qoi, 6}, {"pixels", js_pixels, 2}, {"fetch", js_fetch, 3}, {"fontMatch", js_font_match, 3}, {"link", js_link, 2}, {"files", js_files, 0}, {"drop", js_drop, 1}, {"tidy", js_tidy, 0}, {"log", js_log, 1},
+    {"jobs", js_jobs, 0}, {"ask", js_ask, 1}, {"font", js_font, 1}, {"covers", js_covers, 2}, {"fontBox", js_font_box, 3}, {"textWidth", js_text_width, 5}, {"sound", js_sound, 2}, {"probe", js_probe, 1}};
   for (size_t i = 0; i < sizeof all / sizeof *all; i++) JS_SetPropertyStr(cx, n, all[i].n, JS_NewCFunction(cx, all[i].f, all[i].n, all[i].a));
-  JS_SetPropertyStr(cx, n, "pid", JS_NewInt32(cx, getpid()));
+  JS_SetPropertyStr(cx, n, "pid", JS_NewInt32(cx, own_pid = getpid()));
   rjs_gl_init(cx, n);
+  // js/native.js takes this away again before the project's own code runs.
   JS_SetPropertyStr(cx, g, "__native", n);
   JS_FreeValue(cx, g);
   return 0;

@@ -240,3 +240,105 @@ test "a page follows the frame's clock and the sheets it's given" {
         assert u.nodes[1].style.width.px == 75.0 && std.f64.abs(u.nodes[3].style.width.px - 25.0) < 0.001
     }
 }
+
+/// A 4 by 4 picture of one colour, as a QOI file.
+fn plain_qoi(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let o: Vec<u8> = ['q', 'o', 'i', 'f', 0, 0, 0, 4, 0, 0, 0, 4, 4, 0, 0xfe, r, g, b, 0xc0 | 14, 0, 0, 0, 0, 0, 0, 0, 1]
+    o
+}
+/// How bright a page is at (`x`, `y`), in video levels, from 16 to 235.
+fn seen_at(mut w: Web, src: str, now: f64, x: u64, y: u64) -> u8 needs { Native, std.sys.Fs } fails { Refused } {
+    let f = Frame.new(100, 100)
+    f.now = now
+    f.html(mut w, src)?
+    f.px[y * 100 + x]
+}
+fn shown(name: str) -> str { "<img src='$name' style='position:absolute;left:0;top:0;width:100px;height:100px'>" }
+const SVG: str = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' viewBox='0 0 100 100'>"
+
+test "an SVG file finds its pictures beside itself, not beside the page" {
+    provide { Native, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site/cards/deep")?
+        // The page's own folder holds a black one with the same name.
+        std.sys.Fs.write("/site/a.qoi", plain_qoi(0, 0, 0))?
+        std.sys.Fs.write("/site/cards/a.qoi", plain_qoi(255, 255, 255))?
+        std.sys.write_text("/site/cards/one.svg", "$SVG<image href='a.qoi' width='100' height='100'/></svg>")?
+        std.sys.write_text("/site/cards/deep/two.svg", "$SVG<image href='../one.svg' width='100' height='100'/></svg>")?
+        let w = Web.new()
+        w.root = "/site"
+        assert seen_at(mut w, shown("cards/one.svg"), 0.0, 50, 50)? > 230
+        assert seen_at(mut w, shown("cards/deep/two.svg"), 0.0, 50, 50)? > 230
+        assert seen_at(mut w, shown("a.qoi"), 0.0, 50, 50)? < 20
+        // Straight on the page, names count from the page's folder.
+        assert seen_at(mut w, "$SVG<image href='a.qoi' width='100' height='100'/></svg>", 0.0, 50, 50)? < 20
+    }
+}
+
+test "SVG files that show each other end, and look the same in any order" {
+    provide { Native, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ring/in")?
+        // Each fills its left half and shows the other in its right half.
+        std.sys.write_text("/ring/a.svg", "$SVG<rect width='50' height='100' fill='white'/><image href='in/b.svg' x='50' width='50' height='50'/></svg>")?
+        std.sys.write_text("/ring/in/b.svg", "$SVG<rect width='50' height='100' fill='#888'/><image href='../a.svg' x='50' width='50' height='50'/></svg>")?
+        std.sys.write_text("/ring/self.svg", "$SVG<rect width='50' height='100' fill='white'/><image href='self.svg' width='100' height='100'/></svg>")?
+        let w = Web.new()
+        w.root = "/ring"
+        assert seen_at(mut w, shown("a.svg"), 0.0, 10, 50)? > 230
+        assert seen_at(mut w, shown("a.svg"), 0.0, 55, 20)? > 100 && seen_at(mut w, shown("a.svg"), 0.0, 90, 20)? < 20
+        // `b` was drawn inside `a`, where it couldn't show `a`. By itself it does.
+        assert seen_at(mut w, shown("in/b.svg"), 0.0, 55, 20)? > 230
+        assert seen_at(mut w, shown("self.svg"), 0.0, 10, 50)? > 230
+        // As a background it has a size of nothing inside itself, and that ends too.
+        std.sys.write_text("/ring/back.svg", "$SVG<foreignObject width='100' height='100'><div style=\"width:100px;height:100px;background:white url('back.svg')\"></div></foreignObject></svg>")?
+        assert seen_at(mut w, shown("back.svg"), 0.0, 50, 50)? > 230
+        assert w.inside.len() == 0 && w.beside == ""
+    }
+}
+
+test "a moving SVG file follows the page's time, and the dry run knows" {
+    provide { Native, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/move/in")?
+        std.sys.write_text("/move/in/bar.svg", "$SVG<rect width='20' height='100' fill='white'><animate attributeName='x' from='0' to='80' dur='1s' fill='freeze'/></rect></svg>")?
+        std.sys.write_text("/move/card.svg", "$SVG<image href='in/bar.svg' width='100' height='100'/></svg>")?
+        std.sys.write_text("/move/jump.svg", "$SVG<rect width='100' height='100' fill='black'><set attributeName='fill' to='white' begin='1s'/></rect></svg>")?
+        std.sys.write_text("/move/still.svg", "$SVG<rect width='100' height='100' fill='white'/></svg>")?
+        let w = Web.new()
+        w.root = "/move"
+        for n in ["in/bar.svg", "card.svg"] {
+            assert seen_at(mut w, shown(n), 0.0, 10, 50)? > 230 && seen_at(mut w, shown(n), 0.0, 90, 50)? < 20
+            assert seen_at(mut w, shown(n), 1.0, 10, 50)? < 20 && seen_at(mut w, shown(n), 1.0, 90, 50)? > 230
+            assert seen_at(mut w, shown(n), 0.0, 10, 50)? > 230
+        }
+        assert seen_at(mut w, shown("jump.svg"), 0.5, 50, 50)? < 20 && seen_at(mut w, shown("jump.svg"), 1.5, 50, 50)? > 230
+        // Many small tiles are kept as one, but not from one moment to the next.
+        let tiles = "<div style=\"width:100px;height:100px;background:url('jump.svg') 0 0/10px 10px\"></div>"
+        assert seen_at(mut w, tiles, 0.5, 50, 50)? < 20 && seen_at(mut w, tiles, 1.5, 50, 50)? > 230
+        let f = Frame.new(100, 100)
+        for n in ["in/bar.svg", "card.svg", "jump.svg", "still.svg"] {
+            // Known or not yet loaded, a page says the same.
+            for fresh in [false, true] {
+                let v = if fresh { let q = Web.new(); q.root = "/move"; q } else { let q = Web.new(); q.root = "/move"; seen_at(mut q, shown(n), 0.0, 0, 0)?; q }
+                f.now = 0.0
+                let a = v.glance(f, shown(n)).0
+                f.now = 1.0
+                assert (a == v.glance(f, shown(n)).0) == (n == "still.svg")
+            }
+        }
+        assert w.stirs("<svg><rect><set attributeName='x' to='5'/></rect></svg>") && !w.stirs("<p>settle</p>")
+        assert w.stirs("<img src=\"data:image/svg+xml;utf8,<svg><animate/></svg>\">") && !w.stirs("<img src='gone.svg'>")
+    }
+}
+
+test "a preview gets every frame ready, and a render only those it was told" {
+    provide { Native, std.sys.Host } {
+        for verb in ["studio", "render"] {
+            let c = Cli.plain(verb)
+            c.first = 20
+            c.last = .Some(41)
+            c.every = 2
+            let j = c.start(Video { w: 64, h: 64, fps: 30, frames: 90 })?
+            let all = j.wanted()
+            if verb == "studio" { assert all.len() == 90 && all[0] == 0 && all[89] == 89 } else { assert all.len() == 11 && all[0] == 20 && all[10] == 40 }
+        }
+    }
+}

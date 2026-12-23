@@ -3,6 +3,7 @@
 // WebGL contexts come from gl.js, which draws with the computer's own OpenGL library, in software when there's no card.
 import {Path, reduce, write} from './path.js';
 import {glContext} from './gl.js';
+import {N} from './native.js';
 
 const f = (x) => +x.toFixed(3), esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const BLANK = [1, 0, 0, 1, 0, 0];
@@ -128,7 +129,7 @@ globalThis.Path2D = Path2D; globalThis.CanvasRenderingContext2D = Context; globa
 
 // Straight pixels as a QOI file, a simple format without loss that Blotion reads quickly.
 let made = 0;
-export const rawPicture = (px, w, h, flip) => { const p = `${globalThis.__web.place.cache}/px-${globalThis.__native.pid}-c${globalThis.__blot?.worker ?? 0}-${made++}.qoi`; globalThis.__native.writeQoi(p, px, w, h, !!flip); return p; };
+export const rawPicture = (px, w, h, flip) => { const p = `${globalThis.__web.place.cache}/px-${N.pid}-c${globalThis.__blot?.worker ?? 0}-${made++}.qoi`; N.writeQoi(p, px, w, h, !!flip); return p; };
 // How a picture, a video or another canvas is written inside SVG.
 const pictureOf = (img) => {
   if (img.localName === 'canvas') { const s = img._inside(); return (x, y, w, h) => `<svg x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" viewBox="0 0 ${img.width} ${img.height}" preserveAspectRatio="none">${s}</svg>`; }
@@ -147,7 +148,7 @@ export const canvasFor = (Base) => class extends Base {
   getContext(kind, o) { if (kind === '2d') return this._gl ? null : (this._c2 ??= new Context(this)); if (/webgl/.test(kind)) { if (this._c2) return null; return (this._gl ??= glContext(this, kind, o)); } return null; }
   _inside() { if (this._c2) { const c = this._c2; if (c.out[0] === null) c.out[0] = c.direct || c.last ? `<image href="${rawPicture((c.direct ?? c.last).px, this.width, this.height)}" width="${this.width}" height="${this.height}"/>` : ''; return `${c.defs.length ? `<defs>${c.defs.join('')}</defs>` : ''}${c.out.join('')}`; } const p = this._gl?._picture(); return p ? `<image href="${p}" width="${this.width}" height="${this.height}"/>` : ''; }
   _draw(css) { const w = this.width, h = this.height, c = css.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); if (this._gl) { const p = this._gl._picture(); return p ? `<img src="${p}" width="${w}" height="${h}" style="${c}">` : `<div style="width:${w}px;height:${h}px;${c}"></div>`; } return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="overflow:hidden;${c}">${this._inside()}</svg>`; }
-  toDataURL(kind) { if (this._gl || kind !== 'image/svg+xml') { const {px, w, h} = globalThis.__web.pixelsOf(this), p = rawPicture(px, w, h); return 'data:image/qoi;base64,' + globalThis.__web.toBase64(new Uint8Array(globalThis.__native.readBytes(p))); } return this._svg(); }
+  toDataURL(kind) { if (this._gl || kind !== 'image/svg+xml') { const {px, w, h} = globalThis.__web.pixelsOf(this), p = rawPicture(px, w, h); return 'data:image/qoi;base64,' + globalThis.__web.toBase64(new Uint8Array(N.readBytes(p))); } return this._svg(); }
   _svg() { return 'data:image/svg+xml;base64,' + globalThis.btoa(unescape(encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${this.width}" height="${this.height}" viewBox="0 0 ${this.width} ${this.height}">${this._inside()}</svg>`))); }
   toBlob(f) { Promise.resolve().then(() => f(new globalThis.Blob([globalThis.atob(this._svg().split(',')[1])], {type: 'image/svg+xml'}))); }
   captureStream() { return {getTracks: () => []}; } transferControlToOffscreen() { return this; }

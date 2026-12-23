@@ -9,6 +9,7 @@ namespace react
 extern service Js {
     fn call(name: [u8], arg: [u8]) -> i32 = "rjs_call"
     fn answer(s: [u8]) -> i32 = "rjs_answer"
+    fn allow(what: u32, path: [u8]) = "rjs_allow"
     fn size() -> u64 = "rjs_size"
     fn take(mut out: [u8]) = "rjs_take"
     fn store_open(dir: [u8], workers: u32, frames: u64) -> i32 = "rjs_store_open"
@@ -21,6 +22,20 @@ extern service Js {
 @derive(std.Json)
 struct Comp { id: str, w: f64, h: f64, fps: f64, frames: u64 }
 
+/// The project's folders, as bundle.mjs found them. `read` has the files it imports from elsewhere.
+@derive(std.Json)
+struct Places { public: str, dir: str, cache: str, read: Vec<str> }
+
+/// Says what the project's code may read, and that it writes in the cache alone. BLOTION_READ adds folders, with colons between them.
+fn allow(p: Places) needs { Js, std.sys.Env } {
+    allow_one(0, p.dir)
+    allow_one(1, p.cache)
+    allow_one(2, p.public)
+    for q in p.read { allow_one(0, q) }
+    if std.sys.Env.var("BLOTION_READ") is .Some(v) { for q in v.split(":") { if q.starts_with("/") { allow_one(0, q) } } }
+}
+fn allow_one(what: u32, path: str) needs { Js } { let b = std.bytes.of_str(path); Js.allow(what, b.view_of()) }
+
 fn taken() -> str needs { Js } {
     let n = Js.size()
     let b: Vec<u8> = Vec.filled<u8>(n, 0u8)
@@ -29,7 +44,7 @@ fn taken() -> str needs { Js } {
 }
 
 /// The page that measures, and the fonts it has so far.
-struct Page { web: blotion.Web, frame: blotion.Frame, dir: str, made: str, count: u64 }
+struct Page { web: blotion.Web, frame: blotion.Frame, cache: str, made: str, count: u64 }
 
 /// Adds fonts, a line for each: weight, slant, family and file.
 fn add_fonts(mut w: blotion.Web, lines: str) needs { blotion.Native } fails { blotion.Refused } {
@@ -45,7 +60,7 @@ fn answered(s: str) -> i32 needs { Js } { let b = std.bytes.of_str(s); Js.answer
 fn draw_canvas(mut p: Page, svg: str, w: f64, h: f64) needs { blotion.Native, std.sys.Fs } fails { blotion.Refused } {
     let f = blotion.Frame.glass((std.f64.ceil(w / 2.0) * 2.0).to_u64(), (std.f64.ceil(h / 2.0) * 2.0).to_u64())
     p.count += 1
-    p.made = "${p.dir}/cache/canvas-${blotion.Native.me()}-${p.count}.png"
+    p.made = "${p.cache}/canvas-${blotion.Native.me()}-${p.count}.png"
     f.html(mut p.web, svg)?
     blotion.write_still(f, p.made, "png", 100)?
 }
@@ -104,8 +119,10 @@ fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std
     let timed = std.sys.Env.var("BLOTION_TIMES") is .Some(_)
     let dump = std.sys.Env.var("BLOTION_DUMP")
     let t0 = blotion.Native.clock()
-    let p = Page { web: blotion.Web.new(), frame: blotion.Frame.new(16, 16), dir: dir.clone(), made: "", count: 0 }
     let places = std.sys.Fs.read_text("$dir/places.json") catch { _ => fail blotion.Refused { why: "$dir holds no bundle" } }
+    let found = std.json.decode<Places>(places) catch { _ => fail blotion.Refused { why: "the bundle in $dir is from another version: bundle the project again" } }
+    allow(found)
+    let p = Page { web: blotion.Web.new(), frame: blotion.Frame.new(16, 16), cache: found.cache.clone(), made: "", count: 0 }
     ask(mut p, "eval", "globalThis.__places=$places")?
     ask(mut p, "load", "$dir/page.js")?
     let css = std.sys.Fs.read_text("$dir/app.css") catch { _ => "" }
@@ -170,10 +187,10 @@ fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std
                 if q.len() != 5 { continue }
                 f.sound(q[4], number(q[0]), blotion.Sound { volume: number(q[1]), rate: number(q[2]), filter: blotion.pitch(std.num.max(number(q[3]), 0.01)) })
             }
-            // Pages that read the same look the same. Only footage has to be known ahead.
+            // Pages that read the same look the same, unless a drawing on them moves by itself. Only footage has to be known ahead.
             if !s.contains("<video") {
                 let h = std.hash.wyhash(std.bytes.of_str(s).view_of()[cut..s.len()], 1)
-                f.custom([(h >> 32).to_f64(), (h & 0xFFFF_FFFF).to_f64()])
+                f.custom([(h >> 32).to_f64(), (h & 0xFFFF_FFFF).to_f64(), if web.stirs(s) { n.to_f64() } else { -1.0 }])
                 continue
             }
         }

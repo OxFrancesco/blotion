@@ -1,8 +1,9 @@
 // Remotion's public API over Blotion, written from its documentation and from what it draws. It holds none of Remotion's code.
 import React, {createContext, createElement as h, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {bezierAt, springAt, springLength} from './motion.js';
+import {N} from '../js/native.js';
 
-const W = globalThis.__web, N = globalThis.__native;
+const W = globalThis.__web;
 export const VERSION = '4.0.550';
 export const state = (globalThis.__state ??= {root: null, handles: new Map(), next: 1, sounds: new Map(), artifacts: new Map(), input: {}, comp: null, failed: null, tasks: 0});
 
@@ -33,7 +34,7 @@ export const getRemotionEnvironment = () => ({isStudio: false, isRendering: true
 export const useRemotionEnvironment = getRemotionEnvironment;
 export const registerRoot = (C) => { state.root = C; };
 export const staticFile = (p) => { if (/^(https?:)?\/\//.test(p)) throw new TypeError(`staticFile() is for files in the public folder, not ${p}`); return `${W.place.public}/${p.replace(/^\/+/, '')}`.split('/').map((s) => encodeURIComponent(s).replace(/['()]/g, (c) => '%' + c.charCodeAt(0).toString(16))).join('/'); };
-export const getStaticFiles = () => (N.run(['find', '-L', W.place.public, '-type', 'f', '-printf', '%P\t%s\t%T@\n']) ?? '').split('\n').filter(Boolean).map((l) => { const [name, size, at] = l.split('\t'); return {name, src: staticFile(name), sizeInBytes: +size, lastModified: Math.round(+at * 1000)}; });
+export const getStaticFiles = () => N.files().split('\n').filter(Boolean).map((l) => { const [name, size, at] = l.split('\t'); return {name, src: staticFile(name), sizeInBytes: +size, lastModified: Math.round(+at * 1000)}; });
 export const watchStaticFile = () => ({cancel() {}}); export const prefetch = () => ({free() {}, waitUntilDone: async () => ''});
 export const useCurrentScale = () => 1; export const usePixelDensity = () => 1;
 export const Config = new Proxy({}, {get: () => () => {}});

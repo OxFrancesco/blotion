@@ -5,8 +5,9 @@ import {addSheet, fontFaces, forget, named, needsVars, resolveVars, rgbaText, sh
 import {install} from './intl.js';
 import {Path} from './path.js';
 import {canvasFor} from './canvas.js';
+import {N} from './native.js';
 
-const N = globalThis.__native, g = globalThis;
+const g = globalThis;
 g.window = g.self = g.top = g.parent = g;
 install(g);
 
@@ -36,6 +37,7 @@ export const tick = (most = Infinity) => {
   N.jobs();
   return true;
 };
+export const now = () => clock;
 export const setClock = (ms) => { clock = Math.max(clock, ms); };
 export const due = () => { for (const v of timers.values()) if (v.at <= clock && !v.every) return true; return false; };
 
@@ -114,7 +116,7 @@ export const fileOf = (u, headers) => {
     if (/^(https?:)?\/\//.test(u)) {
       if (u.startsWith('//')) u = 'https:' + u;
       const end = /\.(\w{2,5})(?:$|[?#])/.exec(u.split('?')[0])?.[1]; p = `${place.cache}/${hash(u + (headers ? JSON.stringify(headers) : ''))}${end ? '.' + end : ''}`;
-      if (!N.exists(p)) { const part = `${p}.${N.pid}.part`, a = ['curl', '-fsSL', '--max-time', '60', '-o', part]; for (const [k, v] of Object.entries(headers ?? {})) a.push('-H', `${k}: ${v}`); if (N.run([...a, '--', u]) === null || N.run(['mv', '--', part, p]) === null) p = null; }
+      if (!N.exists(p)) { if (!N.fetch(u, p, Object.entries(headers ?? {}).map(([k, v]) => `${k}: ${v}`))) p = null; }
     } else {
       let q = u.replace(/^file:\/\//, '').split('#')[0]; if (!N.exists(q)) q = q.split('?')[0]; const dec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
       for (const t of [q, dec(q), `${place.public}/${q.replace(/^\/+/, '')}`, `${place.public}/${dec(q).replace(/^\/+/, '')}`, `${place.dir}/${q.replace(/^\/+/, '')}`]) if (N.exists(t) === 1) { p = t; break; }
@@ -125,7 +127,7 @@ export const fileOf = (u, headers) => {
 };
 
 // A path that can stand in a style without quoting: an odd one gets a link with a plain name.
-const plainPath = (p) => { if (!/['"()\s;,&<>%#?]/.test(p)) return p; const l = `${place.cache}/link-${hash(p)}${/\.\w+$/.exec(p)?.[0] ?? ''}`; if (!N.exists(l)) N.run(['ln', '-sfn', '--', p, l]); return l; };
+const plainPath = (p) => { if (!/['"()\s;,&<>%#?]/.test(p)) return p; const l = `${place.cache}/link-${hash(p)}${/\.\w+$/.exec(p)?.[0] ?? ''}`; if (!N.exists(l)) N.link(p, l); return l; };
 needsVars.file = (u) => { if (u[0] === '#') return u; const p = fileOf(u); if (!p) throw new Error(`cannot read picture ${u.slice(0, 200)}`); return p; };
 const turnedUrls = new Map();
 needsVars.urls = (s) => { let o = turnedUrls.get(s); if (o === undefined) { o = s.replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/g, (m, a, b, c) => { const u = a ?? b ?? c; return u[0] === '#' ? m : `url(${plainPath(needsVars.file(u))})`; }); if (turnedUrls.size > 500) turnedUrls.clear(); turnedUrls.set(s, o); } return o; };
@@ -237,6 +239,8 @@ const svgPicture = (p, css, el) => {
   let d = drawings.get(p);
   if (!d) {
     let t = N.readText(p).replace(/<\?xml[^]*?\?>|<!DOCTYPE[^>]*>|<!--[^]*?-->/g, '').trim(); t = t.slice(t.indexOf('<svg')); const own = `s${drawings.size}-`, [w, h] = pictureSize(p);
+    // Its pictures are beside it. One that isn't there is left out, as in a browser.
+    t = t.replace(/(<image\b[^>]*?\s(?:xlink:)?href=)("[^"]*"|'[^']*')/g, (m, a, q) => { const u = q.slice(1, -1).replace(/&amp;/g, '&'); return u[0] === '#' || u.startsWith('data:') ? m : `${a}"${attr(fileOf(/^(\/|https?:)/.test(u) ? u : `${p.replace(/\/[^/]*$/, '')}/${u}`) ?? '')}"`; });
     for (const m of t.matchAll(/font-family\s*[=:]\s*["']?([^"';>]+)/g)) families.add(m[1]);
     t = t.replace(/\sclass="([^"]*)"/g, (_, c) => ` class="${c.split(/\s+/).filter(Boolean).map((x) => own + x).join(' ')}"`).replace(/\sid="([^"]*)"/g, ` id="${own}$1"`).replace(/url\((["']?)#([^)"']+)\1\)/g, `url(#${own}$2)`).replace(/href="#([^"]+)"/g, `href="#${own}$1"`)
       .replace(/(<style[^>]*>)([^]*?)(<\/style>)/g, (_, a, c, z) => a + c.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/([^{}]+)\{/g, (m) => m.replace(/([.#])(-?[_a-zA-Z][-\w]*)/g, `$1${own}$2`)) + z);
@@ -328,7 +332,7 @@ const asked = new Map();
 export const systemFont = (name, weight, italic) => {
   const k = `${name}|${weight}|${italic}`; let p = asked.get(k); if (p !== undefined) return p;
   const kind = {'system-ui': 'sans-serif', 'ui-sans-serif': 'sans-serif', '-apple-system': '', BlinkMacSystemFont: '', 'ui-monospace': 'monospace', 'ui-serif': 'serif', 'ui-rounded': 'sans-serif'}[name] ?? name; p = null;
-  if (kind) { const o = N.run(['fc-match', '-f', '%{file}\n%{family}\n%{variable}\n%{weight}', `${kind.replace(/[-:,\\]/g, '\\$&')}:weight=${{100: 0, 200: 40, 300: 50, 400: 80, 500: 100, 600: 180, 700: 200, 800: 205, 900: 210}[Math.round(weight / 100) * 100] ?? 80}${italic ? ':slant=100' : ''}`]); if (o) { const [file, fam, variable] = o.split('\n'); const same = fam.toLowerCase().split(',').includes(kind.toLowerCase()), swap = /^(liberation|arimo|tinos|cousine|gelasio|carlito|caladea)/i.test(fam); if (same || swap || /^(sans-serif|serif|monospace|cursive|fantasy|emoji)$/.test(kind)) p = {file, variable: variable === 'True', same}; } }
+  if (kind) { const o = N.fontMatch(kind, {100: 0, 200: 40, 300: 50, 400: 80, 500: 100, 600: 180, 700: 200, 800: 205, 900: 210}[Math.round(weight / 100) * 100] ?? 80, !!italic); if (o) { const [file, fam, variable] = o.split('\n'); const same = fam.toLowerCase().split(',').includes(kind.toLowerCase()), swap = /^(liberation|arimo|tinos|cousine|gelasio|carlito|caladea)/i.test(fam); if (same || swap || /^(sans-serif|serif|monospace|cursive|fantasy|emoji)$/.test(kind)) p = {file, variable: variable === 'True', same}; } }
   asked.set(k, p);
   return p;
 };
@@ -400,7 +404,7 @@ export const pixelsOf = (x) => {
     if (x._gl) { const u = x._gl._pixels(), {w, h} = x._gl, o = new Uint8Array(u.length); for (let y = 0; y < h; y++) o.set(u.subarray(y * w * 4, y * w * 4 + w * 4), (h - 1 - y) * w * 4); return {px: o, w, h}; }
     if (x._c2?.direct) return x._c2.direct;
     const w = x.width, h = x.height, key = x._inside(); if (x._px?.key === key) return x._px; systemFonts(); const more = fonts.slice(told).map(fontLine).join('\n'); told = fonts.length;
-    const r = N.ask(`${w} ${h} draw${more ? `\n${more}` : ''}\n\n<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block">${key}</svg>`), i = N.pixels(r); if (!i) throw new Error('cannot read a canvas back'); N.run(['rm', '-f', '--', r]);
+    const r = N.ask(`${w} ${h} draw${more ? `\n${more}` : ''}\n\n<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block">${key}</svg>`), i = N.pixels(r); if (!i) throw new Error('cannot read a canvas back'); N.drop(r);
     const px = new Uint8Array(i.px); return (x._px = {key, px: i.w === w && i.h === h ? px : (() => { const o = new Uint8Array(w * h * 4); for (let y = 0; y < h; y++) o.set(px.subarray(y * i.w * 4, y * i.w * 4 + w * 4), y * w * 4); return o; })(), w, h});
   }
   const src = x.currentSrc || x.src, video = x.localName === 'video', p = fileOf(src), key = `${p}@${video ? x.currentTime : 0}`; let r = pictures.get(key); if (r) return r;
@@ -421,4 +425,4 @@ SVGElement.paths = {
 };
 
 export const colours = (list) => { for (const [n, v] of Object.entries(list)) named[n] = [(v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255, 1]; };
-g.__web = {fileOf, probe, pictureSize, fonts, useFont, textWidth, fontBox, faceFor, place, tick, style, toRgba, rgbaText, toBase64, later, due, fontSize, setClock, settle, sheetFor, systemFonts, rebuild, colours, families, fontLine, wrapped, pixelsOf};
+g.__web = {fileOf, probe, pictureSize, fonts, useFont, textWidth, fontBox, faceFor, place, now, tick, style, toRgba, rgbaText, toBase64, later, due, fontSize, setClock, settle, sheetFor, systemFonts, rebuild, colours, families, fontLine, wrapped, pixelsOf};

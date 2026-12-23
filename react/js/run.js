@@ -4,9 +4,10 @@ import React from 'react';
 import * as DOM from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {Gather, Stage, state} from '../shim/remotion.js';
-import {due, fontLine, fonts, place, setClock, settle, sheetFor, systemFonts, tick, wrapped} from './web-api.js';
+import {N} from './native.js';
+import {due, fontLine, fonts, now, place, setClock, settle, sheetFor, systemFonts, tick, wrapped} from './web-api.js';
 
-const N = globalThis.__native, h = React.createElement;
+const h = React.createElement;
 const page = document.createElement('div'); document.body.appendChild(page);
 let root = null, comp = null, props = {}, config = null, broken = null, show = () => {}, first = -1, fresh = false;
 
@@ -15,17 +16,20 @@ const options = {onUncaughtError: (e) => { broken ??= e; }, onCaughtError: (e) =
 const check = () => { const e = broken ?? state.failed; if (e) { broken = state.failed = null; const x = e instanceof Error ? e : new Error(String(e)); if (e.where) x.stack = `in${e.where.split('\n').slice(0, 6).join('\n')}\n${x.stack ?? ''}`; throw x; } };
 
 // Goes on until nothing is due and nobody waits. A wait that no timer can end is reported, with its name.
+// How far timers may run ahead is settled at the start: an interval, or an animation that asks for its next frame, never runs out of them.
+const LONG = 120000;
 const calm = (what) => {
+  const soon = now() + 500, late = now() + LONG;
   for (let i = 0; ; i++) {
     N.jobs(); settle(); check();
     if (due()) { tick(0); if (i > 200000) throw new Error(`${what} never settles: something sets a new timer each time`); continue; }
     // What came late while the page went up, such as a lazy component: React shows it within a third of a second.
-    if (!state.handles.size && !state.tasks) { if (fresh && tick(500)) continue; fresh = false; return; }
-    if (!tick(120000)) { N.jobs(); check(); if (due() || !state.handles.size) continue; throw new Error(`${what} waits for delayRender(${[...state.handles.values()].map((s) => JSON.stringify(s)).join(', ')}), and nothing is left that could call continueRender()`); }
+    if (!state.handles.size && !state.tasks) { if (fresh && tick(soon - now())) continue; fresh = false; return; }
+    if (!tick(late - now())) { N.jobs(); check(); if (due() || !state.handles.size) continue; throw new Error(`${what} waits for delayRender(${[...state.handles.values()].map((s) => JSON.stringify(s)).join(', ')}), and no timer of the next two minutes calls continueRender()`); }
   }
 };
 // A promise, run to its end.
-const wait = (p, what) => { let r, e, done = false; Promise.resolve(p).then((v) => { r = v; done = true; }, (x) => { e = x ?? new Error('failed'); done = true; }); for (let i = 0; !done; i++) { N.jobs(); if (!done && !tick()) { N.jobs(); if (!done) throw new Error(`${what} never finishes`); } } if (e) throw e; return r; };
+const wait = (p, what) => { const late = now() + LONG; let r, e, done = false; Promise.resolve(p).then((v) => { r = v; done = true; }, (x) => { e = x ?? new Error('failed'); done = true; }); for (let i = 0; !done; i++) { N.jobs(); if (!done && !tick(late - now())) { N.jobs(); if (!done) throw new Error(`${what} never finishes`); } } if (e) throw e; return r; };
 
 const flush = DOM.flushSync ?? ((f) => f());
 const Main = ({C}) => { const [n, set] = React.useState(first); show = set; return h(Stage, {frame: n, config}, h(React.Suspense, {fallback: null}, h(C, props))); };
@@ -74,6 +78,6 @@ globalThis.__blot = {
   // Every font used so far, a line for each.
   fonts: () => fonts.map(fontLine).join('\n'),
   // Pictures made for single frames have been used.
-  tidy: () => { N.run(['find', place.cache, '-name', `px-${N.pid}-*`, '-delete']); return ''; },
-  artifacts: () => JSON.stringify([...state.artifacts].map(([name, c]) => { const p = `${place.cache}/artifact-${name.replace(/[^\w.]/g, '_')}`; N.writeBytes(p, typeof c === 'string' ? new TextEncoder().encode(c) : c); return [name, p]; }))
+  tidy: () => { N.tidy(); return ''; },
+  artifacts: () => JSON.stringify([...state.artifacts].map(([name, c]) => { const p = `${place.cache}/artifact-${name.replace(/[^\w.]/g, '_').slice(-150)}`; N.writeBytes(p, typeof c === 'string' ? new TextEncoder().encode(c) : c); return [name, p]; }))
 };

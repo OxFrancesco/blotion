@@ -133,23 +133,30 @@ fn LotPic.take(mut o: LotPic, i: image.Image) {
 }
 
 /// Reads a Lottie file and the pictures beside it.
-pub fn Lottie.load(path: str) -> Lottie needs { std.sys.Fs } fails { Refused } {
+pub fn Lottie.load(path: str) -> Lottie needs { std.sys.Fs } fails { Refused } { Lottie.load_with(path, std.path.parent(path) catch { _ => "." })? }
+
+/// Reads a Lottie file whose pictures are in a folder of their own.
+pub fn Lottie.load_with(path: str, assetsPath: str) -> Lottie needs { std.sys.Fs } fails { Refused } {
     let l = Lottie.parse(std.sys.Fs.read_text(path) catch { _ => fail Refused { why: "cannot read the Lottie $path" } })?
-    l.assets(std.path.parent(path) catch { _ => "." })?
+    l.assets(assetsPath)?
     l
 }
 
-/// Loads the pictures the file names from a folder. Remotion's `assetsPath`.
+/// Loads the pictures the file names from a folder. Remotion's `assetsPath`. A file may say `images/a.png` when `a.png` is in that folder itself.
 pub fn Lottie.assets(mut l: Lottie, assetsPath: str) needs { std.sys.Fs } fails { Refused } {
     for i in 0..l.pics.len() {
         if l.pics[i].file == "" { continue }
-        let path = std.path.join(assetsPath, l.pics[i].file)
+        let own = l.pics[i].file.clone()
+        let path = if own.starts_with("/") { own.clone() } else { std.path.join(assetsPath, own) }
+        if !there(path) { let short = std.path.join(assetsPath, std.path.file_name(own) catch { _ => own.clone() }); if there(short) { path = short } }
         let b = std.sys.Fs.read(path) catch { _ => fail Refused { why: "cannot read picture $path" } }
         let m = image.decode(b.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "$path is not a picture Blotion can read" } }
         l.pics[i].take(m)
         l.key = std.hash.wyhash(b.view_of(), l.key)
     }
 }
+
+fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
 
 /// Gives the letters of the font called `name` in the file, by its name or its family. Files that hold their letters as shapes don't need it.
 pub fn Lottie.font(mut l: Lottie, name: str, path: str) needs { Native } fails { Refused } {

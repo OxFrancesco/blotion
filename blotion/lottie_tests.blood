@@ -135,3 +135,21 @@ test "the look moves, fades and rounds the whole animation, and its shape is kep
     g.lottie(l, 0.0, place(0, 0, 50, 50), Look { opacity: 0.5, matrix: .Some(Matrix {}.scale(2.0, 2.0).move_by(100.0, 0.0)) })
     assert g.px[50 * 200 + 50] == 16 && g.px[50 * 200 + 150] >= 124 && g.px[50 * 200 + 150] <= 127
 }
+
+test "a Lottie on a page takes its pictures from the folder it's given" {
+    provide { Native, std.sys.MemFs } {
+        for d in ["/lot/cache", "/lot/art/images", "/lot/flat", "/lot/dark"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/lot/cache/a.json", "{\"v\":\"5.9.0\",\"fr\":60,\"ip\":0,\"op\":50,\"w\":100,\"h\":100,\"assets\":[{\"id\":\"i\",\"w\":100,\"h\":100,\"u\":\"images/\",\"p\":\"p.qoi\",\"e\":0}],\"layers\":[{\"ty\":2,\"ind\":1,\"refId\":\"i\",\"ip\":0,\"op\":50,\"st\":0,\"ks\":{}}]}")?
+        // Beside each other as the file says, or straight in the folder as lottie-web looks for them.
+        std.sys.Fs.write("/lot/art/images/p.qoi", plain_qoi(255, 255, 255))?
+        std.sys.Fs.write("/lot/flat/p.qoi", plain_qoi(255, 255, 255))?
+        std.sys.Fs.write("/lot/dark/p.qoi", plain_qoi(0, 0, 0))?
+        let w = Web.new()
+        for d in ["art", "flat", "dark"] {
+            let y = seen_at(mut w, "<blot-lottie src='/lot/cache/a.json' at='0' assets='/lot/$d' width='100' height='100' style='display:block;width:100px;height:100px'></blot-lottie>", 0.0, 50, 50)?
+            assert if d == "dark" { y < 20 } else { y > 230 }
+        }
+        let none = try { let _ = Lottie.load("/lot/cache/a.json")?; "" } catch { Refused { why } => why.clone() }
+        assert none.contains("/lot/cache/images/p.qoi")
+    }
+}

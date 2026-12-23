@@ -46,11 +46,14 @@ const HELP: str = "render OUT | still FRAME OUT | sequence FOLDER | studio | inf
 
 fn number(s: str, what: str) -> u64 fails { Refused } { std.num.parse_u64(s) catch { _ => fail Refused { why: "$what needs a whole number, not $s" } } }
 
+/// A command with nothing else said.
+fn Cli.plain(verb: str) -> Cli { Cli { verb: verb.clone(), out: "", args: [], props: "{}", comp: "", at: 0, jobs: 0, threads: 0, encoders: 0, codec: "", crf: "", preset: "", pixels: "", extra: "", audio: "", audio_codec: "", audio_bits: 320000, first: 0, last: .None, every: 1, scale: 1.0, quality: 90, clear: false, muted: false, port: 3000, kind: "", key: "", w: 0, h: 0, fps: 0, frames: 0, pattern: "", silence: false, apart: "", notes: "", space: "", hardware: "", bitrate: "" } }
+
 /// Reads the command line. Call it first.
 pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
     let a = std.os.args()
     if a.len() == 0 { fail Refused { why: HELP } }
-    let c = Cli { verb: a[0].clone(), out: "", args: [], props: "{}", comp: "", at: 0, jobs: 0, threads: 0, encoders: 0, codec: "", crf: "", preset: "", pixels: "", extra: "", audio: "", audio_codec: "", audio_bits: 320000, first: 0, last: .None, every: 1, scale: 1.0, quality: 90, clear: false, muted: false, port: 3000, kind: "", key: "", w: 0, h: 0, fps: 0, frames: 0, pattern: "", silence: false, apart: "", notes: "", space: "", hardware: "", bitrate: "" }
+    let c = Cli.plain(a[0])
     let i: u64 = 1
     if c.verb == "still" { if a.len() < 3 { fail Refused { why: HELP } }; c.at = number(a[1], "still")?; c.out = a[2].clone(); i = 3 }
     else if c.verb == "render" || c.verb == "sequence" { if a.len() < 2 { fail Refused { why: HELP } }; c.out = a[1].clone(); i = 2 }

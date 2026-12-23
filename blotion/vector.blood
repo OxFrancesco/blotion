@@ -304,6 +304,7 @@ fn Web.lay_inside(mut w: Web, mut f: Frame, d: Tree, i: u64, tag: str, path: Opt
         let src = d.word(i, "href")
         if src == "" { return }
         let (nw, nh) = w.load(src)?
+        if nw <= 0.0 || nh <= 0.0 { return }
         let to = Place { x: d.num(i, "x", k.vw, 0.0), y: d.num(i, "y", k.vh, 0.0), w: d.num(i, "width", k.vw, nw), h: d.num(i, "height", k.vh, nh) }
         let how = d.word(i, "preserveAspectRatio")
         let at = if how == "none" { to } else { fitted(to, nw, nh, if how.contains("slice") { "cover" } else { "contain" }, "", k) }
@@ -311,7 +312,7 @@ fn Web.lay_inside(mut w: Web, mut f: Frame, d: Tree, i: u64, tag: str, path: Opt
         u.m = .Some(m)
         let (q, look) = u.lay(at, 1.0)
         if how.contains("slice") && m.is_plain() { let (e, _) = u.lay(to, 1.0); look.inside = meet(b.clip, b.round, e, 0.0).0 }
-        if w.pics.get_view(src) is .Some(p) { f.picture(p, q, look) }
+        if w.pic(src) is .Some(p) { f.picture(p, q, look) }
         return
     }
     if tag == "use" {

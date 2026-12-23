@@ -114,15 +114,15 @@ pub fn Frame.html_in(mut f: Frame, mut w: Web, src: str, to: Place) needs { Nati
     f.html_full(mut w, src, to)?
 }
 
-fn moves(t: str) -> bool { t.contains("animation") || t.contains("transition") || t.contains("<animate") }
+fn moves(t: str) -> bool { t.contains("animation") || t.contains("transition") || t.contains("<animate") || t.contains("<set") }
 
 /// A number for the text, and whether it's the first of its kind: the same text but for its numbers counts as known.
 @overflow(wrap)
-fn Web.glance(mut w: Web, f: Frame, src: str) -> (u64, bool) {
+fn Web.glance(mut w: Web, f: Frame, src: str) -> (u64, bool) needs { std.sys.Fs } {
     let b: [u8] = src
     let all = std.hash.wyhash(b, std.hash.wyhash(std.bytes.of_str(w.css).view_of(), 7))
     // What moves by itself looks different at every moment.
-    if moves(src) || moves(w.css) { all = std.hash.wymix(all ^ 0xA076_1D64_78BD_642F, (w.time ?? f.now).to_bits() ^ 0xE703_7ED1_A0B4_28DB) }
+    if moves(src) || moves(w.css) || w.shows_moving(src) || w.shows_moving(w.css.clone()) { all = std.hash.wymix(all ^ 0xA076_1D64_78BD_642F, (w.time ?? f.now).to_bits() ^ 0xE703_7ED1_A0B4_28DB) }
     let kind: u64 = 0xCBF2_9CE4_8422_2325
     // Inside the name of a file numbers count too: picture 2 isn't picture 1.
     let until: u8 = 0
@@ -854,6 +854,7 @@ fn Tree.paint_frame(t: Tree, mut w: Web, mut f: Frame, i: u64, at: Place, b: Bru
     if l.len() == 0 || !b.is_flat() { return }
     let k = t.scale_of(i)
     let (nw, nh) = match l[0].what { .Gradient { .. } => (at.w, at.h), .Picture(p) => w.load(p)? }
+    if nw <= 0.0 || nh <= 0.0 { return }
     let key: u64 = 0
     if l[0].what is .Gradient { kind, args } { key = w.gradient_key(kind, args, nw, nh, k, s.color); w.make_gradient(key, kind, args, nw, nh, k, s.color) }
     let cut: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
@@ -882,7 +883,7 @@ fn Tree.paint_frame(t: Tree, mut w: Web, mut f: Frame, i: u64, at: Place, b: Bru
             let (e, _) = b.lay(Place { x: dx[c], y: dy[r], w: tw, h: th }, 1.0)
             look.inside = meet(b.clip, b.round, e, 0.0).0
             look.radius = 0.0
-            let pic = match l[0].what { .Gradient { .. } => w.paints.get_view(key), .Picture(n) => w.pics.get_view(n) }
+            let pic = match l[0].what { .Gradient { .. } => w.paints.get_view(key), .Picture(n) => w.pic(n) }
             if pic is .Some(v) { f.picture(v, q, look) }
         }
     }
@@ -1147,6 +1148,7 @@ fn Tree.paint_back(t: Tree, mut w: Web, mut f: Frame, l: Layer, i: u64, x: f64, 
         return
     }
     let (nw, nh) = match l.what { .Gradient { .. } => (from.w, from.h), .Picture(p) => w.load(p)? }
+    if nw <= 0.0 || nh <= 0.0 { return }
     let picture = l.what is .Picture(_)
     let (tw, th) = (nw, nh)
     if l.size == "cover" || l.size == "contain" {
@@ -1184,11 +1186,11 @@ fn Tree.paint_back(t: Tree, mut w: Web, mut f: Frame, l: Layer, i: u64, x: f64, 
     let sheet = count > 9.0
     if sheet {
         // Many small tiles are put together once.
-        let full = std.hash.wymix(if picture { std.hash.wyhash(name, 31) } else { key }, key_of(22, [at.w, at.h, sx, sy, step_x, step_y, tw, th]))
+        let full = std.hash.wymix(if picture { if w.pic(name) is .Some(p) { p.key } else { 0 } } else { key }, key_of(22, [at.w, at.h, sx, sy, step_x, step_y, tw, th]))
         if w.paints.get_view(full) is .None {
             let (fw, fh) = (std.num.max(4u64, std.f64.ceil(at.w / 2.0).to_u64() * 2), std.num.max(4u64, std.f64.ceil(at.h / 2.0).to_u64() * 2))
             let g = Frame.glass(fw, fh)
-            let q = if picture { w.pics.get_view(name) } else { w.paints.get_view(key) }
+            let q = if picture { w.pic(name) } else { w.paints.get_view(key) }
             if q is .Some(v) { let yy = sy; while yy < at.h { let xx = sx; while xx < at.w { if picture { g.picture(v, Place { x: xx, y: yy, w: tw, h: th }, Look {}) } else { g.picture(v, Place { x: xx, y: yy, w: even_side(tw), h: even_side(th) }, Look { inside: .Some(Place { x: xx, y: yy, w: tw, h: th }) }) }; xx += step_x; if one_x { break } }; yy += step_y; if one_y { break } } }
             let soft = halve_side(g.alpha.view_of(), fw, fh)
             w.paints.insert(full, Pic { w: fw, h: fh, px: g.px.clone(), al: g.alpha.clone(), soft: move soft, key: full, smaller: [] })
@@ -1226,7 +1228,7 @@ fn Tree.paint_back(t: Tree, mut w: Web, mut f: Frame, l: Layer, i: u64, x: f64, 
                 else { let (q, _) = part.lay(plain, 1.0); to = q }
             }
             if !odd && !b.is_flat() { look.radius = r }
-            let q = if picture && !sheet { w.pics.get_view(name) } else { w.paints.get_view(key) }
+            let q = if picture && !sheet { w.pic(name) } else { w.paints.get_view(key) }
             if q is .Some(v) { if odd { g.picture(v, to, look) } else { f.picture(v, to, look) } }
             xx += step_x
             if one_x { break }
@@ -1817,7 +1819,7 @@ fn Tree.paint_media(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b
     if n.tag == "svg" {
         if odd { w.lay_svg(mut g, t, n.el, to, Brush { m: b.m }, s)? } else { w.lay_svg(mut f, t, n.el, to, part, s)? }
     } else if n.tag == "img" || n.tag == "Img" || n.tag == "#picture" {
-        if w.pics.get_view(src) is .Some(p) { if odd { g.picture(p, at, look) } else { f.picture(p, at, look) } }
+        if w.pic(src) is .Some(p) { if odd { g.picture(p, at, look) } else { f.picture(p, at, look) } }
     } else {
         // `at` is the moment to show, in seconds.
         let when = css_num(t.attr(i, "at"), 0.0)

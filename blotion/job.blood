@@ -53,8 +53,10 @@ pub fn Job.wanted(j: Job) -> Vec<u64> {
     let o: Vec<u64> = []
     if j.mode is .Done { return o }
     if j.mode is .Still { o.push(j.cli.at); return o }
+    // The browser may ask a preview for any frame, whatever `--frames` says.
+    if j.mode is .Studio { for n in 0..j.video.frames { o.push(n) }; return o }
     let n = j.first
-    while n < j.last { o.push(n); n += if j.mode is .Studio { 1 } else { j.cli.every } }
+    while n < j.last { o.push(n); n += j.cli.every }
     o
 }
 /// How many workers to use for that, as `--concurrency` says.

@@ -3,8 +3,9 @@
 import React, {createElement as h, useEffect, useMemo, useState} from 'react';
 import {AbsoluteFill, AnimatedImage, continueRender, delayRender, interpolate, random, staticFile, useCurrentFrame, useVideoConfig, withEffects} from './remotion.js';
 import {parsePath, translatePath} from './paths.js';
+import {N} from '../js/native.js';
 
-const W = globalThis.__web, N = globalThis.__native;
+const W = globalThis.__web;
 
 // ---- captions
 
@@ -98,14 +99,21 @@ export const audioBufferToDataUrl = () => { throw new Error('audioBufferToDataUr
 export const Gif = React.forwardRef(({src, width, height, fit = 'fill', playbackRate = 1, loopBehavior = 'loop', style, onLoad, ...p}, ref) => h(AnimatedImage, {ref, src, width, height, fit, playbackRate, loopBehavior, style, ...p}));
 export const getGifDurationInSeconds = async (src) => { const i = info(src); return i.duration || i.videoDuration || 0; }; export const preloadGif = () => ({waitUntilDone: async () => {}, free() {}});
 
+// The animation as a file. Pictures that aren't in it are looked for in `assetsPath`, by their bare name, as lottie-web does, or the way the
+// file writes them. Without that folder they're looked for from the public one.
 const files = new WeakMap();
-const lottieFile = (d) => { let p = files.get(d); if (!p) { const s = JSON.stringify(d); let a = 5381; for (let i = 0; i < s.length; i++) a = (Math.imul(a, 33) ^ s.charCodeAt(i)) >>> 0; p = `${W.place.cache}/lottie-${a}-${s.length}.json`; if (!N.exists(p)) N.writeBytes(p, new TextEncoder().encode(s)); files.set(d, p); } return p; };
+const withPictures = (d, from) => {
+  if (!d.assets?.some((a) => a.p && !a.e && !/^data:/.test(a.p))) return d;
+  const base = from ? from.replace(/\/*$/, '/') : '', find = (a) => { const long = (a.u ?? '') + a.p; for (const n of [...(from ? [a.p.includes('images/') ? a.p.split('/')[1] : a.p] : []), long]) { const p = W.fileOf(base + n); if (p) return p; } throw new Error(from ? `cannot read ${long}, a picture of a Lottie, in ${from}` : `a Lottie needs the picture ${long}: give its folder as assetsPath`); };
+  return {...d, assets: d.assets.map((a) => (a.p && !a.e && !/^data:/.test(a.p) ? {...a, u: '', p: find(a)} : a))};
+};
+const lottieFile = (d, from = '') => { let all = files.get(d); if (!all) files.set(d, (all = new Map())); let p = all.get(from); if (!p) { const s = JSON.stringify(withPictures(d, from)); let a = 5381; for (let i = 0; i < s.length; i++) a = (Math.imul(a, 33) ^ s.charCodeAt(i)) >>> 0; p = `${W.place.cache}/lottie-${a}-${s.length}.json`; if (!N.exists(p)) N.writeBytes(p, new TextEncoder().encode(s)); all.set(from, p); } return p; };
 export const getLottieMetadata = (d) => (d?.w && d?.fr ? {height: d.h, width: d.w, fps: d.fr, durationInFrames: Math.floor(d.op - d.ip), durationInSeconds: (d.op - d.ip) / d.fr} : null);
 export const Lottie = ({animationData, className, direction = 'forward', loop = false, playbackRate = 1, style, onAnimationLoaded, assetsPath, preserveAspectRatio}) => {
   const f = useCurrentFrame(); if (typeof animationData !== 'object' || !animationData) throw new Error(`animationData should be provided as an object, not ${typeof animationData}`);
   // Remotion shows one of the file's frames on every frame of the video.
   // As wide as its box, and as high as its shape makes it unless the style says otherwise.
-  return h('div', {className, style}, h('blot-lottie', {src: lottieFile(animationData), at: f / animationData.fr, rate: playbackRate, direction, loop: String(!!loop), assets: assetsPath, width: animationData.w, height: animationData.h, style: {display: 'block', width: '100%', ...(style?.height !== undefined ? {height: '100%'} : {aspectRatio: `${animationData.w} / ${animationData.h}`})}}));
+  return h('div', {className, style}, h('blot-lottie', {src: lottieFile(animationData, assetsPath), at: f / animationData.fr, rate: playbackRate, direction, loop: String(!!loop), width: animationData.w, height: animationData.h, style: {display: 'block', width: '100%', ...(style?.height !== undefined ? {height: '100%'} : {aspectRatio: `${animationData.w} / ${animationData.h}`})}}));
 };
 export const getAvailableEmojis = () => [];
 export const AnimatedEmoji = ({emoji, playbackRate = 1, scale = '1', style, ...p}) => { const code = /^[0-9a-f_]+$/i.test(emoji) ? emoji : [...emoji].map((c) => c.codePointAt(0)).filter((c) => c !== 0xfe0f).map((c) => c.toString(16)).join('_'), path = W.fileOf(`https://fonts.gstatic.com/s/e/notoemoji/latest/${code}/lottie.json`); if (!path) throw new Error(`there is no animated emoji called ${emoji}`); const d = useMemo(() => JSON.parse(N.readText(path)), [path]); return h(Lottie, {animationData: d, loop: true, playbackRate, style, ...p}); };

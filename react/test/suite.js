@@ -9,6 +9,7 @@ import * as Noise from '@remotion/noise';
 import * as C from '@remotion/captions';
 import * as U from '@remotion/animation-utils';
 import * as M from '@remotion/media-utils';
+import {N} from '../js/native.js';
 import {calls} from './calls.js';
 import expected from './expected.json';
 
@@ -27,10 +28,12 @@ el.querySelector('p').style.fontSize = '20px'; is('style', el.querySelector('p')
 const st = document.createElement('style'); st.textContent = ':root{--c:#123456;--d:calc(2px * 3)} @layer base{.box{color:blue}} .box{color:var(--c);width:var(--d)} @media (max-width:10px){.box{color:lime}} .box.hot{color:oklch(62.8% .2577 29.23)!important}'; document.head.appendChild(st);
 const b = document.createElement('div'); b.className = 'box'; document.body.appendChild(b); is('cascade and variables', getComputedStyle(b).color, 'rgb(18, 52, 86)'); b.className = 'box hot'; is('important and oklch', getComputedStyle(b).color, 'rgb(255, 0, 0)', 0.02); b.remove(); st.remove();
 
+const await_ = (p) => { let r; p.then((v) => { r = v; }, (e) => { r = `${e}`; }); for (let i = 0; i < 5; i++) N.jobs(); return r; };
+
 // React in it.
 const log = [], box = document.createElement('div'), root = createRoot(box);
 const Test = ({n}) => { const [v, set] = useState(1), ref = useRef(null); useLayoutEffect(() => { log.push(`layout ${ref.current.tagName}`); }, []); useEffect(() => { set(n * 2); return () => log.push('gone'); }, [n]); return React.createElement('b', {ref, className: 'x', style: {width: 10, opacity: 0.5}}, `${v}`); };
-flushSync(() => root.render(React.createElement(Test, {n: 4}))); __native.jobs(); while (__web.tick(0)) {} is('effects', box.innerHTML, '<b class="x" style="width:10px;opacity:0.5">8</b>'); flushSync(() => root.unmount()); is('layout effect and cleanup', log.join(), 'layout B,gone');
+flushSync(() => root.render(React.createElement(Test, {n: 4}))); N.jobs(); while (__web.tick(0)) {} is('effects', box.innerHTML, '<b class="x" style="width:10px;opacity:0.5">8</b>'); flushSync(() => root.unmount()); is('layout effect and cleanup', log.join(), 'layout B,gone');
 
 // Around the page.
 is('currency', new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'}).format(1234.5), '$1,234.50'); is('compact', new Intl.NumberFormat('en-US', {notation: 'compact', maximumFractionDigits: 1}).format(1264000), '1.3M'); is('German', (1234567.891).toLocaleString('de-DE'), '1.234.567,891'); is('percent', (0.256).toLocaleString('en-US', {style: 'percent'}), '26%');
@@ -39,6 +42,18 @@ is('URL', new URL('../b.png?x=1#y', 'https://a.com/one/two/').href, 'https://a.c
 const cv = document.createElement('canvas'); cv.width = 20; cv.height = 10; const c = cv.getContext('2d'); c.fillStyle = '#ff0000'; c.fillRect(0, 0, 10, 10); is('canvas pixels', [...c.getImageData(4, 4, 1, 1).data], [255, 0, 0, 255], 0.02); is('canvas empty', c.getImageData(15, 5, 1, 1).data[3], 0);
 // Sizes come from Blotion's layout.
 const m = document.createElement('div'); m.style.cssText = 'position:absolute;left:30px;top:40px;width:200px;padding:10px;transform:scale(2)'; m.innerHTML = '<div style="height:50px"></div>'; document.body.appendChild(m); const r = m.getBoundingClientRect(); is('boxes', [r.width, r.height, m.offsetWidth, m.offsetHeight], [400, 140, 200, 70]); m.remove();
+
+// What a project's code can reach. "Reads and writes" go through the same functions a leak would give it.
+const cache = __web.place.cache, dir = __web.place.dir, text = new TextEncoder().encode('x');
+is('the native half is out of sight', [typeof __native, Object.values(globalThis).includes(N), Object.values(__web).includes(N)], ['undefined', false, false]); is('no programs', [N.run, N.evalScript, typeof std, typeof os], [undefined, undefined, 'undefined', 'undefined']);
+is('reads its own files', N.readText(`${dir}/suite.js`).length > 1000, true);
+for (const p of ['/etc/passwd', `${dir}/../../../../../../../../../../../etc/passwd`, `${dir}-else/a`, 'suite.js', `${dir}/.env`, `${cache}/../../../../.git/config`]) is(`reading ${p}`, [N.readText(p), N.readBytes(p), N.exists(p), N.probe(p), N.pixels(p)], [null, null, 0, null, null]);
+is('fetch stays inside', await_(fetch('file:///etc/passwd').then((r) => r.status)), 404);
+is('writes in the cache', [N.writeBytes(`${cache}/a.txt`, text), N.readText(`${cache}/a.txt`)], [true, 'x']);
+for (const p of [`${dir}/a.txt`, `${cache}/../a.txt`, `${cache}/a/b.txt`, `${cache}/.a`, '/tmp/a.txt', `${cache}/a b`]) is(`writing ${p}`, [N.writeBytes(p, text), N.writeQoi(p, new Uint8Array(4), 1, 1), N.fetch('https://example.com/', p, [])], [false, false, false]);
+is('links lead to what can be read', [N.link('/etc/passwd', `${cache}/link-a`), N.link(`${dir}/suite.js`, `${cache}/b`), N.link(`${dir}/suite.js`, `${cache}/link-b`), N.readText(`${cache}/link-b`)?.length > 1000], [false, false, true, true]);
+is('only web addresses', ['file:///etc/passwd', '-K/etc/passwd', 'ftp://a/b', '/etc/passwd'].map((u) => N.fetch(u, `${cache}/c`, [])), [false, false, false, false]); is('headers are headers', [['@/etc/passwd: x'], ['@/etc/passwd'], ['a: b\r\nc: d'], ['']].map((l) => N.fetch('http://127.0.0.1:9/', `${cache}/c`, l)), [false, false, false, false]);
+is('fonts are found by name', [/\.(ttf|otf|ttc|pfb)$/i.test(N.fontMatch('sans-serif', 80, false).split('\n')[0]), N.fontMatch('--help', 80, false)?.includes('usage')], [true, false]);
 
 if (bad.length) throw new Error(`${bad.length} of ${good + bad.length} checks failed\n${bad.join('\n')}`);
 console.log(`${good} checks passed`);

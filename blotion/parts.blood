@@ -50,15 +50,15 @@ fn Tree.paint_fx(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: B
     if !f.plan { f.keep(move g) }
 }
 
-/// `<blot-lottie src="a.json" at="1.5">`. `at` is a second of the file.
+/// `<blot-lottie src="a.json" at="1.5" assets="pictures">`. `at` is a second of the file. `assets` is the folder of the pictures it names, its own when left out.
 fn Tree.paint_lottie(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
     let n = t.nodes[i]
     if n.style.unseen { return }
     let src = t.attr(i, "src")
-    let key = "$src ${t.attr(i, "rate")} ${t.attr(i, "direction")} ${t.attr(i, "loop")}"
+    let key = "$src ${t.attr(i, "rate")} ${t.attr(i, "direction")} ${t.attr(i, "loop")} ${t.attr(i, "assets")}"
     if w.lotties.get_view(key) is .None {
-        let l = Lottie.load(src)?
-        if t.attr(i, "assets") != "" { l.assets(t.attr(i, "assets"))? }
+        let from = t.attr(i, "assets")
+        let l = if from == "" { Lottie.load(src)? } else { Lottie.load_with(src, from)? }
         let way = t.attr(i, "direction")
         l.play = LottiePlay { playbackRate: css_num(t.attr(i, "rate"), 1.0), direction: if way == "" { "forward" } else { way }, r#loop: t.attr(i, "loop") == "true" }
         for q in w.fonts { l.font(q.name, q.path) catch { _ => () } }
