@@ -165,3 +165,44 @@ test "a script is read, and says what it can't read" {
     let bad = try { let _ = ChalkScript.parse("{}")?; "" } catch { blotion.Refused { why } => why }
     assert bad == "this script has no shots"
 }
+
+/// How much of a line's middle is covered, from 0 to 1.
+fn covered(press: f64, tooth: f64) -> f64 {
+    let m = ChalkMask.new(400, 100)
+    let l = ChalkLines.new(0.05, 1)
+    for i in 0..41u64 { let u = 0.01 + i.to_f64() * 0.002; l.at.push(ChalkPoint { u, v: 0.0125, s: i.to_f64() * 0.002, t: 0.0, start: i == 0, press }) }
+    // A line 5 mm wide, 4000 pixels to a metre.
+    m.draw(l, ChalkLook { width: 0.005, tooth, grain: 0.0003 }, ChalkView.flat(0.0, 0.0, 4000.0, 6.0), 1.0)
+    let sum: f64 = 0.0
+    for y in 45..55u64 { for x in 60..340u64 { sum += m.at(x, y) } }
+    sum / 2800.0
+}
+
+test "the board shows through a light stroke and hardly through a firm one" {
+    let light = covered(0.45, 1.0)
+    let firm = covered(1.0, 1.0)
+    assert firm > light + 0.15
+    assert light > 0.15 && firm < 0.999
+}
+
+test "strokes that overlap in time are all drawn" {
+    let m = ChalkMask.new(64, 64)
+    let l = ChalkLines.new(0.2, 1)
+    // The first stroke is still being made when the second one is finished.
+    l.at.push(ChalkPoint { u: 0.1, v: 0.2, s: 0.0, t: 0.0, start: true })
+    l.at.push(ChalkPoint { u: 0.9, v: 0.2, s: 0.8, t: 10.0, start: false })
+    l.at.push(ChalkPoint { u: 0.1, v: 0.8, s: 0.0, t: 0.5, start: true })
+    l.at.push(ChalkPoint { u: 0.9, v: 0.8, s: 0.8, t: 1.0, start: false })
+    m.draw(l, ChalkLook { width: 0.15 }, ChalkView.flat(0.0, 0.0, 64.0, 6.0), 2.0)
+    assert m.at(32, 51) > 0.3
+    assert m.at(50, 12) < 0.05
+}
+
+test "a chalk that waits in the air is not on the board" {
+    let l = ChalkLines.new(0.2, 1)
+    l.at.push(ChalkPoint { u: 0.1, v: 0.1, s: 0.0, t: 0.0, start: true })
+    l.at.push(ChalkPoint { u: 0.3, v: 0.1, s: 0.2, t: 1.0, start: false })
+    l.at.push(ChalkPoint { u: 0.6, v: 0.5, s: 0.0, t: 9.0, start: true })
+    assert l.pen(0.5).up == 0.0
+    assert l.pen(6.0).up > 0.0
+}

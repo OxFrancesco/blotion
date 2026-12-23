@@ -59,6 +59,9 @@ pub struct ChalkLook {
     /// How much of it there is, from 0 to 1, for old writing that was wiped.
     pub opacity: f64 = 1.0
     pub seed: u64 = 1
+    /// How much the board's own surface breaks the line, 0 to 1. With 0 the line is smooth, as from the back of a room. At 1 chalk sticks only
+    /// where the board stands high enough for the pressure, as in a close-up. `grain` is then the size of a bump, about 0.0003 on a school board.
+    pub tooth: f64 = 0.0
 }
 
 /// Everything white on the board as the camera sees it, one number a pixel: how much it covers what's behind, and how light it is.
@@ -230,7 +233,9 @@ fn ChalkMask.shape(mut m: ChalkMask, l: ChalkLines, c: ChalkView, half: f64, rea
     while i + 1 < n {
         let a = l.at[i]
         if a.start { number += 1.0 }
-        if l.at[i + 1].start || a.t >= to { i += 1; if a.t >= to { break }; continue }
+        // Strokes may overlap in time, so one that hasn't begun doesn't end the drawing.
+        if a.t >= to { i += 1; while i < n && !l.at[i].start { i += 1 }; continue }
+        if l.at[i + 1].start { i += 1; continue }
         // Points close together are passed over as long as the line hardly turns.
         let j = i + 1
         let near = c.scale(a.u, a.v)
@@ -253,7 +258,7 @@ fn ChalkMask.shape(mut m: ChalkMask, l: ChalkLines, c: ChalkView, half: f64, rea
         let s0 = a.s + (b.s - a.s) * q0
         let s1 = a.s + (b.s - a.s) * q1
         let r = half * (a.wide + b.wide) / 2.0
-        let force: f64 = 1.0
+        let force: f64 = (a.press + b.press) / 2.0
         if vary {
             let w = (s0 + s1) / 2.0 / half
             let wave = chalk_noise(m.tile.view_of(), (w * 0.09 + number * 17.3).to_f32(), (number * 3.7 + 0.5).to_f32()).to_f64()
@@ -261,7 +266,7 @@ fn ChalkMask.shape(mut m: ChalkMask, l: ChalkLines, c: ChalkView, half: f64, rea
             // Thicker where the stick lands, thinner and lighter as it goes.
             let land = std.f64.exp(0.0 - w * 0.55)
             r *= 0.97 + 0.10 * wave + 0.05 * slow + 0.20 * land
-            force = 0.93 + 0.13 * wave + 0.12 * slow + 0.16 * land
+            force *= 0.93 + 0.13 * wave + 0.12 * slow + 0.16 * land
         }
         // Long pieces are cut up, so a camera at an angle bends them right.
         let there = c.scale(b.u, b.v)
@@ -297,6 +302,14 @@ pub fn ChalkMask.draw_part(mut m: ChalkMask, l: ChalkLines, look: ChalkLook, c: 
     m.used = m.used.with(b)
     let cell = if look.grain > 0.0 { look.grain } else { look.width / 34.0 }
     let g = ChalkGrain { back, cell, px, look, ghost, seed: (look.seed % 64).to_f32() * 3.1 }
+    if look.tooth > 0.0 {
+        for y in b.y0..b.y1 {
+            let q = y * m.w
+            chalk_tooth_row(m.tile.view_of()[0..65536], g, b.x0, y, mut m.near.items.slice_mut(q + b.x0, q + b.x1), m.along.view_of()[q + b.x0..q + b.x1], m.side.view_of()[q + b.x0..q + b.x1], m.force.view_of()[q + b.x0..q + b.x1],
+                mut m.a.items.slice_mut(q + b.x0, q + b.x1), mut m.b.items.slice_mut(q + b.x0, q + b.x1))
+        }
+        return
+    }
     for y in b.y0..b.y1 {
         let q = y * m.w
         chalk_grain_row(m.tile.view_of()[0..65536], g, b.x0, y, mut m.near.items.slice_mut(q + b.x0, q + b.x1), m.along.view_of()[q + b.x0..q + b.x1], m.side.view_of()[q + b.x0..q + b.x1], m.force.view_of()[q + b.x0..q + b.x1],
@@ -367,6 +380,73 @@ fn chalk_grain_row(t: [f32], g: ChalkGrain, x0: u64, y: u64, mut near: [f32], al
         c = c * light
         a[i] = a[i] + c * (1.0 - a[i])
         b[i] = b[i] + c * (1.0 - b[i])
+    }
+}
+
+/// How a board's surface and a stick meet. `n` is 1 in the middle of the line and 0 at its edge, `high` the board's height here from about -1 to 1,
+/// `lost` how much of that height is too fine to see from here, and `firm` the pressure. Gives how much of the pixel is covered, and how thick the chalk is.
+@inline
+fn chalk_bite(n: f32, s: f32, high: f32, lost: f32, firm: f32, streak: f32, tooth: f32, px: f32) -> (f32, f32) {
+    // The flat end of a stick presses evenly, a little more on one side, and lets go within a short way of its edge.
+    let rim = chalk_unit((0.42 - n) / 0.42)
+    let need = -0.30 - 1.05 * (firm - 0.55) + 0.16 * s + 1.15 * rim * rim + (if n < 0.0 { 2.6 * (0.0 - n) } else { 0.0 }) - streak
+    let over = high * tooth - need * (0.45 + 0.55 * tooth)
+    let soft = std.f32.sqrt(0.018 + lost * lost * tooth * tooth + 0.30 / (px * px))
+    let c = chalk_unit(0.5 + over / (soft * 2.4))
+    (c * c * (3.0 - 2.0 * c), chalk_unit(0.30 + over * 0.9))
+}
+
+/// Like `chalk_grain_row`, for a line that the board's surface breaks up.
+fn chalk_tooth_row(t: [f32], g: ChalkGrain, x0: u64, y: u64, mut near: [f32], along: [f32], side: [f32], force: [f32], mut a: [f32], mut b: [f32])
+    requires t.len == 65536 && along.len == near.len && side.len == near.len && force.len == near.len && a.len == near.len && b.len == near.len {
+    let k = g.back
+    let py = y.to_f64() + 0.5
+    let size = (g.cell * g.px).to_f32()
+    let wide = (g.look.width * 0.5 * g.px).to_f32()
+    // Three sizes of bumps. Each fades out when it's smaller than a pixel, and what's lost makes the line grey instead of flickering.
+    let fine = chalk_ease(0.8, 2.2, size)
+    let mid = chalk_ease(0.8, 2.2, size * 2.3)
+    let big = chalk_ease(0.8, 2.2, size * 6.5)
+    let lost = std.f32.sqrt(0.115 * (1.0 - fine * fine) + 0.085 * (1.0 - mid * mid) + 0.030 * (1.0 - big * big))
+    let tooth = g.look.tooth.to_f32()
+    let press = g.look.press.to_f32()
+    let light = g.look.opacity.to_f32()
+    let dust = g.look.dust.to_f32()
+    let inv = 1.0 / g.cell
+    let slant = std.f64.abs(k.g) > 0.0
+    let level = inv / (k.h * py + k.i)
+    // Along the line: how many bumps are in half its width.
+    let per = (g.look.width * 0.5 / g.cell).to_f32()
+    for i in 0..near.len {
+        let n = near[i]
+        if n <= CHALK_FAR { continue }
+        near[i] = CHALK_FAR
+        let px = (x0 + i).to_f64() + 0.5
+        let w = if slant { inv / (k.g * px + k.h * py + k.i) } else { level }
+        // The board is the same for every line on it, so two lines catch on the same bumps.
+        let u = ((k.a * px + k.b * py + k.c) * w).to_f32()
+        let v = ((k.d * px + k.e * py + k.f) * w).to_f32()
+        let f = if fine > 0.0 { chalk_noise(t, u * 0.78 + v * 0.40, v * 0.70 - u * 0.36) * fine } else { 0.0 }
+        let d = if mid > 0.0 { chalk_noise(t, u * 0.33 - v * 0.17 + 31.7, v * 0.31 + u * 0.18 + 9.2) * mid } else { 0.0 }
+        let e = if big > 0.0 { chalk_noise(t, u * 0.11 + v * 0.07 + 71.3, v * 0.11 - u * 0.06 + 44.6) * big } else { 0.0 }
+        let high = 0.62 * f + 0.54 * d + 0.32 * e
+        // Grit in the stick leaves streaks along the line, and the stick shudders across it.
+        let s = side[i]
+        let l = along[i] * per
+        let grit = chalk_noise(t, l * 0.016 + g.seed, s * 4.6 + 77.0 + g.seed) * 0.26 + chalk_noise(t, l * 0.045 + 57.0, s * 11.0 + 17.0) * 0.14
+        let shudder = chalk_noise(t, l * 0.10 + 5.0 + g.seed, s * 0.35 + 130.0) * 0.16
+        let (c, thick) = chalk_bite(n, s, high, lost, force[i] * press, (grit + shudder) * chalk_ease(1.2, 4.0, wide), tooth, wide)
+        let l2 = 0.70 + 0.30 * thick
+        if c < 0.9 && n < 0.5 && dust > 0.0 && wide > 2.0 {
+            // Powder beside the line, only on the highest bumps.
+            let far = chalk_unit(1.0 - (0.0 - n) / 1.7)
+            let p = dust * far * far * (0.030 + 0.50 * chalk_unit((high - 0.42) * 3.0))
+            if p > c { c = p; l2 = 0.80 }
+        }
+        if c <= 0.002 { continue }
+        c = c * light
+        a[i] = a[i] + c * (1.0 - a[i])
+        b[i] = b[i] + c * (l2 - b[i])
     }
 }
 

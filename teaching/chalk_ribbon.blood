@@ -93,7 +93,12 @@ fn ChalkMask.ribbon_grain(mut m: ChalkMask, look: ChalkLook, px: f64, width: f64
     let light = look.opacity.to_f32()
     let dust = look.dust.to_f32()
     let ghost = half * px > 2.2 && dust > 0.0
+    let tooth = look.tooth.to_f32()
     let t = m.tile.view_of()[0..65536]
+    let f1 = chalk_ease(0.8, 2.2, size)
+    let f2 = chalk_ease(0.8, 2.2, size * 2.3)
+    let f3 = chalk_ease(0.8, 2.2, size * 6.5)
+    let gone = std.f32.sqrt(0.115 * (1.0 - f1 * f1) + 0.085 * (1.0 - f2 * f2) + 0.030 * (1.0 - f3 * f3))
     for y in b.y0..b.y1 {
         for x in b.x0..b.x1 {
             let i = y * m.w + x
@@ -102,6 +107,22 @@ fn ChalkMask.ribbon_grain(mut m: ChalkMask, look: ChalkLook, px: f64, width: f64
             m.near[i] = CHALK_FAR
             let s = m.side[i]
             let along = m.along[i]
+            if tooth > 0.0 {
+                let lu = along * per
+                let lv = s * per
+                let high = 0.62 * (if f1 > 0.0 { chalk_noise(t, lu * 0.86, lv * 0.80) * f1 } else { 0.0 }) + 0.54 * (if f2 > 0.0 { chalk_noise(t, lu * 0.37 + 31.7, lv * 0.35 + 9.2) * f2 } else { 0.0 }) + 0.32 * (if f3 > 0.0 { chalk_noise(t, lu * 0.13 + 71.3, lv * 0.12 + 44.6) * f3 } else { 0.0 })
+                let grit = chalk_noise(t, lu * 0.016, s * 4.6 + 77.0) * 0.26 + chalk_noise(t, lu * 0.10 + 5.0, s * 0.35 + 130.0) * 0.16
+                let (c, thick) = chalk_bite(n, s, high, gone, m.force[i] * press, grit * chalk_ease(1.2, 4.0, wide), tooth, wide)
+                let l2 = 0.70 + 0.30 * thick
+                if c < 0.9 && n < 0.5 && dust > 0.0 && wide > 2.0 {
+                    let far = chalk_unit(1.0 + n / 1.7)
+                    let p = dust * far * far * (0.030 + 0.50 * chalk_unit((high - 0.42) * 3.0))
+                    if p > c { c = p; l2 = 0.80 }
+                }
+                c = c * light
+                if c > 0.002 { m.a[i] = m.a[i] + c * (1.0 - m.a[i]); m.b[i] = m.b[i] + c * (l2 - m.b[i]) }
+                continue
+            }
             let gu = along * per
             let gv = s * per * 0.6
             let f = if fine > 0.0 { chalk_noise(t, gu * 1.13, gv * 1.13) * fine } else { 0.0 }

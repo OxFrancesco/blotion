@@ -29,6 +29,8 @@ if !f.custom([t]) {
 | Draw a picture you have | `ChalkTrace.load("drawing.json")?.lines(...)`, made by [`tools/trace.py`](tools/trace.py). Lines keep their thick and thin parts. `ChalkLines.moved` bends or turns them |
 | Follow the ground or a corner | `ribbon(path, look, camera, from, to)` with `ChalkRail` points in space, each with the way out of its surface |
 | Let things stand in front | `keep(mask)` |
+| Make it look like a close-up | `ChalkLook { tooth: 1.0, grain: 0.0003 }`: chalk sticks only where the board stands high enough for the pressure. `ChalkPoint.press` is how hard the hand presses there, `wide` how wide the line is |
+| Leave crumbs | `speck` puts one grain on the board |
 | Set the pace | `last(seconds)`, or `paced([(letter, second), ...])`. Without them the hand is quick on straights and slow in curves, and lifts between strokes |
 | Follow the chalk | `pen(t)`: where it is, how far from the board, and which way it's going |
 | Put it on the picture | `ChalkView.flat` for a zoom, `ChalkView.board` or `wall` for a 3x4 camera. `ChalkCamera.load` reads a camera file |

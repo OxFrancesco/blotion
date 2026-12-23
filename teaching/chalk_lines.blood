@@ -7,9 +7,9 @@ fn chalk_dice(i: u64, seed: u64) -> f64 { (std.hash.wymix(i * 0x9E37_79B9_7F4A_7
 fn chalk_swing(i: u64, seed: u64) -> f64 { chalk_dice(i, seed) * 2.0 - 1.0 }
 
 /// A point on a stroke. `u` and `v` are metres on the board, `s` the distance from where the stroke began, `t` the second the chalk gets there,
-/// and `wide` how much wider than the look says the line is here.
+/// `wide` how much wider than the look says the line is here, and `press` how much harder the hand presses.
 @derive(Copy)
-pub struct ChalkPoint { pub u: f64, pub v: f64, pub s: f64, pub t: f64, pub start: bool, pub wide: f64 = 1.0 }
+pub struct ChalkPoint { pub u: f64, pub v: f64, pub s: f64, pub t: f64, pub start: bool, pub wide: f64 = 1.0, pub press: f64 = 1.0 }
 
 /// Strokes in the order they're made, each point with its moment. The same strokes can be drawn up to any moment.
 /// `unit` is the size of what's being drawn: the hand moves as fast as it would for writing that tall.
@@ -297,7 +297,7 @@ pub fn ChalkLines.pen(l: ChalkLines, t: f64) -> ChalkPen {
     let k = std.num.min(1.0, (t - a.t) / std.num.min(gap, 0.45))
     let e = k * k * (3.0 - 2.0 * k)
     let hop = std.num.min(0.10 * l.unit, 0.35 * std.f64.hypot(b.u - a.u, b.v - a.v) + 0.02 * l.unit)
-    ChalkPen { u: a.u + (b.u - a.u) * e, v: a.v + (b.v - a.v) * e, up: hop * 4.0 * k * (1.0 - k), du: (b.u - a.u) / gap, dv: (b.v - a.v) / gap }
+    ChalkPen { u: a.u + (b.u - a.u) * e, v: a.v + (b.v - a.v) * e, up: if k < 1.0 { hop * 4.0 * k * (1.0 - k) } else { hop * 0.4 }, du: (b.u - a.u) / gap, dv: (b.v - a.v) / gap }
 }
 
 /// The box they fill: left, top, right, bottom.
