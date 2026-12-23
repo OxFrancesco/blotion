@@ -221,10 +221,13 @@ export class Element extends Node {
   _custom() {
     if (this._vars) return this._vars;
     const up = this.parentNode?.nodeType === 1 ? this.parentNode._custom() : {}; let own = null;
-    const put = (k, v) => { (own ??= Object.create(up))[k] = resolveVars(v, own); };
+    const raw = Object.create(up), put = (k, v) => { raw[k] = v; own = raw; };
     const c = this._cascaded(); if (c.vars) for (const [k, v] of c.vars) put(k, v);
     if (this._style) for (const [k, v] of this._style._v) if (k.startsWith('--')) put(k, v);
-    return (this._vars = own ?? up);
+    if (!own) return (this._vars = up);
+    // All of them first: one may lean on another that's set further on.
+    own = Object.create(up); for (const k of Object.keys(raw)) { const v = resolveVars(raw[k], raw); if (v !== '') own[k] = v; }
+    return (this._vars = own);
   }
 
   // This element as markup for Blotion.

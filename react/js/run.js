@@ -8,7 +8,7 @@ import {due, fontLine, fonts, place, setClock, settle, sheetFor, systemFonts, ti
 
 const N = globalThis.__native, h = React.createElement;
 const page = document.createElement('div'); document.body.appendChild(page);
-let root = null, comp = null, props = {}, config = null, broken = null, show = () => {}, first = -1;
+let root = null, comp = null, props = {}, config = null, broken = null, show = () => {}, first = -1, fresh = true;
 
 class Catch extends React.Component { constructor(p) { super(p); this.state = {bad: false}; } static getDerivedStateFromError() { return {bad: true}; } componentDidCatch(e, i) { broken ??= e; if (i?.componentStack && broken && typeof broken === 'object') broken.where = i.componentStack; } render() { return this.state.bad ? null : this.props.children; } }
 const options = {onUncaughtError: (e) => { broken ??= e; }, onCaughtError: (e) => { broken ??= e; }, onRecoverableError() {}};
@@ -19,7 +19,8 @@ const calm = (what) => {
   for (let i = 0; ; i++) {
     N.jobs(); settle(); check();
     if (due()) { tick(0); if (i > 200000) throw new Error(`${what} never settles: something sets a new timer each time`); continue; }
-    if (!state.handles.size && !state.tasks) return;
+    // What came late while the page went up, such as a lazy component: React shows it within a third of a second.
+    if (!state.handles.size && !state.tasks) { if (fresh && tick(500)) continue; fresh = false; return; }
     if (!tick(120000)) { N.jobs(); check(); if (due() || !state.handles.size) continue; throw new Error(`${what} waits for delayRender(${[...state.handles.values()].map((s) => JSON.stringify(s)).join(', ')}), and nothing is left that could call continueRender()`); }
   }
 };

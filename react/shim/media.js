@@ -32,8 +32,10 @@ export const elevenLabsTranscriptToCaptions = ({transcript}) => ({captions: (tra
 const px = (v, size) => (typeof v === 'number' ? v : /em$/.test(v ?? '') ? parseFloat(v) * size : parseFloat(v ?? 0) || 0);
 const look = (o) => ({family: o.fontFamily, size: px(o.fontSize, 16), weight: o.fontWeight ?? 400, italic: o.additionalStyles?.fontStyle === 'italic', tracking: px(o.letterSpacing, px(o.fontSize, 16))});
 const cased = (t, how) => (how === 'uppercase' ? t.toUpperCase() : how === 'lowercase' ? t.toLowerCase() : how === 'capitalize' ? t.replace(/(^|\s)\S/g, (c) => c.toUpperCase()) : t);
+// Remotion measures inside the page, so a line height set on the whole page counts.
+const inherited = () => { const v = document.body._look()['line-height'] ?? document.documentElement._look()['line-height']; if (v === undefined || v === 'normal') return undefined; const r = v.includes('var(') ? getComputedStyle(document.body).lineHeight : v; return /^[\d.]+$/.test(r) ? +r : r; };
 export const measureText = (o) => {
-  const k = look(o), lines = cased(String(o.text), o.textTransform).split('\n'), b = W.fontBox(k.family, k.size, k.weight, k.italic), up = Math.round(b.up), down = Math.round(b.down), lh = o.additionalStyles?.lineHeight, high = lh !== undefined && lh !== 'normal' ? (typeof lh === 'number' ? lh * k.size : px(lh, k.size)) : up + down + Math.round(Math.max(0, b.line - b.up - b.down));
+  const k = look(o), lines = cased(String(o.text), o.textTransform).split('\n'), b = W.fontBox(k.family, k.size, k.weight, k.italic), up = Math.round(b.up), down = Math.round(b.down), lh = o.additionalStyles?.lineHeight ?? inherited(), high = lh !== undefined && lh !== 'normal' ? (typeof lh === 'number' ? lh * k.size : px(lh, k.size)) : up + down + Math.round(Math.max(0, b.line - b.up - b.down));
   return {width: Math.max(...lines.map((t) => W.textWidth(t, k))), height: high * lines.length};
 };
 export const fitText = ({withinWidth, ...o}) => { const at = 100, w = measureText({...o, fontSize: at, letterSpacing: o.letterSpacing}).width; return {fontSize: w ? (withinWidth / w) * at : at}; };

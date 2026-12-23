@@ -119,7 +119,7 @@ class Context extends Path2D {
   putImageData(d, x, y) { const p = rawPicture(d.data, d.width, d.height); if (!x && !y && d.width >= this.canvas.width && d.height >= this.canvas.height) { this.out = []; } this.out.push(`<image href="${p}" x="${f(x)}" y="${f(y)}" width="${d.width}" height="${d.height}"/>`); this.canvas._drawn(); }
   isPointInPath() { return false; } isPointInStroke() { return false; } getContextAttributes() { return {alpha: true}; } drawFocusIfNeeded() {}
 }
-for (const n of ['fillStyle', 'strokeStyle', 'filter', 'font']) { const k = '_' + n; Object.defineProperty(Context.prototype, n, {get() { return this[k]; }, set(v) { if (v != null && v !== '') this[k] = typeof v === 'string' ? v : v; }}); }
+for (const n of ['fillStyle', 'strokeStyle', 'filter', 'font']) { const k = '$' + n; Object.defineProperty(Context.prototype, n, {get() { return this[k]; }, set(v) { if (v != null && v !== '') this[k] = typeof v === 'string' ? v : v; }}); }
 globalThis.Path2D = Path2D; globalThis.CanvasRenderingContext2D = Context; globalThis.CanvasGradient = Gradient; globalThis.CanvasPattern = Tile;
 
 // Straight pixels as a QOI file, a simple format without loss that Blotion reads quickly.

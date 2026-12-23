@@ -101,6 +101,7 @@ fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std
     if c.args.len() != 1 { fail blotion.Refused { why: "usage: react render OUT -- FOLDER, where bundle.mjs has put the project" } }
     let dir = c.args[0].clone()
     let timed = std.sys.Env.var("BLOTION_TIMES") is .Some(_)
+    let dump = std.sys.Env.var("BLOTION_DUMP")
     let t0 = blotion.Native.clock()
     let p = Page { web: blotion.Web.new(), frame: blotion.Frame.new(16, 16), dir: dir.clone(), made: "", count: 0 }
     let places = std.sys.Fs.read_text("$dir/places.json") catch { _ => fail blotion.Refused { why: "$dir holds no bundle" } }
@@ -160,6 +161,7 @@ fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std
     let shown: u64 = 0
     while j.next(mut f)? is .Some(n) {
         let s = get(n)?
+        if dump is .Some(p) && !f.plan { std.sys.write_text(p, s) catch { _ => () } }
         let cut: u64 = if s.starts_with("\n") { 1 } else { (s.find("\n\n") catch { _ => 0 }) + 2 }
         if f.plan {
             for l in "${s[0..cut]}".split("\n") {
