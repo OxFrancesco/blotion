@@ -24,6 +24,8 @@ const browser = await puppeteer.launch({executablePath: chrome, args: ['--no-san
 let at = 0;
 const go = async () => {
   const page = await browser.newPage();
+  page.on('pageerror', (e) => console.log('ERROR in the page:', String(e.message ?? e).slice(0, 200)));
+  page.on('console', (e) => { if (e.type() === 'error' && !/404/.test(e.text())) console.log('page says:', e.text().slice(0, 200)); });
   await page.setViewport({width: 500, height: 500});
   while (at < files.length) {
     const i = at++;
@@ -32,6 +34,7 @@ const go = async () => {
       await page.evaluate(async () => {
         const data = await (await fetch('data.json')).json();
         window.item = lottie.loadAnimation({container: document.getElementById('a'), renderer: 'svg', loop: false, autoplay: false, animationData: data});
+        item.addEventListener('error', (e) => console.error('lottie-web: ' + (e.nativeError && e.nativeError.stack || e.type)));
         if (!item.isLoaded) await Promise.race([new Promise((k) => item.addEventListener('DOMLoaded', k)), new Promise((k) => setTimeout(k, 5000))]);
       });
       for (const j of jobs.filter((x) => x.file === files[i])) {

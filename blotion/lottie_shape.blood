@@ -286,7 +286,7 @@ fn lot_zigzag(p: LotPath, size: f64, ridges: f64, smooth: bool) -> LotPath {
     o.corner(p, 0, size, ridges, smooth, way)
     for i in 0..n {
         way = 0.0 - way
-        let q = p.piece(i)
+        let q = lot_even(p.piece(i))
         let reach = if smooth { std.f64.hypot(q[6] - q[0], q[7] - q[1]) / ((ridges + 1.0) * 2.0) } else { 0.0 }
         for k in 0..ridges.to_u64() {
             let t = (k + 1).to_f64() / (ridges + 1.0)
@@ -296,6 +296,13 @@ fn lot_zigzag(p: LotPath, size: f64, ridges: f64, smooth: bool) -> LotPath {
         }
         o.corner(p, i + 1, size, ridges, smooth, way)
     }
+    o
+}
+/// Handles that rest on their points are spread out, so steps along a straight line are even.
+fn lot_even(q: [f64; 8]) -> [f64; 8] {
+    let o = q
+    if q[0] == q[2] && q[1] == q[3] { o[2] = q[0] + (q[6] - q[0]) / 3.0; o[3] = q[1] + (q[7] - q[1]) / 3.0 }
+    if q[4] == q[6] && q[5] == q[7] { o[4] = q[6] + (q[0] - q[6]) / 3.0; o[5] = q[7] + (q[1] - q[7]) / 3.0 }
     o
 }
 fn LotPath.peak(mut o: LotPath, at: (f64, f64), ang: f64, way: f64, size: f64, after: f64, before: f64) {

@@ -23,7 +23,9 @@ fn Lottie.filter(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, t: f64, m:
         if x.kind == 29 {
             let s = x.at(0, t) * 0.3 * k
             let way = x.at(1, t)
-            g.lot_blur(if way == 3.0 { 0.0 } else { s }, if way == 2.0 { 0.0 } else { s })
+            // One colour stays itself however it's mixed. More than one have to mix as light, as browsers do in filters.
+            if y.kind is .Solid || y.kind is .Shape && y.drawing.styles.len() == 1 && y.drawing.styles[0].grad is .None { g.lot_blur(if way == 3.0 { 0.0 } else { s }, if way == 2.0 { 0.0 } else { s }) }
+            else { g.lot_blur_light(if way == 3.0 { 0.0 } else { s }, if way == 2.0 { 0.0 } else { s }) }
         } else if x.kind == 25 { l.drop_shadow(mut g, mut p, y, x, t, m) }
         else if x.kind == 20 || x.kind == 21 || x.kind == 23 || x.kind == 24 { g.lot_tint(x, t) }
     }
@@ -43,6 +45,53 @@ fn lot_smear(mut p: [u8], w: u64, h: u64, across: f64, down: f64, zero: u8) {
     let sum: Vec<u32> = []
     if across >= 0.3 { for r in boxes(across) { if r > 0 { smear_rows(p, mut o.items.slice_mut(0, w * h), w, h, r, .Nothing(zero)); copy(mut p, o.view_of()) } } }
     if down >= 0.3 { for r in boxes(down) { if r > 0 { smear_cols(p, mut o.items.slice_mut(0, w * h), w, h, r, mut sum, .Nothing(zero)); copy(mut p, o.view_of()) } } }
+}
+
+/// The same in linear light, on the part of the frame it reaches.
+fn Frame.lot_blur_light(mut f: Frame, across: f64, down: f64) {
+    if across < 0.3 && down < 0.3 { return }
+    let .Some(b) = f.drawn() else { return }
+    let s = f.sheet()
+    let (mx, my) = (std.f64.ceil(across * 3.0) + 2.0, std.f64.ceil(down * 3.0) + 2.0)
+    let x0 = std.num.max(b.x - mx, 0.0).to_u64()
+    let y0 = std.num.max(b.y - my, 0.0).to_u64()
+    let w = std.num.min((b.x + b.w + mx).to_u64(), f.w) - x0
+    let h = std.num.min((b.y + b.h + my).to_u64(), f.h) - y0
+    let line: Vec<f32> = []
+    for i in 0..256u64 { line.push(lot_linear(i.to_f64() / 255.0).to_f32()) }
+    let back: Vec<u8> = []
+    for i in 0..4097u64 { back.push((lot_unlinear(i.to_f64() / 4096.0) * 255.0 + 0.5).to_u8()) }
+    let p: Vec<f32> = Vec.with_capacity<f32>(w * h * 4)
+    for j in 0..h { for i in 0..w {
+        let q = ((y0 + j) * s.w + x0 + i) * 4
+        let a = s.px[q + 3].to_u32()
+        for k in 0..3u64 { p.push(if a == 0 { 0.0 } else { line[std.num.min(s.px[q + k].to_u32() * 255 / a, 255).to_u64()] * a.to_f32() / 255.0 }) }
+        p.push(a.to_f32() / 255.0)
+    } }
+    let t: Vec<f32> = Vec.filled<f32>(w * h * 4, 0.0f32)
+    if across >= 0.3 { for r in boxes(across) { if r > 0 { for j in 0..h { lot_run(p.view_of()[j * w * 4..(j + 1) * w * 4], mut t.items.slice_mut(j * w * 4, (j + 1) * w * 4), 4, r) }; std.mem.swap(mut p, mut t) } } }
+    if down >= 0.3 { for r in boxes(down) { if r > 0 { lot_run(p.view_of(), mut t.items.slice_mut(0, w * h * 4), w * 4, r); std.mem.swap(mut p, mut t) } } }
+    for j in 0..h { for i in 0..w {
+        let q = ((y0 + j) * s.w + x0 + i) * 4
+        let o = (j * w + i) * 4
+        let a = p[o + 3]
+        for k in 0..3u64 { s.px[q + k] = if a <= 0.0005 { 0 } else { (back[(sat(p[o + k] / a) * 4096.0 + 0.5).to_u64()].to_f32() * a + 0.5).to_u8() } }
+        s.px[q + 3] = (sat(a) * 255.0 + 0.5).to_u8()
+    } }
+    f.lay_sheet(s)
+}
+
+/// Averages `r` steps of `n` numbers either way, with nothing past the ends.
+fn lot_run(s: [f32], mut d: [f32], n: u64, r: u64) requires s.len == d.len && n > 0 {
+    let rows = s.len / n
+    let k = 1.0 / (2 * r + 1).to_f32()
+    let sum: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    for i in 0..std.num.min(r, rows) { for c in 0..n { sum[c] += s[i * n + c] } }
+    for i in 0..rows {
+        if i + r < rows { let a = s[(i + r) * n..(i + r + 1) * n]; for c in 0..n { sum[c] += a[c] } }
+        for c in 0..n { d[i * n + c] = sum[c] * k }
+        if i >= r { let a = s[(i - r) * n..(i - r + 1) * n]; for c in 0..n { sum[c] -= a[c] } }
+    }
 }
 
 /// A soft copy of the layer's outline underneath it. lottie-web cuts layer and shadow to the box around the layer's shapes, and so does this.
@@ -67,7 +116,7 @@ fn Lottie.drop_shadow(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, x: Lo
     p.seen = .None
     l.content(mut g, mut p, y, t, Matrix {}, 1.0)
     p.measure = false
-    if p.seen is .Some(b) { if p.veil(lot_box(m, b), false) is .Some(c) { g.mask(c, 0.0, 0.0) } }
+    if p.seen is .Some(q) { let b = Place { x: q.x + q.w * x.room[0], y: q.y + q.h * x.room[1], w: q.w * x.room[2], h: q.h * x.room[3] }; if p.veil(lot_box(m, b), false) is .Some(c) { g.mask(c, 0.0, 0.0) } }
 }
 
 /// Fill, tint, tritone and levels, pixel by pixel.

@@ -38,7 +38,8 @@ struct LotPic { id: str, w: f64, h: f64, file: str, pic: Option<Pic> }
 enum LotKind { Comp, Solid, Picture, Null, Shape, Text, Other }
 
 struct LotMask { mode: u8, inv: bool, form: LotForm, opacity: LotTrack, grow: LotTrack }
-struct LotFx { kind: u64, v: Vec<LotTrack> }
+/// An effect. `room` is how far around the layer's shapes it reaches, in parts of their box: x, y, width and height.
+struct LotFx { kind: u64, v: Vec<LotTrack>, room: [f64; 4] }
 
 struct LotLayer {
     kind: LotKind, ind: f64, parent: Option<u64>, from: f64, to: f64, start: f64, stretch: f64, mover: LotMover, opacity: LotTrack, hidden: bool, source: bool, blend: Blend
@@ -217,11 +218,20 @@ fn lot_fxs(x: std.json.Value) -> Vec<LotFx> {
         let .Some(q) = e.at_view(i) else { continue }
         let kind = lot_num(q, "ty", 0.0).to_u64()
         if !(kind == 20 || kind == 21 || kind == 23 || kind == 24 || kind == 25 || kind == 29 || kind == 35) { continue }
-        let f = LotFx { kind, v: [] }
+        let f = LotFx { kind, v: [], room: [0.0, 0.0, 1.0, 1.0] }
+        if q.get_view("fs") is .Some(r) { f.room = [lot_part(r, "x", 0.0), lot_part(r, "y", 0.0), lot_part(r, "width", 1.0), lot_part(r, "height", 1.0)] }
         if q.get_view("ef") is .Some(p) { for k in 0..p.len() { if p.at_view(k) is .Some(y) { f.v.push(lot_track(y, "v", [0.0, 0.0, 0.0, 0.0])) } } }
         o.push(move f)
     }
     o
+}
+
+/// A size such as `120%`.
+fn lot_part(v: std.json.Value, k: str, other: f64) -> f64 {
+    let s = lot_text(v, k)
+    if s == "" { return other }
+    let n = std.num.parse_f64(s.replace("%", "")) catch { _ => return other }
+    if s.ends_with("%") { n / 100.0 } else { n }
 }
 
 // ---- time
