@@ -754,7 +754,8 @@ fn Tree.paint_skin(t: Tree, mut w: Web, mut f: Frame, i: u64, at: Place, c: [(f6
         while n > 0 { n -= 1; t.paint_back(mut w, mut f, layers[n], i, x, y, b, line.clone())? }
     }
     let hole = Place { x: at.x + bd[3], y: at.y + bd[0], w: at.w - bd[1] - bd[3], h: at.h - bd[0] - bd[2] }
-    for d in s.shadows { if d.inset { w.lay_inset(mut f, hole, shrink(c, bd), d, b) } }
+    let n = s.shadows.len()
+    while n > 0 { n -= 1; if s.shadows[n].inset { w.lay_inset(mut f, hole, shrink(c, bd), s.shadows[n], b) } }
     if s.frame_image != "" && line is .None { t.paint_frame(mut w, mut f, i, at, b)?; return }
     if s.collapse && s.show == Show.Cell {
         // Joined borders lie half in this cell and half in the next.

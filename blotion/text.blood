@@ -83,8 +83,14 @@ fn Web.width(mut w: Web, s: Style, text: str) -> f64 needs { Native } fails { Re
     if w.fonts.len() == 0 { fail Refused { why: "a page with text needs a font: call Web.font first" } }
     if text == "" { return 0.0 }
     let key = std.hash.wymix(std.hash.wyhash(text, if s.caps { 11 } else { 5 }) ^ Web.font_key(s, s.size), s.tracking.to_bits() ^ std.hash.wyhash(s.tune(), 9))
-    if w.widths.get_view(key) is .Some(v) { return v.to_owned() }
+    if !(s.vertical > 0 && s.upright == 1) && w.widths.get_view(key) is .Some(v) { return v.to_owned() }
     let sum: f64 = 0.0
+    if s.vertical > 0 && s.upright == 1 {
+        // Letters that stand upright on the way down take their height.
+        let (u, d, _) = w.lines(s)
+        for l in letters(text) { sum += s.tracking + if is_wide(first_char(l)) { s.size } else { u + d } }
+        return sum
+    }
     for r in w.runs(s, text, is_right(text)) { sum += w.type.width(r.0, r.1)? }
     w.widths.insert(key, sum)
     sum
@@ -731,6 +737,9 @@ fn Tree.shorten(t: Tree, mut w: Web, mut line: Vec<Bit>, i: u64, room: f64, full
     // The dots stand right after the last letter.
     while line.len() > 0 && line[line.len() - 1].text == "" && !line[line.len() - 1].atom { used -= line[line.len() - 1].w + line[line.len() - 1].space; line.truncate(line.len() - 1) }
     let level: u8 = if t.nodes[i].style.rtl { 1 } else { 0 }
+    // A space before the dots stays only when both fit.
+    let n = line.len()
+    if n > 0 && used + dw > room + 0.01 { used -= line[n - 1].space; line[n - 1].space = 0.0 }
     line.push(Bit { node: i, text: dots.clone(), w: dw, level, gap: level })
     used + dw
 }
