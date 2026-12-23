@@ -66,6 +66,17 @@ test "shapes turn into each other without a jump" {
     assert stage_pair(a, group([square(1.0), square(1.0), square(1.0)])).a.len() == 3
 }
 
+test "holes stay holes while a shape changes" {
+    // Like b into i: an outline with a hole becomes two outlines.
+    let two = group([square(1.0), square(0.5).shift(spot(0.0, 1.0))])
+    let i = Thing.empty()
+    i.parts.push(ThingPart { loops: [two.parts[0].loops[0].clone(), two.parts[1].loops[0].clone()] })
+    let s = stage_pair(ring(0.5, 1.0), i)
+    let p = StagePen.new(200, 200)
+    p.trace(part_between(s.a[0], s.b[0], 0.0, 0.0).loops, StageMap { a: 50.0, b: 0.0, c: 100.0, d: 0.0, e: -50.0, f: 100.0 })
+    assert p.fill() && std.f64.abs(mask_sum(p) - blotion.PI * 1875.0) < 30.0
+}
+
 fn letter(tag: u64, x: f64) -> Thing { let t = square(0.5).shift(spot(x, 0.0)); t.parts[0].tag = tag; t }
 
 test "equal letters find each other" {
