@@ -230,13 +230,23 @@ class HTMLImageElement extends HTMLElement {
 }
 export const attr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 const drawings = new Map();
-// An SVG file as a picture: the drawing itself, sized as an image would be.
+// An SVG file as a picture: the drawing itself, sized as an image would be. Names inside it get a mark of their own, because
+// two files may both have a `.cls-1`.
 const svgPicture = (p, css, el) => {
   let d = drawings.get(p);
-  if (!d) { let t = N.readText(p).replace(/<\?xml[^]*?\?>|<!DOCTYPE[^>]*>|<!--[^]*?-->/g, '').trim(); t = t.slice(t.indexOf('<svg')); if (/font-family/.test(t)) for (const m of t.matchAll(/font-family\s*[=:]\s*["']?([^"';>]+)/g)) families.add(m[1]); const [w, h] = pictureSize(p), head = /^<svg[^>]*>/.exec(t)[0]; let q = head.replace(/\s(width|height|style|class)=("[^"]*"|'[^']*')/g, ''); if (!/viewBox=/.test(q)) q = q.replace(/>$/, ` viewBox="0 0 ${w} ${h}">`); drawings.set(p, (d = {head: q, rest: t.slice(head.length), w, h})); }
-  const fit = /object-fit:\s*(\w+)/.exec(css)?.[1], keep = fit === 'cover' ? 'xMidYMid slice' : fit === 'contain' ? 'xMidYMid meet' : /height/.test(css) && /width/.test(css) && !fit ? 'none' : null;
+  if (!d) {
+    let t = N.readText(p).replace(/<\?xml[^]*?\?>|<!DOCTYPE[^>]*>|<!--[^]*?-->/g, '').trim(); t = t.slice(t.indexOf('<svg')); const own = `s${drawings.size}-`, [w, h] = pictureSize(p);
+    for (const m of t.matchAll(/font-family\s*[=:]\s*["']?([^"';>]+)/g)) families.add(m[1]);
+    t = t.replace(/\sclass="([^"]*)"/g, (_, c) => ` class="${c.split(/\s+/).filter(Boolean).map((x) => own + x).join(' ')}"`).replace(/\sid="([^"]*)"/g, ` id="${own}$1"`).replace(/url\((["']?)#([^)"']+)\1\)/g, `url(#${own}$2)`).replace(/href="#([^"]+)"/g, `href="#${own}$1"`)
+      .replace(/(<style[^>]*>)([^]*?)(<\/style>)/g, (_, a, c, z) => a + c.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/([^{}]+)\{/g, (m) => m.replace(/([.#])(-?[_a-zA-Z][-\w]*)/g, `$1${own}$2`)) + z);
+    const head = /^<svg[^>]*>/.exec(t)[0]; let q = head.replace(/\s(width|height|style)=("[^"]*"|'[^']*')/g, ''); if (!/viewBox=/.test(q)) q = q.replace(/>$/, ` viewBox="0 0 ${w} ${h}">`);
+    drawings.set(p, (d = {head: q, rest: t.slice(head.length), w, h}));
+  }
+  const at = (k) => el.hasAttribute(k) || new RegExp(`(?:^|;)\\s*${k}\\s*:\\s*(?!auto)`).test(css), wide = at('width'), high = at('height'), fit = /object-fit:\s*([-\w]+)/.exec(css)?.[1], keep = fit === 'cover' ? 'xMidYMid slice' : fit === 'contain' || fit === 'scale-down' ? 'xMidYMid meet' : wide && high && (!fit || fit === 'fill') ? 'none' : null;
   let head = d.head; if (keep) head = head.replace(/\spreserveAspectRatio="[^"]*"/, '').replace(/>$/, ` preserveAspectRatio="${keep}">`);
-  return head.replace(/^<svg/, `<svg width="${el.getAttribute('width') ?? d.w}" height="${el.getAttribute('height') ?? d.h}" style="${attr(css)}"`) + d.rest;
+  // With one side given, the other follows from the shape.
+  const size = wide || high ? ['width', 'height'].filter((k) => el.hasAttribute(k)).map((k) => ` ${k}="${el.getAttribute(k)}"`).join('') : ` width="${d.w}" height="${d.h}"`;
+  return head.replace(/^<svg/, `<svg${size} style="${attr(css)}"`) + d.rest;
 };
 g.Image = class { constructor(w, h) { const i = g.document.createElement('img'); if (w) i.width = w; if (h) i.height = h; return i; } };
 
@@ -311,12 +321,12 @@ const set = new Set(); doc.fonts = {add: (f) => { set.add(f); f.load().catch(() 
 let facesRead = 0;
 const readFaces = () => { for (; facesRead < fontFaces.length; facesRead++) { const f = fontFaces[facesRead]; if (f['font-family'] && f.src) { const r = f['unicode-range']; if (r && !/U\+0{0,4}(00)?-|U\+0000/i.test(r)) continue; loadFace(f['font-family'], f.src, {weight: f['font-weight'], style: f['font-style']}, f.base); } } if (facesRead > fontFaces.length) facesRead = fontFaces.length; };
 
-// Fonts of this computer, as the browser finds them: by name, and by kind.
+// Fonts of this computer, as the browser finds them: by name, and by kind. Like Chrome, a stand-in counts only when its letters are as wide.
 const asked = new Map();
 export const systemFont = (name, weight, italic) => {
   const k = `${name}|${weight}|${italic}`; let p = asked.get(k); if (p !== undefined) return p;
   const kind = {'system-ui': 'sans-serif', 'ui-sans-serif': 'sans-serif', '-apple-system': '', BlinkMacSystemFont: '', 'ui-monospace': 'monospace', 'ui-serif': 'serif', 'ui-rounded': 'sans-serif'}[name] ?? name; p = null;
-  if (kind) { const o = N.run(['fc-match', '-f', '%{file}\n%{family}\n%{variable}\n%{weight}', `${kind.replace(/[-:,\\]/g, '\\$&')}:weight=${{100: 0, 200: 40, 300: 50, 400: 80, 500: 100, 600: 180, 700: 200, 800: 205, 900: 210}[Math.round(weight / 100) * 100] ?? 80}${italic ? ':slant=100' : ''}`]); if (o) { const [file, fam, variable] = o.split('\n'); const same = fam.toLowerCase().split(',').includes(kind.toLowerCase()), swap = /^(arial|helvetica|times( new roman)?|courier( new)?|georgia|verdana|impact)$/i.test(kind); if (same || swap || /^(sans-serif|serif|monospace|cursive|fantasy|emoji)$/.test(kind)) p = {file, variable: variable === 'True', same}; } }
+  if (kind) { const o = N.run(['fc-match', '-f', '%{file}\n%{family}\n%{variable}\n%{weight}', `${kind.replace(/[-:,\\]/g, '\\$&')}:weight=${{100: 0, 200: 40, 300: 50, 400: 80, 500: 100, 600: 180, 700: 200, 800: 205, 900: 210}[Math.round(weight / 100) * 100] ?? 80}${italic ? ':slant=100' : ''}`]); if (o) { const [file, fam, variable] = o.split('\n'); const same = fam.toLowerCase().split(',').includes(kind.toLowerCase()), swap = /^(liberation|arimo|tinos|cousine|gelasio|carlito|caladea)/i.test(fam); if (same || swap || /^(sans-serif|serif|monospace|cursive|fantasy|emoji)$/.test(kind)) p = {file, variable: variable === 'True', same}; } }
   asked.set(k, p);
   return p;
 };

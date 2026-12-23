@@ -206,7 +206,7 @@ const shorten = (css) => { const m = new Map(); for (const [k, v] of declaration
 
 // ---- custom properties and colours
 
-export const needsVars = {on: false, colors: /oklch\(|oklab\(|color-mix\(|\blab\(|\blch\(|color\(|light-dark\(|hwb\(|env\(/, plain: (s) => plainColors(s), urls: (s) => s, file: (s) => s}; // `urls` and `file` are filled in by web.js
+export const needsVars = {on: false, colors: /calc\([-+*/.\d\spx()]+\)|oklch\(|oklab\(|color-mix\(|\blab\(|\blch\(|color\(|light-dark\(|hwb\(|env\(/, plain: (s) => plainColors(s), urls: (s) => s, file: (s) => s}; // `urls` and `file` are filled in by web.js
 
 // Fills in every var(). A value that can't be filled in takes its whole declaration with it, as CSS has it.
 export const resolveVars = (s, vars) => {
@@ -276,6 +276,8 @@ const turned = new Map();
 const plainColors = (s) => {
   let o = turned.get(s); if (o !== undefined) return o;
   o = s.replace(/env\([^)]*\)/g, '0px');
+  // Sums of plain pixels are worked out here.
+  o = o.replace(/calc\(((?:[-+*/.\d\s]|px|\((?:[-+*/.\d\s]|px)*\))+)\)/g, (m, e) => { let v; try { v = new Function(`return (${e.replace(/px/g, '')})`)(); } catch { return m; } return Number.isFinite(v) ? `${+v.toFixed(5)}${e.includes('px') ? 'px' : ''}` : m; });
   for (let guard = 0; guard < 200; guard++) {
     const m = /(oklch|oklab|color-mix|lab|lch|color|light-dark|hwb)\(/.exec(o); if (!m || (m.index && /[-\w]/.test(o[m.index - 1]))) break;
     let d = 0, e = m.index; for (; e < o.length; e++) { if (o[e] === '(') d++; else if (o[e] === ')' && !--d) break; }
