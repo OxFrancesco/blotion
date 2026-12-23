@@ -1,0 +1,344 @@
+namespace teaching
+
+// Places and things: a room, a clock, a yard, a street, water at night, wind, machines, and a hole in space.
+
+/// The sound of an empty room: air, and a building far behind it.
+pub fn SoundTape.room(mut t: SoundTape, at: f64, seconds: f64, gain: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    let count = sound_samples(seconds)
+    for side in 0..2u64 {
+        let o: Vec<f32> = Vec.with_capacity<f32>(count)
+        let deep = sound_low(95.0, 0.6)
+        let mid = sound_low(420.0, 0.6)
+        let air = sound_band(1900.0, 0.5)
+        let clean = sound_high(32.0, 0.7)
+        let slow = sound_low(0.35, 0.7)
+        for i in 0..count {
+            let w = r.noise()
+            let sway = 1.0 + 40.0 * slow.step(r.noise())
+            let v = deep.step(w) * 1.6 * std.f64.clamp(sway, 0.6, 1.5) + mid.step(w) * 0.30 + air.step(w) * 0.05
+            o.push(clean.step(v).to_f32())
+        }
+        let last = std.num.min(count, 2400)
+        for i in 0..last { let g = i.to_f32() / last.to_f32(); o[i] = o[i] * g; o[count - 1 - i] = o[count - 1 - i] * g }
+        t.place(o, at, gain * 0.35, if side == 0 { -0.8 } else { 0.8 })
+    }
+}
+
+/// One tick of a wall clock. `tock` is the lower one.
+pub fn SoundTape.tick(mut t: SoundTape, at: f64, gain: f64, pan: f64, tock: bool) {
+    let o: Vec<f32> = Vec.filled<f32>(sound_samples(0.14), 0.0f32)
+    let k: f64 = if tock { 0.84 } else { 1.0 }
+    let parts: [(f64, f64, f64); 5] = [(1870.0, 0.30, 0.016), (3150.0, 0.24, 0.010), (4900.0, 0.10, 0.007), (640.0, 0.26, 0.032), (318.0, 0.20, 0.050)]
+    for m in parts {
+        sound_ring(mut o, 0, SoundRing { f: m.0 * k, gain: m.1, fall: m.2 })
+        // The wheel falls back a moment later.
+        sound_ring(mut o, 1150, SoundRing { f: m.0 * k * 1.06, gain: m.1 * 0.35, fall: m.2 * 0.8 })
+    }
+    sound_touch(mut o, 0.0004, 0.12, 0.02)
+    t.place(o, at, gain, pan)
+}
+
+/// A small sparrow. Short whistles that fall and rise.
+pub fn SoundTape.sparrow(mut t: SoundTape, at: f64, gain: f64, pan: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    let x = at
+    let base = r.from(3300.0, 4300.0)
+    for _ in 0..(2.0 + r.next() * 4.0).to_u64() {
+        let long = r.from(0.035, 0.085)
+        let (from, to) = (base * r.from(0.95, 1.35), base * r.from(0.75, 1.1))
+        let o: Vec<f32> = []
+        let turn: f64 = 0.0
+        for i in 0..sound_samples(long) {
+            let q = i.to_f64() / SOUND_RATE / long
+            turn += (from + (to - from) * std.f64.sqrt(q)) / SOUND_RATE
+            o.push((std.f64.sin(SOUND_TAU * turn) * std.f64.sin(SOUND_TAU / 2.0 * q) * (0.8 + 0.2 * std.f64.sin(q * 60.0))).to_f32())
+        }
+        t.place(o, x, gain * r.from(0.5, 1.0), pan)
+        x += long + r.from(0.05, 0.16)
+    }
+}
+
+/// A throat: a buzz that glides along a line of (seconds, hertz) through two openings. For children and gulls, always far off.
+fn sound_throat(line: Vec<(f64, f64)>, a: f64, b: f64, rasp: f64, mut r: SoundSeed) -> Vec<f32> {
+    let long = line[line.len() - 1].0
+    let o: Vec<f32> = Vec.with_capacity<f32>(sound_samples(long))
+    let one = sound_band(a, 3.0)
+    let two = sound_band(b, 4.0)
+    let at: f64 = 0.0
+    let f: f64 = 0.0
+    let jump = sound_low(70.0, 0.7)
+    for i in 0..sound_samples(long) {
+        let x = i.to_f64() / SOUND_RATE
+        if i % 16 == 0 { f = sound_line(line, x) }
+        at += f * (1.0 + rasp * jump.step(r.noise())) / SOUND_RATE
+        if at >= 1.0 { at -= 1.0 }
+        let p = 1.0 - std.f64.abs(at * 2.0 - 1.0) * 2.0
+        let v = p * p * p + r.noise() * 0.05
+        let e = std.f64.min(x / 0.04, 1.0) * std.f64.min((long - x) / 0.10, 1.0)
+        o.push(((one.step(v) + two.step(v) * 0.7 + v * 0.10) * e).to_f32())
+    }
+    o
+}
+
+/// Children playing on the far side of a yard: calls that have lost their words on the way, and a ball.
+pub fn SoundTape.yard(mut t: SoundTape, at: f64, seconds: f64, gain: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    let far = SoundTape.new(seconds + 1.5)
+    let n = (seconds * 4.2).to_u64()
+    for _ in 0..n {
+        let base = r.from(330.0, 560.0)
+        let long = r.from(0.18, 0.62)
+        let high = r.from(1.05, 1.5)
+        let line: Vec<(f64, f64)> = [(0.0, base), (long * r.from(0.2, 0.5), base * high), (long, base * r.from(0.8, 1.05))]
+        let o = sound_throat(line, r.from(620.0, 980.0), r.from(1500.0, 2500.0), 0.6, mut r)
+        far.place(o, r.from(0.0, seconds), r.from(0.15, 1.0) * 0.5, r.from(-0.9, 0.9))
+    }
+    let x = r.from(0.1, 0.5)
+    while x < seconds {
+        far.deep(SoundNote { at: x, key: 52.0, long: 0.16, loud: 0.35, pan: -0.3 })
+        x += r.from(0.42, 0.58)
+    }
+    let air = far.reverb(SoundRoom { seconds: 1.1, size: 0.9, dull: 2600.0, before: 0.05 })
+    air.add(far, 0.0, 0.35)
+    air.filter(sound_low(2300.0, 0.6))
+    air.filter(sound_high(260.0, 0.7))
+    air.shape([(0.0, 0.0), (0.12, 1.0), (seconds - 0.6, 1.0), (seconds, 0.0)])
+    t.add(air, at, gain)
+}
+
+/// Something going past. `closest` is when it's nearest, `side` which side it passes on, `fast` in metres a second, `engine` its hum in hertz (0 for none).
+pub fn SoundTape.pass(mut t: SoundTape, closest: f64, side: f64, fast: f64, engine: f64, gain: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    let reach = 26.0 / fast
+    let count = sound_samples(reach * 2.0)
+    let from = closest - reach
+    let near: f64 = 2.4
+    let hiss = sound_band(720.0, 0.5)
+    let tyre = sound_band(1500.0, 0.7)
+    let dull: SoundSweep = SoundSweep {}
+    let turn: f64 = 0.0
+    let gl: f64 = 0.0
+    let gr: f64 = 0.0
+    let amount: f64 = 0.0
+    let bend: f64 = 1.0
+    let base = std.f64.round(from * SOUND_RATE).to_i64()
+    for i in 0..count {
+        if i % 32 == 0 {
+            let x = (i.to_f64() / SOUND_RATE - reach) * fast
+            let d = std.f64.hypot(x, near)
+            amount = near / d * std.f64.min(1.0, (26.0 - std.f64.abs(x)) / 9.0)
+            bend = 1.0 / (1.0 + fast / 343.0 * x / d)
+            // It comes from the middle of the picture and leaves behind the ear.
+            let p = sound_pan(side * std.f64.smoothstep(-26.0, 1.0, x))
+            gl = p.0
+            gr = p.1
+            dull.tune(500.0 + 5200.0 * near / d, 0.6)
+        }
+        turn += engine * bend / SOUND_RATE
+        if turn >= 1.0 { turn -= 1.0 }
+        let w = r.noise()
+        let hum: f64 = if engine > 0.0 { sound_round(turn) * 0.32 + sound_round(turn * 2.0 - std.f64.floor(turn * 2.0)) * 0.24 + sound_round(turn * 3.0 - std.f64.floor(turn * 3.0)) * 0.10 } else { 0.0 }
+        let v = dull.step(hiss.step(w) * 1.1 + tyre.step(w) * 0.5 + hum).0 * amount * gain
+        let k = base + i.to_i64()
+        if k >= 0 && k.to_u64() < t.l.len() { t.l[k.to_u64()] += (v * gl).to_f32(); t.r[k.to_u64()] += (v * gr).to_f32() }
+    }
+}
+
+/// Wind. `line` holds (seconds, strength) points, and the wind sings a little higher when it's stronger.
+pub fn SoundTape.wind(mut t: SoundTape, at: f64, line: Vec<(f64, f64)>, tone: f64, gain: f64, seed: u64) {
+    if line.len() == 0 { return }
+    let r = SoundSeed.new(seed)
+    let count = sound_samples(line[line.len() - 1].0)
+    for side in 0..2u64 {
+        let o: Vec<f32> = Vec.with_capacity<f32>(count)
+        let a: SoundSweep = SoundSweep {}
+        let b: SoundSweep = SoundSweep {}
+        let (p, q, m) = (r.from(0.0, 6.0), r.from(0.0, 6.0), r.from(0.11, 0.19))
+        let e: f64 = 0.0
+        for i in 0..count {
+            if i % 64 == 0 {
+                let x = i.to_f64() / SOUND_RATE
+                e = sound_line(line, x)
+                let gust = 0.5 + 0.28 * std.f64.sin(SOUND_TAU * m * x + p) + 0.18 * std.f64.sin(SOUND_TAU * m * 2.7 * x + q)
+                a.tune(tone * (0.6 + 0.9 * e * gust), 1.6)
+                b.tune(tone * 2.9 * (0.6 + 0.8 * e * gust), 2.2)
+                e = e * (0.45 + 0.9 * gust)
+            }
+            let w = r.noise()
+            o.push(((a.step(w).1 * 1.0 + b.step(w).1 * 0.22) * e).to_f32())
+        }
+        t.place(o, at, gain, if side == 0 { -0.75 } else { 0.75 })
+    }
+}
+
+/// Water against stone at night: slow washes and small drops.
+pub fn SoundTape.water(mut t: SoundTape, at: f64, line: Vec<(f64, f64)>, gain: f64, seed: u64) {
+    if line.len() == 0 { return }
+    let r = SoundSeed.new(seed)
+    let long = line[line.len() - 1].0
+    let count = sound_samples(long)
+    let o = SoundTape.new(long + 0.3)
+    for side in 0..2u64 {
+        let one: Vec<f32> = Vec.with_capacity<f32>(count)
+        let low = sound_band(260.0, 0.5)
+        let wash: SoundSweep = SoundSweep {}
+        let (p, q) = (r.from(0.0, 6.0), r.from(0.0, 6.0))
+        let e: f64 = 0.0
+        let f: f64 = 0.0
+        for i in 0..count {
+            if i % 64 == 0 {
+                let x = i.to_f64() / SOUND_RATE
+                // Waves arrive every three seconds or so, never quite in step.
+                let a = std.f64.max(std.f64.sin(SOUND_TAU * x / 3.3 + p + 0.8 * std.f64.sin(x * 0.41)), 0.0)
+                let b = std.f64.max(std.f64.sin(SOUND_TAU * x / 2.3 + q), 0.0)
+                e = 0.10 + 0.55 * a * a + 0.30 * b * b * b
+                f = 420.0 + 1500.0 * a * a
+                wash.tune(f, 0.8)
+            }
+            let w = r.noise()
+            one.push(((wash.step(w).1 * 0.55 + low.step(w) * 0.35) * e).to_f32())
+        }
+        o.place(one, 0.0, 1.0, if side == 0 { -0.85 } else { 0.85 })
+    }
+    for _ in 0..(long * 5.0).to_u64() {
+        let f = r.from(340.0, 1250.0)
+        let fall = r.from(0.02, 0.06)
+        let drop: Vec<f32> = []
+        let turn: f64 = 0.0
+        for i in 0..sound_samples(fall * 2.0) {
+            let x = i.to_f64() / SOUND_RATE
+            turn += f * (1.0 + 5.0 * x) / SOUND_RATE
+            drop.push((std.f64.sin(SOUND_TAU * turn) * std.f64.min(x / 0.002, 1.0) * std.f64.exp(-5.0 * x / fall) * std.f64.min((fall * 2.0 - x) / 0.004, 1.0)).to_f32())
+        }
+        let g = r.next()
+        o.place(drop, r.from(0.0, long - 0.2), g * g * 0.09, r.from(-0.9, 0.9))
+    }
+    o.shape(line)
+    t.add(o, at, gain)
+}
+
+/// Boards of a pier rattling past: `many` a second.
+pub fn SoundTape.planks(mut t: SoundTape, at: f64, seconds: f64, many: f64, gain: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    let x: f64 = 0.0
+    while x < seconds {
+        let o: Vec<f32> = Vec.filled<f32>(sound_samples(0.18), 0.0f32)
+        let k = r.from(0.85, 1.18)
+        let parts: [(f64, f64, f64); 4] = [(132.0, 0.6, 0.10), (287.0, 0.45, 0.07), (566.0, 0.22, 0.04), (1120.0, 0.08, 0.02)]
+        for p in parts { sound_ring(mut o, 0, SoundRing { f: p.0 * k, gain: p.1 * r.from(0.6, 1.0), fall: p.2 }) }
+        sound_touch(mut o, 0.002, 0.15, 0.03)
+        t.place(o, at + x, gain * r.from(0.5, 1.0) * std.f64.min(1.0, (seconds - x) * 2.0), r.from(-0.5, 0.5))
+        x += r.from(0.85, 1.15) / many
+    }
+}
+
+/// A gull, a long way out: a few falling cries.
+pub fn SoundTape.gull(mut t: SoundTape, at: f64, cries: u64, gain: f64, pan: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    let far = SoundTape.new(cries.to_f64() * 0.55 + 3.5)
+    let x: f64 = 0.0
+    let base = r.from(880.0, 1040.0)
+    for i in 0..cries {
+        let long = r.from(0.26, 0.42) * (if i == 0 { 1.4 } else { 1.0 })
+        let top = base * r.from(1.12, 1.3)
+        let o = sound_throat([(0.0, base * 0.9), (long * 0.22, top), (long * 0.6, top * 0.92), (long, base * 0.72)], 1500.0, 2900.0, 1.6, mut r)
+        far.place(o, x, (if i == 0 { 1.0 } else { 0.8 - 0.09 * i.to_f64() }) * 0.4, pan)
+        x += long + r.from(0.07, 0.16)
+    }
+    let air = far.reverb(SoundRoom { seconds: 2.6, size: 1.0, dull: 2800.0, before: 0.09, low: 500.0 })
+    air.add(far, 0.0, 0.30)
+    air.filter(sound_low(3400.0, 0.6))
+    t.add(air, at, gain)
+}
+
+/// A ship's horn across the water.
+pub fn SoundTape.horn(mut t: SoundTape, at: f64, key: f64, seconds: f64, gain: f64, pan: f64) {
+    let far = SoundTape.new(seconds + 5.0)
+    let r = SoundSeed.new(4242)
+    let parts: [(f64, f64); 2] = [(0.0, 1.0), (7.02, 0.5)]
+    for part in parts {
+        let f = sound_pitch(key + part.0)
+        let o: Vec<f32> = []
+        let turn: f64 = 0.0
+        let two: f64 = 0.3
+        let soft = sound_low(520.0, 0.6)
+        for i in 0..sound_samples(seconds + 0.6) {
+            let x = i.to_f64() / SOUND_RATE
+            let bend = 1.0 - 0.03 * std.f64.exp(0.0 - x / 0.12)
+            turn += f * bend / SOUND_RATE
+            two += f * 1.004 * bend / SOUND_RATE
+            if turn >= 1.0 { turn -= 1.0 }
+            if two >= 1.0 { two -= 1.0 }
+            let e = std.f64.smoothstep(0.0, 0.35, x) * (1.0 - std.f64.smoothstep(seconds, seconds + 0.6, x))
+            o.push((soft.step(turn + two - 1.0 + r.noise() * 0.05) * e).to_f32())
+        }
+        far.place(o, 0.0, part.1 * 0.4, pan)
+    }
+    let air = far.reverb(SoundRoom { seconds: 4.5, size: 1.0, dull: 1300.0, before: 0.12, low: 60.0 })
+    air.add(far, 0.0, 0.25)
+    t.add(air, at, gain)
+}
+
+/// A small machine turning: ratchets, wooden knocks and a wheel, all on a beat of `beat` seconds. `line` is how much of it there is.
+pub fn SoundTape.gears(mut t: SoundTape, at: f64, line: Vec<(f64, f64)>, beat: f64, gain: f64, seed: u64) {
+    if line.len() == 0 { return }
+    let r = SoundSeed.new(seed)
+    let long = line[line.len() - 1].0
+    let count = (long / beat * 4.0).to_u64()
+    for i in 0..count {
+        let x = i.to_f64() * beat / 4.0
+        let g = sound_line(line, x)
+        if g <= 0.01 { continue }
+        let kind = i % 8
+        // A steady small ratchet, a knock on the beat and a lighter one off it.
+        let o: Vec<f32> = Vec.filled<f32>(sound_samples(0.12), 0.0f32)
+        let parts: [(f64, f64, f64); 3] = if kind == 0 { [(410.0, 0.5, 0.060), (905.0, 0.3, 0.030), (2100.0, 0.08, 0.012)] } else if kind == 4 { [(545.0, 0.4, 0.050), (1220.0, 0.25, 0.025), (2600.0, 0.08, 0.010)] } else if kind == 3 || kind == 6 { [(1480.0, 0.22, 0.022), (2950.0, 0.14, 0.012), (4400.0, 0.05, 0.007)] } else { [(3300.0, 0.10, 0.009), (5100.0, 0.07, 0.006), (7000.0, 0.03, 0.004)] }
+        for p in parts { sound_ring(mut o, 0, SoundRing { f: p.0 * r.from(0.985, 1.015), gain: p.1 * r.from(0.7, 1.0), fall: p.2 }) }
+        sound_touch(mut o, 0.0005, 0.10, 0.02)
+        t.place(o, at + x, g * gain * 0.6, (kind.to_f64() - 3.5) * 0.16)
+    }
+}
+
+/// A huge, low swell: the ground giving way. It keeps falling and never arrives. `line` is how strong it is.
+pub fn SoundTape.hole(mut t: SoundTape, at: f64, line: Vec<(f64, f64)>, key: f64, gain: f64, seed: u64) {
+    if line.len() == 0 { return }
+    let r = SoundSeed.new(seed)
+    let count = sound_samples(line[line.len() - 1].0)
+    let f = sound_pitch(key)
+    for side in 0..2u64 {
+        let o: Vec<f32> = Vec.with_capacity<f32>(count)
+        let at_: [f64; 6] = [0.0; 6]
+        let go: [f64; 6] = [0.0; 6]
+        let g: [f64; 6] = [0.0; 6]
+        for k in 0..6u64 { at_[k] = r.next() }
+        let (sub, two) = (r.next(), r.next())
+        let rumble = sound_low(75.0, 0.8)
+        let stone: SoundSweep = SoundSweep {}
+        let clean = sound_high(25.0, 0.7)
+        let e: f64 = 0.0
+        for i in 0..count {
+            if i % 32 == 0 {
+                let x = i.to_f64() / SOUND_RATE
+                e = sound_line(line, x)
+                // Roger Shepard's falling tones: an octave every nine seconds, the top fading in as the bottom fades out.
+                for k in 0..6u64 {
+                    let p = std.f64.rem_euclid(k.to_f64() - x / 9.0, 6.0)
+                    go[k] = f * std.f64.exp2(p + (if side == 0 { 0.0 } else { 0.004 })) / SOUND_RATE
+                    g[k] = std.f64.exp(0.0 - (p - 1.7) * (p - 1.7) / 1.5) * 0.26
+                }
+                stone.tune(90.0 + 420.0 * e * e, 0.8)
+            }
+            let w = r.noise()
+            let v = rumble.step(w) * 1.5 + stone.step(w).0 * 0.10
+            for k in 0..6u64 { at_[k] += go[k]; if at_[k] >= 1.0 { at_[k] -= 1.0 }; v += sound_round(at_[k]) * g[k] }
+            sub += f / SOUND_RATE
+            two += f * 2.0 * 1.0015 / SOUND_RATE
+            if sub >= 1.0 { sub -= 1.0 }
+            if two >= 1.0 { two -= 1.0 }
+            v += sound_round(sub) * 0.55 + sound_round(two) * 0.30
+            o.push((clean.step(v) * e).to_f32())
+        }
+        t.place(o, at, gain * 0.5, if side == 0 { -0.7 } else { 0.7 })
+    }
+}

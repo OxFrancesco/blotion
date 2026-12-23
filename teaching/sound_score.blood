@@ -1,0 +1,77 @@
+namespace teaching
+
+// A score: a list of notes for named players, turned into sound all at once.
+
+@derive(Copy, Eq)
+pub enum SoundPlayer { Piano, Strings, Voices, Box, Bell, Pluck, Drone, Deep, Glass }
+
+/// One note for one player. `rise`, `fall` and `bright` are for the players that hold a note: strings, voices, glass and drone.
+pub struct SoundPart { pub who: SoundPlayer, pub note: SoundNote, pub rise: f64 = 0.8, pub fall: f64 = 1.0, pub bright: f64 = 0.4 }
+
+pub struct SoundScore { pub parts: Vec<SoundPart> }
+
+pub fn SoundScore.new() -> SoundScore { SoundScore { parts: [] } }
+
+pub fn SoundScore.play(mut s: SoundScore, who: SoundPlayer, move note: SoundNote) { s.parts.push(SoundPart { who, note }) }
+
+/// Several keys held together. Low keys stand in the middle and high ones spread out.
+pub fn SoundScore.chord(mut s: SoundScore, who: SoundPlayer, at: f64, long: f64, keys: Vec<f64>, loud: f64, rise: f64, fall: f64, bright: f64) {
+    let n = keys.len().to_f64()
+    for i in 0..keys.len() {
+        let pan = (i.to_f64() + 0.5 - n / 2.0) / std.f64.max(n, 1.0) * (if i % 2 == 0 { 0.9 } else { -0.9 })
+        s.parts.push(SoundPart { who, note: SoundNote { at, key: keys[i], long, loud, pan }, rise, fall, bright })
+    }
+}
+
+/// A tune: (key, beats) one after another, with a `beat` in seconds. Key 0 is a rest. Every note rings on a little into the next.
+/// `lean` moves each note a hair, so that it's played and not counted.
+pub fn SoundScore.tune(mut s: SoundScore, who: SoundPlayer, at: f64, beat: f64, notes: Vec<(f64, f64)>, loud: f64, ring: f64, pan: f64, lean: f64) {
+    let r = SoundSeed.new((at * 1000.0).to_u64() + 5)
+    let x = at
+    for n in notes {
+        if n.0 > 0.0 {
+            let long = n.1 * beat * ring
+            s.parts.push(SoundPart { who, note: SoundNote { at: x + r.from(0.0 - lean, lean), key: n.0, long, loud: loud * r.from(0.88, 1.06), pan }, rise: std.f64.min(0.35, long * 0.4), fall: std.f64.min(0.6, long * 0.6), bright: 0.5 })
+        }
+        x += n.1 * beat
+    }
+}
+
+/// Every note of one player on one tape.
+pub fn SoundScore.stem(s: SoundScore, who: SoundPlayer, seconds: f64) -> SoundTape {
+    let t = SoundTape.new(seconds)
+    for p in s.parts {
+        if p.who != who { continue }
+        let n = p.note
+        match who {
+            .Piano => t.piano(n),
+            .Strings => t.strings(n, SoundBow { rise: p.rise, fall: p.fall, bright: p.bright }),
+            .Voices => t.voices(n, p.rise, p.fall, p.bright),
+            .Box => t.music_box(n),
+            .Bell => t.bell(n),
+            .Pluck => t.pluck(n),
+            .Drone => t.drone(n, p.rise, p.fall),
+            .Deep => t.deep(n),
+            .Glass => t.glass(n, p.rise, p.fall),
+        }
+    }
+    t
+}
+
+/// How much of each player goes to the hall.
+fn sound_send(who: SoundPlayer) -> f64 {
+    match who { .Piano => 0.26, .Strings => 0.34, .Voices => 0.60, .Box => 0.42, .Bell => 0.5, .Pluck => 0.28, .Drone => 0.05, .Deep => 0.30, .Glass => 0.55 }
+}
+
+/// The whole score, each player on a processor of its own: what the players sound like close by, and what the hall should hear of them.
+pub fn SoundScore.render(s: SoundScore, seconds: f64) -> (SoundTape, SoundTape) needs { std.tasks.Tasks } {
+    let players: Vec<SoundPlayer> = [.Piano, .Strings, .Voices, .Box, .Bell, .Pluck, .Drone, .Deep, .Glass]
+    let stems = std.tasks.par_map(players, { p => s.stem(p, seconds) })
+    let dry = SoundTape.new(seconds)
+    let send = SoundTape.new(seconds)
+    for i in 0..players.len() {
+        dry.add(stems[i], 0.0, 1.0)
+        send.add(stems[i], 0.0, sound_send(players[i]))
+    }
+    (dry, send)
+}
