@@ -11,11 +11,11 @@ const Effect = ({name, options, src, bg}) => (
   </AbsoluteFill>
 );
 const Pic = ({src}) => <AbsoluteFill style={{backgroundColor: 'black'}}><img src={staticFile(src)} style={{width: 640, height: 360}} /></AbsoluteFill>;
-const Change = ({name, options}) => (
+const Change = ({name, options, from = "a.png", to = "b.png"}) => (
   <TransitionSeries>
-    <TransitionSeries.Sequence durationInFrames={30}><Pic src="a.png" /></TransitionSeries.Sequence>
+    <TransitionSeries.Sequence durationInFrames={30}><Pic src={from} /></TransitionSeries.Sequence>
     <TransitionSeries.Transition presentation={pick(transitions, name)(options)} timing={linearTiming({durationInFrames: 20})} />
-    <TransitionSeries.Sequence durationInFrames={30}><Pic src="b.png" /></TransitionSeries.Sequence>
+    <TransitionSeries.Sequence durationInFrames={30}><Pic src={to} /></TransitionSeries.Sequence>
   </TransitionSeries>
 );
 const Clear = () => (

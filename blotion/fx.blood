@@ -233,6 +233,12 @@ pub fn Options.texts(o: Options, k: str, other: [str]) -> Vec<str> {
     if r.len() == 0 { for q in other { r.push(q.clone()) } }
     r
 }
+/// A colour as 0xRRGGBB.
+pub fn Options.rgb(o: Options, k: str, other: u32) -> u32 {
+    if !o.has(k) { return other }
+    let c = css(o.text(k, "black"))
+    ((c.r * 255.0 + 0.5).to_u32() << 16) | ((c.g * 255.0 + 0.5).to_u32() << 8) | (c.b * 255.0 + 0.5).to_u32()
+}
 fn json_num(v: std.json.Value) -> Option<f64> { let t = v.encode(); if !v.is_number() { return .None }; .Some(std.num.parse_f64(t) catch { _ => return .None }) }
 
 /// Runs one effect by Remotion's name for it. False when there's no such effect.

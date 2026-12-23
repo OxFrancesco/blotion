@@ -98,7 +98,7 @@ test "gradients run from their first colour to their last" {
 }
 
 test "transitions start with the old scene and end with the new one" {
-    let all: Vec<Transition> = [.Fade, .Slide(.Left), .Wipe(.Right), .Wipe(.TopLeft), .Flip(.Left), .ClockWipe, .Iris, .Cube(.Left), .Dissolve, .Crosswarp, .Ripple, .LinearBlur, .ZoomBlur, .ZoomInOut, .PushCut, .BlurSlide(.Top), .Swap, .CrossZoom, .DreamyZoom, .BookFlip, .FilmBurn]
+    let all: Vec<Transition> = [.Fade, .Slide(.Left), .Wipe(.Right), .Wipe(.TopLeft), .Flip(Flip {}), .ClockWipe, .Iris, .Cube(Cube {}), .Dissolve(Dissolve {}), .Crosswarp, .Ripple(Ripple {}), .LinearBlur(LinearBlur {}), .ZoomBlur(ZoomBlur {}), .ZoomInOut, .PushCut(PushCut {}), .BlurSlide(BlurSlide { direction: .Top }), .Swap(Swap {}), .CrossZoom(CrossZoom {}), .DreamyZoom(DreamyZoom {}), .BookFlip, .FilmBurn(FilmBurn {})]
     let wrong: Vec<f64> = []
     for t in all {
         for end in 0..2u64 {

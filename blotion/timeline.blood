@@ -70,7 +70,7 @@ pub fn Series.at(s: Series, n: u64) -> Vec<Scene> {
         if n < p.from || n >= p.from + p.len { continue }
         let t = n - p.from
         let c = Scene { index: i, frame: t, into: .None, progress: 1.0 }
-        if p.into is .Some(j) { if t < j.frames { c.into = .Some(j.style); c.progress = j.timing.at(t.to_f64(), s.fps) } }
+        if p.into is .Some(j) { if t < j.frames { c.into = .Some(if j.style is .PushCut(o) { .PushCut(PushCut { frames: j.frames.to_f64(), ..o }) } else { j.style }); c.progress = j.timing.at(t.to_f64(), s.fps) } }
         o.push(c)
     }
     o

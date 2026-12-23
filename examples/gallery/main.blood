@@ -175,7 +175,7 @@ fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
         solid: type.set("Outlined", edged, 120.0, 0.0)?,
         type: move type,
     }
-    let ways: Vec<blotion.Transition> = [.Fade, .Slide(.Right), .Cube(.Left), .Iris, .Crosswarp, .Flip(.Left), .Wipe(.TopLeft), .BookFlip]
+    let ways: Vec<blotion.Transition> = [.Fade, .Slide(.Right), .Cube(blotion.Cube {}), .Iris, .Crosswarp, .Flip(blotion.Flip {}), .Wipe(.TopLeft), .BookFlip]
     let show = blotion.Series.new(FPS)
     for i in 0..NAMES.len() { if i > 0 { show.transition(ways[i - 1], blotion.even_timing(12)) }; show.scene(PAGE) }
     let j = c.start(blotion.Video { w: W, h: H, fps: FPS, frames: show.frames(), name: "gallery" })?

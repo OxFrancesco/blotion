@@ -3,9 +3,16 @@ namespace blotion
 @derive(Copy, Eq)
 pub enum From { Left, TopLeft, Top, TopRight, Right, BottomRight, Bottom, BottomLeft }
 
+/// Turning over like a card. `perspective` is CSS's, in pixels.
+@derive(Copy)
+pub struct Flip { pub direction: From = .Left, pub perspective: f64 = 1000.0 }
+/// The two scenes as sides of a cube.
+@derive(Copy)
+pub struct Cube { pub direction: From = .Left, pub perspective: f64 = 1000.0 }
+
 /// How a scene comes in over the one before. `@remotion/transitions`.
 @derive(Copy)
-pub enum Transition { None, Fade, Slide(From), Wipe(From), Flip(From), ClockWipe, Iris, Cube(From), Dissolve, Crosswarp, Ripple, LinearBlur, ZoomBlur, ZoomInOut, PushCut, BlurSlide(From), Swap, CrossZoom, DreamyZoom, BookFlip, FilmBurn }
+pub enum Transition { None, Fade, Slide(From), Wipe(From), Flip(Flip), ClockWipe, Iris, Cube(Cube), Dissolve(Dissolve), Crosswarp, Ripple(Ripple), LinearBlur(LinearBlur), ZoomBlur(ZoomBlur), ZoomInOut, PushCut(PushCut), BlurSlide(BlurSlide), Swap(Swap), CrossZoom(CrossZoom), DreamyZoom(DreamyZoom), BookFlip, FilmBurn(FilmBurn) }
 
 /// The way things move when they come from there.
 fn step_of(d: From) -> (f64, f64) {
@@ -15,8 +22,8 @@ fn from_tag(d: From) -> f64 { let (x, y) = step_of(d); x * 3.0 + y }
 
 fn Transition.tag(t: Transition) -> (f64, f64) {
     match t {
-        .None => (0.0, 0.0), .Fade => (1.0, 0.0), .Slide(d) => (2.0, from_tag(d)), .Wipe(d) => (3.0, from_tag(d)), .Flip(d) => (4.0, from_tag(d)), .ClockWipe => (5.0, 0.0), .Iris => (6.0, 0.0), .Cube(d) => (7.0, from_tag(d)),
-        .Dissolve => (8.0, 0.0), .Crosswarp => (9.0, 0.0), .Ripple => (10.0, 0.0), .LinearBlur => (11.0, 0.0), .ZoomBlur => (12.0, 0.0), .ZoomInOut => (13.0, 0.0), .PushCut => (14.0, 0.0), .BlurSlide(d) => (15.0, from_tag(d)), .Swap => (16.0, 0.0), .CrossZoom => (17.0, 0.0), .DreamyZoom => (18.0, 0.0), .BookFlip => (19.0, 0.0), .FilmBurn => (20.0, 0.0),
+        .None => (0.0, 0.0), .Fade => (1.0, 0.0), .Slide(d) => (2.0, from_tag(d)), .Wipe(d) => (3.0, from_tag(d)), .Flip(o) => (4.0, from_tag(o.direction) + o.perspective * 10.0), .ClockWipe => (5.0, 0.0), .Iris => (6.0, 0.0), .Cube(o) => (7.0, from_tag(o.direction) + o.perspective * 10.0),
+        .Dissolve(o) => (8.0, o.lineWidth + o.spreadColor.to_f64() * 3.0 + o.hotColor.to_f64() * 5.0 + o.pow * 7.0 + o.intensity * 11.0), .Crosswarp => (9.0, 0.0), .Ripple(o) => (10.0, o.amplitude * 3.0 + o.speed), .LinearBlur(o) => (11.0, o.intensity), .ZoomBlur(o) => (12.0, o.rotation), .ZoomInOut => (13.0, 0.0), .PushCut(o) => (14.0, o.cutProgress + o.outgoingScale * 3.0 + o.incomingStartScale * 5.0 + o.incomingEndScale * 7.0 + o.originX * 11.0 + o.originY * 13.0 + o.flashColor.to_f64() * 17.0 + o.flashOpacity * 19.0 + o.flashFrames * 23.0 + o.frames * 29.0), .BlurSlide(o) => (15.0, from_tag(o.direction) * 10.0 + o.blur), .Swap(o) => (16.0, o.reflection + o.perspective * 3.0 + o.depth * 7.0), .CrossZoom(o) => (17.0, o.strength), .DreamyZoom(o) => (18.0, o.rotation + o.scale * 7.0), .BookFlip => (19.0, 0.0), .FilmBurn(o) => (20.0, o.seed),
     }
 }
 
@@ -31,8 +38,10 @@ pub fn Frame.transition(mut f: Frame, move next: Frame, how: Transition, p: f64)
     match how {
         .None => {}
         .Fade => f.lay_frame(next, all, Look { opacity: p })
-        .Slide(d) => f.shove(next, d, p, 0.0)
-        .BlurSlide(d) => f.shove(next, d, p, hill * w * 0.02)
+        .Slide(d) => f.shove(next, d, p)
+        .BlurSlide(o) => f.blur_slide(next, o, p)
+        .ZoomBlur(o) => f.zoom_blur(next, o, p)
+        .PushCut(o) => f.push_cut(next, o, p)
         .Wipe(d) => {
             let q = unit(p)
             match d {
@@ -51,91 +60,35 @@ pub fn Frame.transition(mut f: Frame, move next: Frame, how: Transition, p: f64)
         }
         .Iris => { let r = std.f64.hypot(w, h) / 2.0 * unit(p); f.reveal(next, circle(r).move_by(w / 2.0 - r, h / 2.0 - r)) }
         .ClockWipe => { let r = std.f64.hypot(w, h) / 2.0; f.reveal(next, pie(r, p, 0.0, true, false).move_by(w / 2.0 - r, h / 2.0 - r)) }
-        .Flip(d) => {
-            let (x, y) = step_of(d)
+        .Flip(o) => {
+            let (x, y) = step_of(o.direction)
             let old = f.take_copy()
-            f.clear(ink(0))
+            // What's behind a turning card is nothing, or black when the video has no transparency.
+            f.wipe()
             let turn = if p < 0.5 { p * 180.0 } else { p * 180.0 - 180.0 }
-            let k = Look { matrix: .Some(Matrix {}.tilt(0.0 - y * turn, x * turn, 1000.0).around(w / 2.0, h / 2.0)) }
+            let k = Look { matrix: .Some(Matrix {}.tilt(0.0 - y * turn, x * turn, o.perspective).around(w / 2.0, h / 2.0)) }
             if p < 0.5 { f.lay_frame(old, all, k) } else { f.lay_frame(next, all, k) }
             f.keep(move old)
         }
-        .Cube(d) => {
-            let (x, _) = step_of(d)
-            let side: f64 = if x == 0.0 { 1.0 } else { x }
+        .Cube(o) => {
             let old = f.take_copy()
-            f.clear(ink(0))
-            let a = Look { matrix: .Some(cube_face(w, h, side * p * 90.0)) }
-            let b = Look { matrix: .Some(cube_face(w, h, side * (p - 1.0) * 90.0)) }
+            f.wipe()
+            let a = Look { matrix: .Some(cube_face(w, h, o, p, false)) }
+            let b = Look { matrix: .Some(cube_face(w, h, o, p, true)) }
             // The side turned further away goes behind.
             if p < 0.5 { f.lay_frame(next, all, b); f.lay_frame(old, all, a) } else { f.lay_frame(old, all, a); f.lay_frame(next, all, b) }
             f.keep(move old)
         }
-        .PushCut => {
-            let old = f.take_copy()
-            let k = if p < 0.5 { 1.0 + 0.6 * p * p } else { 1.0 + 0.6 * (1.0 - p) * (1.0 - p) }
-            if p < 0.5 { f.lay_frame(old, all.zoom(k, 0.5, 0.5), Look {}) } else { f.lay_frame(next, all.zoom(k, 0.5, 0.5), Look {}) }
-            f.keep(move old)
-        }
-        .ZoomInOut => {
-            let old = f.take_copy()
-            f.lay_frame(old, all.zoom(1.0 + p * 1.5, 0.5, 0.5), Look {})
-            f.lay_frame(next, all.zoom(1.0 + (1.0 - p) * 1.5, 0.5, 0.5), Look { opacity: unit(p * 2.0 - 0.5) })
-            f.keep(move old)
-        }
-        .Swap => {
-            let old = f.take_copy()
-            f.clear(ink(0))
-            let a = all.zoom(1.0 - 0.25 * hill - 0.1 * p, 0.5, 0.5).move_by(0.0 - hill * w * 0.3, 0.0)
-            let b = all.zoom(1.0 - 0.25 * hill, 0.5, 0.5).move_by(hill * w * 0.3, 0.0)
-            if p < 0.5 { f.lay_frame(next, b, Look {}); f.lay_frame(old, a, Look {}) } else { f.lay_frame(old, a, Look {}); f.lay_frame(next, b, Look {}) }
-            f.keep(move old)
-        }
-        .LinearBlur => { f.lay_frame(next, all, Look { opacity: p }); f.blur(hill * w * 0.03) }
-        .ZoomBlur => {
-            f.lay_frame(next, all, Look { opacity: p })
-            let both = f.take_copy()
-            let e = f.expose()
-            for i in 0..8u64 { f.lay_frame(both, all.zoom(1.0 + hill * 0.35 * i.to_f64() / 7.0, 0.5, 0.5), Look {}); e.add(f) }
-            e.develop(mut f)
-            f.keep(move both)
-        }
-        .CrossZoom => {
-            // Rushes in on the old scene and lands on the new one.
-            let old = f.take_copy()
-            let e = f.expose()
-            let z = 1.0 + 3.0 * hill
-            for i in 0..8u64 {
-                let k = 1.0 + (z - 1.0) * (0.75 + 0.25 * i.to_f64() / 7.0)
-                f.lay_frame(old, all.zoom(k, 0.5, 0.5), Look {})
-                f.lay_frame(next, all.zoom(k, 0.5, 0.5), Look { opacity: unit((p - 0.4) / 0.2) })
-                e.add(f)
-            }
-            e.develop(mut f)
-            f.keep(move old)
-        }
-        .DreamyZoom => {
-            let old = f.take_copy()
-            f.clear(ink(0))
-            let q = if p < 0.5 { p * 2.0 } else { 2.0 - p * 2.0 }
-            let k = Look { matrix: .Some(Matrix {}.scale(1.0 + 0.2 * q, 1.0 + 0.2 * q).turn(if p < 0.5 { 6.0 * q } else { -6.0 * q }).around(w / 2.0, h / 2.0)) }
-            f.lay_frame(old, all, k)
-            f.lay_frame(next, all, Look { opacity: unit(p * 2.0 - 0.5), matrix: k.matrix })
-            f.keep(move old)
-        }
-        .BookFlip => {
-            // The right page lifts, turns over the middle and lands on the left with the new scene on its back.
-            let old = f.take_copy()
-            let right = Place { x: w / 2.0, y: 0.0, w: w / 2.0, h }
-            let left = Place { x: 0.0, y: 0.0, w: w / 2.0, h }
-            f.lay_frame(next, all, Look { inside: .Some(right) })
-            let turn = if p < 0.5 { 0.0 - p * 180.0 } else { 180.0 - p * 180.0 }
-            let m = Matrix {}.tilt(0.0, turn, w * 2.0).around(w / 2.0, h / 2.0)
-            if p < 0.5 { f.lay_frame(old, all, Look { inside: .Some(right), matrix: .Some(m) }) } else { f.lay_frame(next, all, Look { inside: .Some(left), matrix: .Some(m) }) }
-            f.keep(move old)
-        }
-        .FilmBurn => { f.lay_frame(next, all, Look { opacity: unit((p - 0.35) / 0.3) }); f.light_leak(unit(p), 5, 0.0) }
-        _ => f.shuffle(next, how, p)
+        .Dissolve(o) => f.mix_scenes(next, p) { m, x, y => m.dissolve(o, x, y) }
+        .Crosswarp => f.mix_scenes(next, p) { m, x, y => m.crosswarp(x, y) }
+        .Ripple(o) => f.mix_scenes(next, p) { m, x, y => m.ripple(o, x, y) }
+        .LinearBlur(o) => f.linear_blur(next, o, p)
+        .ZoomInOut => f.mix_scenes(next, p) { m, x, y => m.zoom_in_out(x, y) }
+        .Swap(o) => f.mix_scenes(next, p) { m, x, y => m.swap(o, x, y) }
+        .CrossZoom(o) => f.mix_scenes(next, p) { m, x, y => m.cross_zoom(o, x, y) }
+        .DreamyZoom(o) => f.mix_scenes(next, p) { m, x, y => m.dreamy_zoom(o, x, y) }
+        .BookFlip => f.mix_scenes(next, p) { m, x, y => m.book_flip(x, y) }
+        .FilmBurn(o) => { let b = Burn.new(p, o.seed); f.mix_scenes(next, p) { m, x, y => m.film_burn(b, x, y) } }
     }
     f.drop_layer(move next)
 }
@@ -143,14 +96,25 @@ pub fn Frame.transition(mut f: Frame, move next: Frame, how: Transition, p: f64)
 /// Moved without changing its size.
 pub fn Place.move_by(p: Place, dx: f64, dy: f64) -> Place { Place { x: p.x + dx, y: p.y + dy, w: p.w, h: p.h } }
 
-/// One side of a cube as deep as the frame is wide, turned `deg` about the cube's middle.
-fn cube_face(w: f64, h: f64, deg: f64) -> Matrix {
-    let depth = w * 1.5
-    let (s, c) = std.f64.sin_cos(deg * PI / 180.0)
-    let half = w / 2.0
-    // x' = x cos + half sin, and the distance from the eye grows as the face turns away.
-    let m = Matrix { a: c, c: half * s, e: 1.0, g: s / depth, i: 1.0 + half * (1.0 - c) / depth }
-    Matrix {}.move_by(0.0 - half, 0.0 - h / 2.0).then(m).move_by(half, h / 2.0)
+/// One of the two scenes, folded back around the edge they share as that edge crosses the frame.
+fn cube_face(w: f64, h: f64, o: Cube, p: f64, next: bool) -> Matrix {
+    let (x, y) = step_of(o.direction)
+    let sideways = x != 0.0
+    let long = if sideways { w } else { h }
+    let forth = x + y > 0.0
+    let hinge = if forth { p * long } else { (1.0 - p) * long }
+    let (s, c) = std.f64.sin_cos((if next { 1.0 - p } else { p }) * PI / 2.0)
+    // Which edge of the scene is on the hinge: its near end or its far one.
+    let near = forth != next
+    let at = if near { 0.0 } else { long }
+    let away: f64 = if near { 1.0 } else { -1.0 }
+    // A point `t` along the scene lands at hinge + (t - at) cos, and |t - at| sin further away.
+    let m = if sideways {
+        Matrix { a: c, c: hinge - at * c - w / 2.0, e: 1.0, f: 0.0 - h / 2.0, g: away * s / o.perspective, i: 1.0 - away * at * s / o.perspective }
+    } else {
+        Matrix { a: 1.0, c: 0.0 - w / 2.0, e: c, f: hinge - at * c - h / 2.0, h: away * s / o.perspective, i: 1.0 - away * at * s / o.perspective }
+    }
+    m.move_by(w / 2.0, h / 2.0)
 }
 
 fn Frame.take_copy(mut f: Frame) -> Frame {
@@ -163,7 +127,7 @@ fn Frame.take_copy(mut f: Frame) -> Frame {
 fn Frame.drop_layer(mut f: Frame, move g: Frame) { f.take_back(mut g); f.keep(move g) }
 
 /// The old scene leaves as the new one arrives beside it.
-fn Frame.shove(mut f: Frame, next: Frame, d: From, p: f64, blur: f64) {
+fn Frame.shove(mut f: Frame, next: Frame, d: From, p: f64) {
     let (x, y) = step_of(d)
     let w = f.w.to_f64()
     let h = f.h.to_f64()
@@ -172,7 +136,6 @@ fn Frame.shove(mut f: Frame, next: Frame, d: From, p: f64, blur: f64) {
     f.lay_frame(old, all.move_by(x * p * w, y * p * h), Look {})
     f.lay_frame(next, all.move_by(x * (p - 1.0) * w, y * (p - 1.0) * h), Look {})
     f.keep(move old)
-    if blur > 0.3 { f.blur(blur) }
 }
 
 /// Another frame seen through a shape.
@@ -192,72 +155,14 @@ fn run_blend(mut d: [u8], s: [u8], m: [u8]) requires s.len == d.len && m.len == 
     for i in 0..d.len { let a = m[i].to_u32(); d[i] = ((d[i].to_u32() * (255 - a) + s[i].to_u32() * a + 127) / 255).to_u8() }
 }
 
-/// Where to read each scene, as a shift in parts of the frame, and how much of the new one shows.
-@derive(Copy)
-struct Drift { ax: f64, ay: f64, bx: f64, by: f64, k: f64 }
-
-fn drift(how: Transition, p: f64, u: f64, v: f64, tall: f64, col: u64, row: u64) -> Drift {
-    match how {
-        .Crosswarp => {
-            let t = unit(p * 2.0 + u - 1.0)
-            let k = t * t * (3.0 - 2.0 * t)
-            Drift { ax: 0.0 - (u - 0.5) * k, ay: 0.0 - (v - 0.5) * k, bx: (u - 0.5) * (k - 1.0), by: (v - 0.5) * (k - 1.0), k }
-        }
-        .Ripple => {
-            let dx = u - 0.5
-            let dy = (v - 0.5) * tall
-            let d = std.num.max(std.f64.hypot(dx, dy), 0.001)
-            let a = std.f64.sin(d * 100.0 - p * 50.0) * 0.012 * std.f64.sin(p * PI)
-            Drift { ax: dx / d * a, ay: dy / d * a, bx: dx / d * a, by: dy / d * a, k: unit((p - 0.2) / 0.6) }
-        }
-        _ => {
-            let g = (std.hash.wymix(col * 0x9E37 + 0x1F83_D9AB_FB41_BD6B, row * 0x79B9 + 0x5BE0_CD19_137E_2179) >> 40).to_f64() / 16777216.0
-            Drift { ax: 0.0, ay: 0.0, bx: 0.0, by: 0.0, k: unit((p * 1.2 - g) / 0.2) }
-        }
-    }
-}
-
-/// Transitions that move or mix every pixel its own way.
-@overflow(wrap)
-fn Frame.shuffle(mut f: Frame, next: Frame, how: Transition, p: f64) {
-    let old = f.take_copy()
-    let w = f.w
-    let h = f.h
-    let fw = w.to_f64()
-    let fh = h.to_f64()
-    let hw = w / 2
-    let hh = h / 2
-    let n = w * h
-    for row in 0..hh {
-        for col in 0..hw {
-            let s = drift(how, p, (col.to_f64() * 2.0 + 1.0) / fw, (row.to_f64() * 2.0 + 1.0) / fh, fh / fw, col / 4, row / 4)
-            let k = s.k.to_f32()
-            for q in 0..2u64 {
-                let o = n + q * n / 4
-                let a = peek(old.px.view_of()[o..o + n / 4], hw, hh, (col.to_f64() + s.ax * hw.to_f64()).to_f32(), (row.to_f64() + s.ay * hh.to_f64()).to_f32())
-                let b = peek(next.px.view_of()[o..o + n / 4], hw, hh, (col.to_f64() + s.bx * hw.to_f64()).to_f32(), (row.to_f64() + s.by * hh.to_f64()).to_f32())
-                f.px[o + row * hw + col] = byte(a + (b - a) * k)
-            }
-            for q in 0..4u64 {
-                let x = col * 2 + (q & 1)
-                let y = row * 2 + (q >> 1)
-                let a = peek(old.px.view_of()[0..n], w, h, (x.to_f64() + s.ax * fw).to_f32(), (y.to_f64() + s.ay * fh).to_f32())
-                let b = peek(next.px.view_of()[0..n], w, h, (x.to_f64() + s.bx * fw).to_f32(), (y.to_f64() + s.by * fh).to_f32())
-                f.px[y * w + x] = byte(a + (b - a) * k)
-            }
-        }
-    }
-    f.keep(move old)
-}
-
 /// A transition by Remotion's name for it, with its options. False when there's no such transition.
 pub fn Frame.transition_named(mut f: Frame, move next: Frame, name: str, o: Options, p: f64) -> bool {
     let d = from_name(o.text("direction", "from-left"))
-    let how: Option<Transition> = if name == "fade" { .Some(.Fade) } else if name == "slide" { .Some(.Slide(d)) } else if name == "wipe" { .Some(.Wipe(d)) } else if name == "flip" { .Some(.Flip(d)) }
-        else if name == "clock-wipe" { .Some(.ClockWipe) } else if name == "iris" { .Some(.Iris) } else if name == "cube" { .Some(.Cube(d)) } else if name == "none" { .Some(.None) }
-        else if name == "dissolve" { .Some(.Dissolve) } else if name == "crosswarp" { .Some(.Crosswarp) } else if name == "ripple" { .Some(.Ripple) } else if name == "linear-blur" { .Some(.LinearBlur) }
-        else if name == "zoom-blur" { .Some(.ZoomBlur) } else if name == "zoom-in-out" { .Some(.ZoomInOut) } else if name == "push-cut" { .Some(.PushCut) } else if name == "blur-slide" { .Some(.BlurSlide(d)) }
-        else if name == "swap" { .Some(.Swap) } else if name == "cross-zoom" { .Some(.CrossZoom) } else if name == "dreamy-zoom" { .Some(.DreamyZoom) } else if name == "book-flip" { .Some(.BookFlip) } else if name == "film-burn" { .Some(.FilmBurn) }
+    let how: Option<Transition> = if name == "fade" { .Some(.Fade) } else if name == "slide" { .Some(.Slide(d)) } else if name == "wipe" { .Some(.Wipe(d)) } else if name == "flip" { .Some(.Flip(Flip { direction: d, perspective: o.num("perspective", 1000.0) })) }
+        else if name == "clock-wipe" { .Some(.ClockWipe) } else if name == "iris" { .Some(.Iris) } else if name == "cube" { .Some(.Cube(Cube { direction: d, perspective: o.num("perspective", 1000.0) })) } else if name == "none" { .Some(.None) }
+        else if name == "dissolve" { .Some(.Dissolve(Dissolve { lineWidth: o.num("lineWidth", 0.1), spreadColor: o.rgb("spreadColor", 0xff0000), hotColor: o.rgb("hotColor", 0xe6e633), pow: o.num("pow", 5.0), intensity: o.num("intensity", 1.0) })) } else if name == "crosswarp" { .Some(.Crosswarp) } else if name == "ripple" { .Some(.Ripple(Ripple { amplitude: o.num("amplitude", 100.0), speed: o.num("speed", 50.0) })) } else if name == "linear-blur" { .Some(.LinearBlur(LinearBlur { intensity: o.num("intensity", 0.1) })) }
+        else if name == "zoom-blur" { .Some(.ZoomBlur(ZoomBlur { rotation: o.num("rotation", 0.5235987755982988) })) } else if name == "zoom-in-out" { .Some(.ZoomInOut) } else if name == "push-cut" { let q = PushCut {}; .Some(.PushCut(PushCut { cutProgress: o.num("cutProgress", q.cutProgress), outgoingScale: o.num("outgoingScale", 1.04), incomingStartScale: o.num("incomingStartScale", 1.04), incomingEndScale: o.num("incomingEndScale", 1.07), flashColor: o.rgb("flashColor", q.flashColor), flashOpacity: o.num("flashOpacity", 0.2), flashFrames: o.num("flashFrames", 2.0) })) } else if name == "blur-slide" { .Some(.BlurSlide(BlurSlide { direction: d, blur: o.num("blur", 0.5) })) }
+        else if name == "swap" { .Some(.Swap(Swap { reflection: o.num("reflection", 0.4), perspective: o.num("perspective", 0.2), depth: o.num("depth", 3.0) })) } else if name == "cross-zoom" { .Some(.CrossZoom(CrossZoom { strength: o.num("strength", 0.4) })) } else if name == "dreamy-zoom" { .Some(.DreamyZoom(DreamyZoom { rotation: o.num("rotation", 6.0), scale: o.num("scale", 1.2) })) } else if name == "book-flip" { .Some(.BookFlip) } else if name == "film-burn" { .Some(.FilmBurn(FilmBurn { seed: o.num("seed", 2.31) })) }
         else { .None }
     if how is .Some(t) { f.transition(move next, t, p); return true }
     f.drop_layer(move next)

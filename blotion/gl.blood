@@ -1,0 +1,353 @@
+namespace blotion
+
+// Transitions that mix two scenes pixel by pixel. They come from GL Transitions (https://github.com/gl-transitions/gl-transitions),
+// in the versions of 2017 to 2022. Each is under the MIT licence, and its author is named beside it.
+
+/// The two scenes as sheets, and how far along the transition is.
+struct Mixer { a: Sheet, b: Sheet, p: f32, ratio: f32 }
+
+/// The old scene at (`x`, `y`), counted from the bottom left as in GL.
+@inline
+fn Mixer.from(m: Mixer, x: f32, y: f32) -> Px { m.a.at(x, 1.0 - y) }
+@inline
+fn Mixer.to(m: Mixer, x: f32, y: f32) -> Px { m.b.at(x, 1.0 - y) }
+
+fn mix1(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+fn within(x: f32, y: f32) -> bool { x > 0.0 && y > 0.0 && x < 1.0 && y < 1.0 }
+/// The usual one-line noise of shaders.
+fn hash1(x: f32, y: f32) -> f32 { let s = std.f64.sin(x.to_f64() * 12.9898 + y.to_f64() * 78.233) * 43758.5453; (s - std.f64.floor(s)).to_f32() }
+
+/// By hjm1fb. Burns through the old scene from its dark parts to its light ones.
+@derive(Copy)
+pub struct Dissolve { pub lineWidth: f64 = 0.1, pub spreadColor: u32 = 0xff0000, pub hotColor: u32 = 0xe6e633, pub pow: f64 = 5.0, pub intensity: f64 = 1.0 }
+
+/// By gre.
+@derive(Copy)
+pub struct Ripple { pub amplitude: f64 = 100.0, pub speed: f64 = 50.0 }
+
+/// By gre. The scenes change places on a floor that reflects.
+@derive(Copy)
+pub struct Swap { pub reflection: f64 = 0.4, pub perspective: f64 = 0.2, pub depth: f64 = 3.0 }
+
+/// By rectalogic, after evanw's zoom blur in glfx.js, which is MIT too.
+@derive(Copy)
+pub struct CrossZoom { pub strength: f64 = 0.4 }
+
+/// By Zeh Fernando. `rotation` is in degrees.
+@derive(Copy)
+pub struct DreamyZoom { pub rotation: f64 = 6.0, pub scale: f64 = 1.2 }
+
+/// By gre.
+@derive(Copy)
+pub struct LinearBlur { pub intensity: f64 = 0.1 }
+
+/// By Anastasia Dunbar.
+@derive(Copy)
+pub struct FilmBurn { pub seed: f64 = 2.31 }
+
+fn colour_of(rgb: u32) -> Px { Px { r: ((rgb >> 16) & 255).to_f32() / 255.0, g: ((rgb >> 8) & 255).to_f32() / 255.0, b: (rgb & 255).to_f32() / 255.0, a: 1.0 } }
+
+fn Mixer.dissolve(m: Mixer, o: Dissolve, x: f32, y: f32) -> Px {
+    let a = m.from(x, y)
+    let show = 0.5 + 0.5 * a.luma() - m.p
+    if show < 0.001 { return m.to(x, y) }
+    let k = 1.0 - smoothstep(0.0, o.lineWidth.to_f32(), show)
+    let c = colour_of(o.spreadColor).mix(colour_of(o.hotColor), k)
+    let e = o.pow.to_f32()
+    let i = o.intensity.to_f32()
+    let burn = Px { r: std.f32.pow(c.r, e) * i, g: std.f32.pow(c.g, e) * i, b: std.f32.pow(c.b, e) * i, a: 1.0 }
+    let q = a.mix(burn, if m.p > 0.0001 { k } else { 0.0 })
+    Px { r: q.r * a.a, g: q.g * a.a, b: q.b * a.a, a: a.a }
+}
+
+fn Mixer.ripple(m: Mixer, o: Ripple, x: f32, y: f32) -> Px {
+    let dx = x - 0.5
+    let dy = y - 0.5
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    let k = (std.f32.sin(m.p * far * o.amplitude.to_f32() - m.p * o.speed.to_f32()) + 0.5) / 30.0
+    m.from(x + dx * k, y + dy * k).mix(m.to(x, y), smoothstep(0.2, 1.0, m.p))
+}
+
+fn Mixer.crosswarp(m: Mixer, x: f32, y: f32) -> Px {
+    // By Eke Péter.
+    let k = smoothstep(0.0, 1.0, m.p * 2.0 + x - 1.0)
+    m.from((x - 0.5) * (1.0 - k) + 0.5, (y - 0.5) * (1.0 - k) + 0.5).mix(m.to((x - 0.5) * k + 0.5, (y - 0.5) * k + 0.5), k)
+}
+
+fn Mixer.swap(m: Mixer, o: Swap, x: f32, y: f32) -> Px {
+    let depth = o.depth.to_f32()
+    let lens = o.perspective.to_f32()
+    // Remotion has the old scene leave to the right, the other way round from the original.
+    let x = 1.0 - x
+    let s1 = mix1(1.0, depth, m.p)
+    let ax = x * s1 / (1.0 - lens * m.p)
+    let ay = (y - 0.5) * s1 / (1.0 - s1 * lens * m.p * x) + 0.5
+    let q = 1.0 - m.p
+    let s2 = mix1(1.0, depth, q)
+    let bx = (x - 1.0) * s2 / (1.0 - lens * q) + 1.0
+    let by = (y - 0.5) * s2 / (1.0 - s2 * lens * q * (0.5 - x)) + 0.5
+    let on_a = within(ax, ay)
+    let on_b = within(bx, by)
+    if on_a && (m.p < 0.5 || !on_b) { return m.from(1.0 - ax, ay) }
+    if on_b { return m.to(1.0 - bx, by) }
+    let c = Px { a: 1.0 }
+    let mirror = o.reflection.to_f32()
+    let ry = -1.2 * ay - 0.02
+    if within(ax, ry) { c = c.add(Px { a: 1.0 }.mix(m.from(1.0 - ax, ry), mirror * ry)) }
+    let rz = -1.2 * by - 0.02
+    if within(bx, rz) { c = c.add(Px { a: 1.0 }.mix(m.to(1.0 - bx, rz), mirror * rz)) }
+    c
+}
+
+fn Mixer.cross_zoom(m: Mixer, o: CrossZoom, x: f32, y: f32) -> Px {
+    let p = m.p
+    let t = p * 2.0
+    let k: f32 = if p <= 0.0 { 0.0 } else if p >= 1.0 { 1.0 } else if t < 1.0 { 0.5 * std.f32.pow(2.0, 10.0 * (t - 1.0)) } else { 0.5 * (2.0 - std.f32.pow(2.0, -10.0 * (t - 1.0))) }
+    let power = -0.5 * o.strength.to_f32() * (std.f32.cos(PI.to_f32() * p / 0.5) - 1.0)
+    // The middle of the rush drifts from right to left, the other way round from the original.
+    let cx = 0.75 - 0.5 * p - x
+    let cy = 0.5 - y
+    let jitter = hash1(x, y)
+    let sum = Px {}
+    let all: f32 = 0.0
+    for i in 0..41u64 {
+        let at = (i.to_f32() + jitter) / 40.0
+        let w = 4.0 * (at - at * at)
+        let u = x + cx * at * power
+        let v = y + cy * at * power
+        sum = sum.add(m.from(u, v).mix(m.to(u, v), k).scale(w))
+        all += w
+    }
+    sum.scale(1.0 / all)
+}
+
+fn Mixer.dreamy_zoom(m: Mixer, o: DreamyZoom, x: f32, y: f32) -> Px {
+    let first = m.p < 0.5
+    let phase = if first { m.p * 2.0 } else { (m.p - 0.5) * 2.0 }
+    // The original's constant for a degree is 2.25 times too large, and so is everyone's copy.
+    let turn = o.rotation.to_f32() * 0.039269908
+    let a = if first { turn * phase } else { turn * (phase - 1.0) }
+    let s = if first { mix1(1.0, o.scale.to_f32(), phase) } else { mix1(o.scale.to_f32(), 1.0, phase) }
+    let dx = (x - 0.5) / s * m.ratio
+    let dy = (y - 0.5) / s
+    let (sn, cs) = std.f64.sin_cos(a.to_f64())
+    let u = (dx * cs.to_f32() - dy * sn.to_f32()) / m.ratio + 0.5
+    let v = dx * sn.to_f32() + dy * cs.to_f32() + 0.5
+    let c = if first { m.from(u, v) } else { m.to(u, v) }
+    let flash = if first { phase } else { 1.0 - phase }
+    Px { r: c.r + flash, g: c.g + flash, b: c.b + flash, a: c.a + flash }
+}
+
+fn Mixer.zoom_in_out(m: Mixer, x: f32, y: f32) -> Px {
+    // By OllyOllyOlly.
+    let near = 1.0 - smoothstep(0.0, 1.0, m.p * 2.0)
+    let far = 1.0 - smoothstep(0.0, 1.0, (1.0 - m.p) * 2.0)
+    if m.p < 0.49 { return m.from(0.5 + (x - 0.5) * near, 0.5 + (y - 0.5) * near).mix(m.to(x, y), smoothstep(0.8, 1.0, m.p)) }
+    if m.p < 0.51 { return m.from(0.5 + (x - 0.5) * near, 0.5 + (y - 0.5) * near).mix(m.to(0.5 + (x - 0.5) * far, 0.5 + (y - 0.5) * far), smoothstep(0.8, 1.0, m.p)) }
+    m.to(0.5 + (x - 0.5) * far, 0.5 + (y - 0.5) * far).mix(m.from(x, y), smoothstep(0.8, 1.0, 1.0 - m.p))
+}
+
+fn Mixer.book_flip(m: Mixer, x: f32, y: f32) -> Px {
+    // By hong.
+    let p = m.p
+    let turned = x >= 1.0 - p
+    let shade = std.num.max(0.7, std.f32.abs(p - 0.5) * 2.0)
+    if x < 0.5 {
+        if !turned { return m.from(x, y) }
+        let c = m.to((x - 0.5) / (p - 0.5) * 0.5 + 0.5, (y - 0.5) / (0.5 + (1.0 - p) * (0.5 - x) / 0.5) * 0.5 + 0.5)
+        return Px { r: c.r * shade, g: c.g * shade, b: c.b * shade, a: c.a }
+    }
+    if turned { return m.to(x, y) }
+    let c = m.from((x - p) / (0.5 - p) * 0.5, (y - 0.5) / (0.5 + p * (x - 0.5) / 0.5) * 0.5 + 0.5)
+    Px { r: c.r * shade, g: c.g * shade, b: c.b * shade, a: c.a }
+}
+
+/// What film burn works out once a frame: its lights and its shake.
+struct Burn { rate: Vec<f32>, spot: Vec<f32>, zoom: f32, blur: f32, turned: f32, sin: f32, ring: Vec<f32> }
+
+fn ease_pow(x: f64, a: f64) -> f64 { if x > 0.5 { 1.0 - std.f64.pow(2.0 - x * 2.0, a) / 2.0 } else { std.f64.pow(x * 2.0, a) / 2.0 } }
+fn frac(x: f64) -> f64 { x - std.f64.floor(x) }
+fn burn_rand(x: f64, seed: f64) -> f64 { frac(std.f64.sin(x * 24.9898 + seed) * 43758.5453) }
+fn burn_noise(x: f64, y: f64, shift: f64, seed: f64) -> f64 {
+    let a = frac(std.f64.sin((x + 10.0) * (12.9898 + std.f64.floor(shift) * 0.5) + (y + 10.0) * (78.233 + seed)) * 43758.5453)
+    let b = frac(std.f64.sin((x + 10.0) * (12.9898 + std.f64.floor(shift + 1.0) * 0.5) + (y + 10.0) * (78.233 + seed)) * 43758.5453)
+    a + (b - a) * ease_pow(frac(shift), 2.0)
+}
+fn burn_smooth(x: f64, y: f64, shift: f64, seed: f64) -> f64 {
+    let (ix, iy) = (std.f64.floor(x), std.f64.floor(y))
+    let kx = ease_pow(x - ix, 2.0)
+    let a = burn_noise(ix, iy, shift, seed)
+    let b = burn_noise(ix + 1.0, iy, shift, seed)
+    let c = burn_noise(ix, iy + 1.0, shift, seed)
+    let d = burn_noise(ix + 1.0, iy + 1.0, shift, seed)
+    let top = a + (b - a) * kx
+    top + (c + (d - c) * kx - top) * ease_pow(y - iy, 2.0)
+}
+
+fn Burn.new(p: f64, seed: f64) -> Burn {
+    let rate: Vec<f32> = []
+    let spot: Vec<f32> = []
+    for i in 0..13u64 {
+        let k = i.to_f64()
+        rate.push((burn_rand(k, seed) * 6.0).to_f32())
+        rate.push((p * 8.0 + burn_rand(k + 1.43, seed)).to_f32())
+        rate.push((burn_rand(k + 4.4, seed) * 6.0).to_f32())
+        rate.push((p * 6.0 + burn_rand(k + 2.4, seed)).to_f32())
+        spot.push(burn_smooth(p * 1.3, p * 1.3, k + 1.0, seed).to_f32())
+        spot.push(burn_smooth(p * 0.5, p * 0.5, k + 6.25, seed).to_f32())
+        spot.push((20.0 + 50.0 * burn_rand(k, seed)).to_f32())
+    }
+    let s = std.f64.sin(p * PI)
+    let ring: Vec<f32> = []
+    for i in 0..50u64 {
+        // The original turns by degrees taken as radians, which scatters its fifty samples.
+        let (sn, cs) = std.f64.sin_cos(i.to_f64() / 50.0 * 360.0 * 180.0 / PI)
+        ring.push(cs.to_f32())
+        ring.push(sn.to_f32())
+    }
+    Burn { rate: move rate, spot: move spot, zoom: (1.0 + burn_smooth(p * 5.0, p * 5.0, 6.3, seed) * s * 0.05).to_f32(), blur: (s * 0.03).to_f32(), turned: ease_pow(p, 10.0).to_f32(), sin: s.to_f32(), ring: move ring }
+}
+
+fn signed_pow(a: f32, b: f32) -> f32 { let v = std.f32.pow(std.f32.abs(a), b); if a < 0.0 { 0.0 - v } else { v } }
+
+fn Mixer.film_burn(m: Mixer, b: Burn, x: f32, up: f32) -> Px {
+    let f: f32 = 0.0
+    // Remotion counts rows from the top here.
+    let y = 1.0 - up
+    for i in 0..13u64 {
+        f += std.f32.sin(x * b.rate[i * 4] + b.rate[i * 4 + 1]) * std.f32.sin(y * b.rate[i * 4 + 2] + b.rate[i * 4 + 3])
+        f += 1.0 - sat(std.f32.hypot(x - b.spot[i * 3], y - b.spot[i * 3 + 1]) * b.spot[i * 3 + 2])
+    }
+    f = (f + 4.0) / 11.0
+    let r = f * b.sin
+    let g = signed_pow(f * 0.7, 2.0 - b.sin) * b.sin
+    let l = signed_pow(f * 0.6, 1.3) * b.sin
+    let u = (x - 0.5) * b.zoom + 0.5
+    let v = (y - 0.5) * b.zoom + 0.5
+    let sum = Px {}
+    for i in 0..50u64 {
+        let k = (hash1(i.to_f32(), u + v) + b.blur) * b.blur
+        let qx = u + b.ring[i * 2] * k
+        let qy = 1.0 - v - b.ring[i * 2 + 1] * k
+        sum = sum.add(m.from(qx, qy).mix(m.to(qx, qy), b.turned))
+    }
+    sum.scale(0.02).add(Px { r, g, b: l, a: 0.0 })
+}
+
+/// Lays the mix of what's on the frame and `next` over the frame.
+fn Frame.mix_scenes(mut f: Frame, next: Frame, p: f64, how: (Mixer, f32, f32) -> Px) {
+    let m = Mixer { a: f.sheet(), b: next.sheet(), p: p.to_f32(), ratio: f.w.to_f32() / f.h.to_f32() }
+    let o = Sheet { w: f.w, h: f.h, px: std.Vec.filled<u8>(f.w * f.h * 4, 0u8), plan: false, mark: 0 }
+    let w = f.w.to_f32()
+    let h = f.h.to_f32()
+    for y in 0..f.h {
+        let v = 1.0 - (y.to_f32() + 0.5) / h
+        for x in 0..f.w { o.put((y * f.w + x) * 4, how(m, (x.to_f32() + 0.5) / w, v)) }
+    }
+    f.lay_sheet(o)
+}
+
+/// Six by six samples around every pixel, as a row of six and then a column of six, which gives the same.
+fn Sheet.box_of_six(s: Sheet, d: f32) -> Sheet {
+    let mid = Sheet { w: s.w, h: s.h, px: s.px.clone(), plan: false, mark: 0 }
+    mid.shade { from, x, y, _ => { let c = Px {}; for i in 0..6u64 { c = c.add(from.at(x / from.w.to_f32() + d * (i.to_f32() / 6.0 - 0.5), y / from.h.to_f32())) }; c.scale(1.0 / 6.0) } }
+    mid.shade { from, x, y, _ => { let c = Px {}; for i in 0..6u64 { c = c.add(from.at(x / from.w.to_f32(), y / from.h.to_f32() - d * (i.to_f32() / 6.0 - 0.5))) }; c.scale(1.0 / 6.0) } }
+    mid
+}
+
+fn Frame.linear_blur(mut f: Frame, next: Frame, o: LinearBlur, p: f64) {
+    let d = (o.intensity * (0.5 - std.f64.abs(0.5 - p))).to_f32()
+    let a = f.sheet().box_of_six(d)
+    let b = next.sheet().box_of_six(d)
+    let k = p.to_f32()
+    a.shade { _, x, y, q => q.mix(b.get(x.to_i64(), y.to_i64()), k) }
+    f.lay_sheet(a)
+}
+
+/// `zoomBlur`: both scenes turn and rush, one out of its angle and one into it. `rotation` is in radians.
+@derive(Copy)
+pub struct ZoomBlur { pub rotation: f64 = 0.5235987755982988 }
+
+/// Sixteen samples on the way to the middle, up to 35 % nearer.
+fn Sheet.rush(s: Sheet, x: f32, y: f32, sn: f32, cs: f32, far: f32, ratio: f32) -> Px {
+    let dx = (x - 0.5) * ratio
+    let dy = y - 0.5
+    let u = (dx * cs - dy * sn) / ratio
+    let v = dx * sn + dy * cs
+    let c = Px {}
+    for i in 0..16u64 { let k = 1.0 - far * 0.35 * i.to_f32() / 15.0; c = c.add(s.at(0.5 + u * k, 0.5 - v * k)) }
+    c.scale(1.0 / 16.0)
+}
+
+fn Frame.zoom_blur(mut f: Frame, next: Frame, o: ZoomBlur, p: f64) {
+    let (sa, ca) = std.f64.sin_cos(o.rotation * p)
+    let (sb, cb) = std.f64.sin_cos(0.0 - o.rotation * (1.0 - p))
+    f.mix_scenes(next, p) { m, x, y => m.a.rush(x, y, sa.to_f32(), ca.to_f32(), m.p, m.ratio).mix(m.b.rush(x, y, sb.to_f32(), cb.to_f32(), 1.0 - m.p, m.ratio), m.p) }
+}
+
+/// `blurSlide`: like a fast pan. `blur` is the longest blur, as a part of the frame.
+@derive(Copy)
+pub struct BlurSlide { pub direction: From = .Left, pub blur: f64 = 0.5 }
+
+/// Both scenes repeat along the way, move together and fade into each other around the middle, each averaged over the length of the blur.
+fn Frame.blur_slide(mut f: Frame, next: Frame, o: BlurSlide, p: f64) {
+    let q = unit(p)
+    let e = q * q * q * (q * (q * 6.0 - 15.0) + 10.0)
+    let len = o.blur * 2.0 * std.num.min(e, 1.0 - e)
+    let (dx, dy) = step_of(o.direction)
+    let shift = if dx + dy > 0.0 { e } else { 0.0 - e }
+    let k = smoothstep(0.4, 0.6, q.to_f32()).to_f64()
+    let old = f.take_copy()
+    let n = f.w * f.h
+    for plane in 0..3u64 {
+        let w = if plane == 0 { f.w } else { f.w / 2 }
+        let h = if plane == 0 { f.h } else { f.h / 2 }
+        let at = if plane == 0 { 0 } else { n + (plane - 1) * n / 4 }
+        let step = if dy == 0.0 { 1 } else { w }
+        let long = if dy == 0.0 { w } else { h }
+        let wide = if dy == 0.0 { h } else { w }
+        let half = std.num.max(len * long.to_f64(), 1.0) / 2.0
+        // Running totals give the average of any stretch at once.
+        let sums: Vec<f64> = Vec.filled<f64>(long + 1, 0.0f64)
+        for line in 0..wide {
+            let from = at + if dy == 0.0 { line * w } else { line }
+            for i in 0..long { let c = from + i * step; sums[i + 1] = sums[i] + old.px[c].to_f64() * (1.0 - k) + next.px[c].to_f64() * k }
+            for i in 0..long {
+                let c = i.to_f64() + 0.5 + shift * long.to_f64()
+                f.px[from + i * step] = ((round_sum(sums, c + half) - round_sum(sums, c - half)) / (2.0 * half) + 0.5).to_u8()
+            }
+        }
+    }
+    f.keep(move old)
+}
+
+/// The total up to a place on a line that repeats for ever.
+fn round_sum(s: Vec<f64>, x: f64) -> f64 {
+    let n = s.len() - 1
+    let turns = std.f64.floor(x / n.to_f64())
+    let y = x - turns * n.to_f64()
+    let i = std.num.min(y.to_u64(), n - 1)
+    turns * s[n] + s[i] + (s[i + 1] - s[i]) * (y - i.to_f64())
+}
+
+/// `pushCut`: a hard cut with a short push on both sides of it and a flash. `frames` is the length of the whole transition;
+/// a `Series` fills it in.
+@derive(Copy)
+pub struct PushCut { pub cutProgress: f64 = 0.45454545454545453, pub outgoingScale: f64 = 1.04, pub incomingStartScale: f64 = 1.04, pub incomingEndScale: f64 = 1.07, pub originX: f64 = 0.5, pub originY: f64 = 0.5, pub flashColor: u32 = 0xf5f2ed, pub flashOpacity: f64 = 0.2, pub flashFrames: f64 = 2.0, pub frames: f64 = 0.0 }
+
+fn Frame.push_cut(mut f: Frame, next: Frame, o: PushCut, p: f64) {
+    let all = place(0, 0, f.w, f.h)
+    if p < o.cutProgress {
+        let q = p / o.cutProgress
+        let old = f.take_copy()
+        f.lay_frame(old, all.zoom(1.0 + (o.outgoingScale - 1.0) * q * q, o.originX, o.originY), Look {})
+        f.keep(move old)
+    } else {
+        let q = 1.0 - (p - o.cutProgress) / (1.0 - o.cutProgress)
+        f.lay_frame(next, all.zoom(o.incomingStartScale + (o.incomingEndScale - o.incomingStartScale) * (1.0 - q * q), o.originX, o.originY), Look {})
+    }
+    // Up within a frame before the cut, and down over `flashFrames` after it.
+    let away = (p - o.cutProgress) * (if o.frames > 0.0 { o.frames } else { 20.0 })
+    let k = if away < 0.0 { 1.0 + away } else if o.flashFrames > 0.0 { 1.0 - away / o.flashFrames } else { 0.0 }
+    if k > 0.0 { f.rect(all, ink(o.flashColor), Look { opacity: k * o.flashOpacity }) }
+}
