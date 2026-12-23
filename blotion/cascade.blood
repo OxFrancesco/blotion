@@ -533,18 +533,17 @@ fn Cast.fill(c: Cast, v: str, scope: u64, deep: u64) -> Option<str> {
 @derive(Copy)
 struct Hit { key: u64, own: bool, rule: u64, decl: u64, hard: bool }
 
-fn Cast.gather(c: Cast, d: Dom, i: u64, side: u8, own: bool, start: bool, mut o: Vec<Hit>) {
-    let r = if own { c.rules } else { c.base }
-    if r.rules.len() == 0 { return }
+fn Cast.gather(c: Cast, d: Dom, i: u64, side: u8, own: bool, start: bool, mut o: Vec<Hit>) { if own { c.rules.gather(d, i, side, own, start, mut o) } else { c.base.gather(d, i, side, own, start, mut o) } }
+fn Rules.gather(r: Rules, d: Dom, i: u64, side: u8, own: bool, start: bool, mut o: Vec<Hit>) {
+    if r.rules.len() == 0 || side > 0 && !r.sides { return }
     let m = d.marks[i]
-    c.try_list(r, r.any, d, i, side, own, start, mut o)
-    if r.by_tag.get_view(m.tag) is .Some(v) { c.try_list(r, v, d, i, side, own, start, mut o) }
-    if i == 0 { for t in ["html", "body"] { if r.by_tag.get_view(t) is .Some(v) { c.try_list(r, v, d, i, side, own, start, mut o) } } }
-    for n in m.names { if r.by_name.get_view(n) is .Some(v) { c.try_list(r, v, d, i, side, own, start, mut o) } }
-    if r.by_id.len() > 0 { let id = m.get("id"); if id != "" && r.by_id.get_view(id) is .Some(v) { c.try_list(r, v, d, i, side, own, start, mut o) } }
+    r.try_list(r.any, d, i, side, own, start, mut o)
+    if r.by_tag.get_view(m.tag) is .Some(v) { r.try_list(v, d, i, side, own, start, mut o) }
+    if i == 0 { for t in ["html", "body"] { if r.by_tag.get_view(t) is .Some(v) { r.try_list(v, d, i, side, own, start, mut o) } } }
+    for n in m.names { if r.by_name.get_view(n) is .Some(v) { r.try_list(v, d, i, side, own, start, mut o) } }
+    if r.by_id.len() > 0 { let id = m.get("id"); if id != "" && r.by_id.get_view(id) is .Some(v) { r.try_list(v, d, i, side, own, start, mut o) } }
 }
-fn Cast.try_list(c: Cast, r: Rules, l: Vec<(u64, u64)>, d: Dom, i: u64, side: u8, own: bool, start: bool, mut o: Vec<Hit>) {
-    let _ = c
+fn Rules.try_list(r: Rules, l: Vec<(u64, u64)>, d: Dom, i: u64, side: u8, own: bool, start: bool, mut o: Vec<Hit>) {
     for q in l {
         let rule = r.rules[q.0]
         let p = rule.picks[q.1]
