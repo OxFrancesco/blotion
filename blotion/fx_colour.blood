@@ -449,7 +449,7 @@ fn Sheet.colour_effect(mut s: Sheet, name: str, o: Options) -> bool {
     else if name == "duotone" { let d = Duotone {}; s.duotone(Duotone { darkColor: o.text("darkColor", d.darkColor), lightColor: o.text("lightColor", d.lightColor), threshold: o.num("threshold", d.threshold) }) }
     else if name == "levels" { s.levels(Levels { blackPoint: o.num("blackPoint", 0.0), whitePoint: o.num("whitePoint", 1.0), gamma: o.num("gamma", 1.0), outputBlack: o.num("outputBlack", 0.0), outputWhite: o.num("outputWhite", 1.0), channel: o.text("channel", "rgb") }) }
     else if name == "curves" { s.curves(Curves { points: if o.has("points") { o.points("points") } else { [[0.0, 0.0], [1.0, 1.0]] }, channel: o.text("channel", "rgb"), interpolation: o.text("interpolation", "smooth"), amount: o.num("amount", 1.0) }) }
-    else if name == "lut" { s.lut(LutTable { content: o.text("content", "") }) catch { _ => return false } }
+    else if name == "lut" { s.lut(LutTable { content: o.text("content", "") }) catch { Refused { .. } => return false } }
     else if name == "shadows-highlights" { s.shadows_highlights(ShadowsHighlights { shadows: o.num("shadows", 0.0), highlights: o.num("highlights", 0.0) }) }
     else if name == "white-balance" { s.white_balance(WhiteBalance { temperature: o.num("temperature", 0.0), tint: o.num("tint", 0.0) }) }
     else if name == "color-correction" {

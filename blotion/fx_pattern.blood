@@ -437,8 +437,10 @@ fn plaid(t: f32, soft: f32) -> (f32, f32) {
 /// A number from 0 to 1 for a whole place and a seed.
 @overflow(wrap)
 fn dice(x: i64, y: i64, seed: u64) -> f32 {
-    let a = std.hash.wymix((x + 1099511627776).to_u64() ^ 0xA076_1D64_78BD_642F, (y + 1099511627776).to_u64() ^ (seed * 0x9E37_79B9_7F4A_7C15 + 0xE703_7ED1_A0B4_28DB))
-    (a >> 40).to_f32() / 16777216.0
+    let a = std.hash.wymix((x + 1099511627776).to_u64() * 0x9E37_79B9_7F4A_7C15 ^ seed, 0xA076_1D64_78BD_642F)
+    // Two rounds, or neighbours come out alike and the noise shows stripes.
+    let b = std.hash.wymix(a ^ (y + 1099511627776).to_u64() * 0xD6E8_FEB8_6659_FD93, 0xE703_7ED1_A0B4_28DB)
+    (std.hash.wymix(b ^ 0x5895_65F2_1E3C_9A6B, 0x8EBC_6AF0_9C88_C6E3) >> 40).to_f32() / 16777216.0
 }
 fn seeded(seed: f64) -> u64 { std.f64.to_bits(seed + 0.0) }
 
@@ -576,7 +578,7 @@ fn land(x: f32, y: f32, scale: f32, detail: f32, smooth: f32, seed: u64) -> f32 
     let rough = detail * (1.0 - 0.6 * smooth)
     let t = bumps(u, v, seed) + bumps(u * 2.0 + 7.7, v * 2.0 - 3.1, seed + 1) * 0.25
     let fine = if rough <= 0.0 { 0.0 } else { (layered(u * 4.0, v * 4.0, seed + 2, 3, 0.5) - 0.5) * 0.45 * rough }
-    (t + fine) * scale * 0.95
+    (t + fine) * scale * 1.5
 }
 
 /// `contourLines`: the height lines of a map.
@@ -601,24 +603,24 @@ pub fn Sheet.contour_lines(mut s: Sheet, o: ContourLines) {
     } }
 }
 
-/// `liquidContours`: two colours in turn along a landscape, like poured paint.
+/// `liquidContours`: two colours in turn along a landscape, like poured paint, in place of the picture. It has no see-through colours.
 pub struct LiquidContours { pub firstColor: str = "#ff1a0a", pub secondColor: str = "#050505", pub spacing: f64 = 62.0, pub scale: f64 = 300.0, pub complexity: f64 = 0.0, pub smoothness: f64 = 1.0, pub seed: f64 = 4.0, pub offsetX: f64 = 13.4, pub offsetY: f64 = 0.0, pub phase: f64 = 3.23 }
 pub fn Sheet.liquid_contours(mut s: Sheet, o: LiquidContours) {
     if s.noted("liquid-contours", "${o.firstColor} ${o.secondColor} ${o.spacing} ${o.scale} ${o.complexity} ${o.smoothness} ${o.seed} ${o.offsetX} ${o.offsetY} ${o.phase}") { return }
-    let a = css(o.firstColor)
-    let b = css(o.secondColor)
+    let a = Px { a: 1.0, ..css(o.firstColor).whole() }
+    let b = Px { a: 1.0, ..css(o.secondColor).whole() }
     let gap = o.spacing.to_f32()
-    let scale = o.scale.to_f32()
-    let detail = o.complexity.to_f32() * 2.0
+    let scale = o.scale.to_f32() * 1.25
+    let detail = o.complexity.to_f32() * 1.2
     let soft = 0.5 + o.smoothness.to_f32()
     let ox = o.offsetX.to_f32()
     let oy = o.offsetY.to_f32()
     let phase = o.phase.to_f32()
     let salt = seeded(o.seed)
     s.pattern(0.0, false) { x, y => {
-        let h = land(x + ox, y + oy, scale, detail, 0.0, salt) * 1.5
-        let gx = land(x + ox + 1.0, y + oy, scale, detail, 0.0, salt) * 1.5 - h
-        let gy = land(x + ox, y + oy + 1.0, scale, detail, 0.0, salt) * 1.5 - h
+        let h = land(x + ox, y + oy, scale, detail, 0.0, salt)
+        let gx = land(x + ox + 1.0, y + oy, scale, detail, 0.0, salt) - h
+        let gy = land(x + ox, y + oy + 1.0, scale, detail, 0.0, salt) - h
         // How far into the first colour's band this is, in pixels.
         let d = (0.25 - std.f32.abs(fract(h / gap + phase) - 0.5)) * gap / std.f32.max(std.f32.hypot(gx, gy), 0.02)
         b.mix(a, smoothstep(0.0 - soft, soft, d))
@@ -697,9 +699,10 @@ pub fn Sheet.light_leak(mut s: Sheet, o: LightLeak) {
     // Which corner it comes from.
     let left = dice(1, 1, salt) < 0.5 || o.seed == 0.0
     let low = dice(2, 1, salt) < 0.5 || o.seed == 0.0
-    let hue = Hue { degrees: o.hueShift }
-    let glow = Sheet { w: s.w, h: s.h, px: Vec.filled<u8>(s.w * s.h * 4, 0u8), plan: false, mark: 0 }
-    glow.shade { _, x, y, _ => {
+    let (hs, hc) = std.f64.sin_cos(o.hueShift * PI / 180.0)
+    let hs = hs.to_f32()
+    let hc = hc.to_f32()
+    s.shade { _, x, y, p => {
         let u = x / w
         let v = y / h
         let far = (if left { u } else { 1.0 - u }) * 0.75 + (if low { 1.0 - v } else { v }) * 0.35
@@ -709,11 +712,16 @@ pub fn Sheet.light_leak(mut s: Sheet, o: LightLeak) {
         let a = there * still
         let n = bumps(u * 1.3 + 4.0, v * 1.3, salt + 5)
         // From olive through orange to a clear yellow.
-        let c = Px { r: 0.70 + 0.3 * sat(n * 1.6), g: 0.59 + 0.4 * smoothstep(0.75, 1.0, n), b: 0.14 - 0.05 * n, a: 1.0 }
-        c.scale(a)
+        let c = Px { r: 0.70 + 0.3 * sat(n * 1.6), g: 0.59 + 0.4 * smoothstep(0.85, 1.0, n), b: 0.14 - 0.05 * n, a: 1.0 }
+        p.under(c.spun(hs, hc).scale(a))
     } }
-    glow.hue(hue)
-    s.shade { _, x, y, p => p.under(glow.get(x.to_i64(), y.to_i64())) }
+}
+
+/// A colour turned about the grey line, so a third of a turn swaps red, green and blue round.
+fn Px.spun(p: Px, sn: f32, cs: f32) -> Px {
+    let m = (p.r + p.g + p.b) / 3.0 * (1.0 - cs)
+    let k = sn * 0.57735027
+    Px { r: sat(p.r * cs + m + (p.g - p.b) * k), g: sat(p.g * cs + m + (p.b - p.r) * k), b: sat(p.b * cs + m + (p.r - p.g) * k), a: p.a }
 }
 
 /// `paper`: a sheet of paper with folds, crumples, fibres and specks, lit from the side.
@@ -838,14 +846,16 @@ pub fn Sheet.shrinkwrap(mut s: Sheet, o: Shrinkwrap) {
         p.mix(Px { r: c.r + (c.a - c.r) * glint, g: c.g + (c.a - c.g) * glint, b: c.b + (c.a - c.b) * glint, a: c.a }, k)
     } }
 }
-/// Ridges from 0 to 1 that run across the picture and wander.
+/// Two sets of thin ridges from 0 to 1 that cross and wander.
 fn wrinkle(x: f32, y: f32, tight: f32, phase: f32, seed: u64) -> f32 {
     let u = x * tight
     let v = y * tight
-    let bend = layered(u * 0.35, v * 0.35 + phase * 0.2, seed, 3, 0.5) * 9.0
-    let t = std.f32.sin((u * 0.6 + v) * 3.1 + bend * 1.6 + phase)
-    let fine = bumps(u * 3.0 + bend, v * 1.2, seed + 3)
-    sat((0.5 + 0.5 * t) * (0.55 + 0.75 * fine))
+    let bend = (layered(u * 0.5, v * 0.5 + phase * 0.2, seed, 3, 0.5) - 0.5) * 9.0
+    let a = 0.5 + 0.5 * std.f32.sin((u * 0.7 + v * 1.5) * 3.0 + bend + phase)
+    let b = 0.5 + 0.5 * std.f32.sin((u * 2.2 - v * 0.8) * 3.0 + bend * 1.3)
+    // Fine streaks along the ridges.
+    let fine = bumps(u * 1.2 + bend * 0.3, v * 7.0 + bend, seed + 3)
+    sat((a * 0.55 + b * 0.55) * (0.6 + 0.6 * fine))
 }
 
 fn Sheet.pattern_effect(mut s: Sheet, name: str, o: Options) -> bool {
