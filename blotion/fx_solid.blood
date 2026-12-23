@@ -1,0 +1,127 @@
+namespace blotion
+
+// Effects that wrap the picture round something: a cylinder, a sphere, or the curl of a page.
+
+/// Turns about X, then Y, then Z, in degrees.
+struct Spin { m: [f32; 9] }
+fn spin_of(x: f64, y: f64, z: f64) -> Spin {
+    let (sx, cx) = sin_cos32(x)
+    let (sy, cy) = sin_cos32(y)
+    let (sz, cz) = sin_cos32(z)
+    Spin { m: [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx, sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx, 0.0 - sy, cy * sx, cy * cx] }
+}
+/// Undoes the turn: from the screen to the thing itself.
+fn Spin.back(s: Spin, x: f32, y: f32, z: f32) -> [f32; 3] { [s.m[0] * x + s.m[3] * y + s.m[6] * z, s.m[1] * x + s.m[4] * y + s.m[7] * z, s.m[2] * x + s.m[5] * y + s.m[8] * z] }
+
+/// How far round, from 0 to 1. The middle of the picture faces front.
+fn round_of(x: f32, z: f32) -> f32 { fract(std.f32.atan2(x, z) / (2.0 * PI.to_f32()) + 0.5) }
+fn Px.shaded(p: Px, k: f32) -> Px { Px { r: p.r * k, g: p.g * k, b: p.b * k, a: p.a } }
+
+/// `cylinder`: the picture wrapped once round an open cylinder.
+pub struct Cylinder { pub radius: f64 = 250.0, pub rotation: f64 = 0.0, pub rotationX: f64 = 0.0, pub rotationY: f64 = 0.0, pub rotationZ: f64 = 0.0, pub position: [f64; 2] = [0.5, 0.5], pub render: str = "both", pub shading: f64 = 0.35 }
+pub fn Sheet.cylinder(mut s: Sheet, o: Cylinder) {
+    if s.noted("cylinder", "${o.radius} ${o.rotation} ${o.rotationX} ${o.rotationY} ${o.rotationZ} ${o.position[0]} ${o.position[1]} ${o.render} ${o.shading}") { return }
+    let spin = spin_of(o.rotationX, o.rotationY, o.rotationZ)
+    let r = o.radius.to_f32()
+    let h = s.h.to_f32()
+    let cx = o.position[0].to_f32() * s.w.to_f32()
+    let cy = o.position[1].to_f32() * h
+    let turn = (o.rotation / 360.0).to_f32()
+    let dark = o.shading.to_f32()
+    let ray = spin.back(0.0, 0.0, 1.0)
+    let a = ray[0] * ray[0] + ray[2] * ray[2]
+    let front = o.render != "back"
+    let back = o.render != "front"
+    s.shade { from, x, y, _ => {
+        // Where the line of sight goes in and out of the cylinder.
+        let p = spin.back(x - cx, y - cy, 0.0)
+        let b = p[0] * ray[0] + p[2] * ray[2]
+        let q = b * b - a * (p[0] * p[0] + p[2] * p[2] - r * r)
+        let out = Px {}
+        if q >= 0.0 && a > 0.000001 {
+            for side in 0..2u64 {
+                if (side == 0 && !back) || (side == 1 && !front) { continue }
+                let t = (std.f32.sqrt(q) * (if side == 0 { -1.0 } else { 1.0 }) - b) / a
+                let v = (p[1] + ray[1] * t) / h + 0.5
+                if v < 0.0 || v > 1.0 { continue }
+                let ex = p[0] + ray[0] * t
+                let ez = p[2] + ray[2] * t
+                let face = std.f32.abs(ex * ray[0] + ez * ray[2]) / r
+                out = out.under(from.at(fract(round_of(ex, ez) + turn), v).shaded(1.0 + (face - 1.0) * dark))
+            }
+        }
+        out
+    } }
+}
+
+/// `sphere`: the picture wrapped round a ball.
+pub struct Sphere { pub radius: f64 = 250.0, pub rotationX: f64 = 0.0, pub rotationY: f64 = 0.0, pub rotationZ: f64 = 0.0, pub position: [f64; 2] = [0.5, 0.5], pub render: str = "both", pub shading: f64 = 0.35 }
+pub fn Sheet.sphere(mut s: Sheet, o: Sphere) {
+    if s.noted("sphere", "${o.radius} ${o.rotationX} ${o.rotationY} ${o.rotationZ} ${o.position[0]} ${o.position[1]} ${o.render} ${o.shading}") { return }
+    let spin = spin_of(o.rotationX, o.rotationY, o.rotationZ)
+    let r = o.radius.to_f32()
+    let cx = o.position[0].to_f32() * s.w.to_f32()
+    let cy = o.position[1].to_f32() * s.h.to_f32()
+    let dark = o.shading.to_f32()
+    let front = o.render != "back"
+    let back = o.render != "front"
+    s.shade { from, x, y, _ => {
+        let dx = x - cx
+        let dy = y - cy
+        let d = std.f32.hypot(dx, dy)
+        if d >= r { Px {} } else {
+            let z = std.f32.sqrt(r * r - d * d)
+            let out = Px {}
+            for side in 0..2u64 {
+                if (side == 0 && !back) || (side == 1 && !front) { continue }
+                let p = spin.back(dx, dy, if side == 0 { 0.0 - z } else { z })
+                let v = std.f32.asin(std.num.clamp(p[1] / r, -1.0, 1.0)) / PI.to_f32() + 0.5
+                out = out.under(from.at(round_of(p[0], p[2]), v).shaded(1.0 + (z / r - 1.0) * dark))
+            }
+            out.scale(sat(r - d))
+        }
+    } }
+}
+
+/// `pageTurn`: curls the picture like a sheet of paper.
+pub struct PageTurn { pub foldPosition: [f64; 2] = [0.7, 0.7], pub foldDirection: f64 = 315.0, pub foldRadius: f64 = 60.0, pub lightDirection: f64 = -45.0, pub render: str = "both", pub backPageOpacity: f64 = 0.25, pub paperColor: str = "#ffffff" }
+pub fn Sheet.page_turn(mut s: Sheet, o: PageTurn) {
+    if s.noted("pageTurn", "${o.foldPosition[0]} ${o.foldPosition[1]} ${o.foldDirection} ${o.foldRadius} ${o.lightDirection} ${o.render} ${o.backPageOpacity} ${o.paperColor}") { return }
+    let (sn, cs) = sin_cos32(o.foldDirection)
+    let r = std.num.max(o.foldRadius, 0.001).to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let ox = o.foldPosition[0].to_f32() * w
+    let oy = o.foldPosition[1].to_f32() * h
+    let half = PI.to_f32() / 2.0
+    let (_, facing) = sin_cos32(o.lightDirection - o.foldDirection)
+    let paper = css(o.paperColor)
+    let seen = o.backPageOpacity.to_f32()
+    let front = o.render != "back"
+    let back = o.render != "front"
+    s.shade { from, x, y, p => {
+        // How far past the fold this is.
+        let d = (y - oy) * cs - (x - ox) * sn
+        let t = if d > 0.0 && d <= r { std.f32.asin(d / r) } else { 0.0 }
+        // The front: flat, then up the near side of the curl.
+        let up = t * r - d
+        let out = if !front || d > r { Px {} } else if d <= 0.0 { p } else { from.inside((x - sn * up) / w, (y + cs * up) / h).shaded(1.0 - 0.2 * t / half * (1.0 - facing)) }
+        if back && d <= r {
+            // The back: over the top, and down flat again.
+            let far = if d > 0.0 { (half * 2.0 - t) * r - d } else { half * 2.0 * r - 2.0 * d }
+            let q = from.inside((x - sn * far) / w, (y + cs * far) / h)
+            let sheet = paper.scale(q.a).add(q.scale(1.0 - paper.a)).mix(q, seen)
+            let k = 0.6 + 0.4 * (if d > 0.0 { std.f32.sqrt(1.0 - d / r * (d / r)) } else { 1.0 })
+            out = out.under(Px { r: sheet.r, g: sheet.g, b: sheet.b, a: q.a }.shaded(k))
+        }
+        out
+    } }
+}
+
+fn Sheet.solid_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "cylinder" { let d = Cylinder {}; s.cylinder(Cylinder { radius: o.num("radius", d.radius), rotation: o.num("rotation", 0.0), rotationX: o.num("rotationX", 0.0), rotationY: o.num("rotationY", 0.0), rotationZ: o.num("rotationZ", 0.0), position: o.pair("position", d.position), render: o.text("render", d.render), shading: o.num("shading", d.shading) }) }
+    else if name == "sphere" { let d = Sphere {}; s.sphere(Sphere { radius: o.num("radius", d.radius), rotationX: o.num("rotationX", 0.0), rotationY: o.num("rotationY", 0.0), rotationZ: o.num("rotationZ", 0.0), position: o.pair("position", d.position), render: o.text("render", d.render), shading: o.num("shading", d.shading) }) }
+    else if name == "page-turn" { let d = PageTurn {}; s.page_turn(PageTurn { foldPosition: o.pair("foldPosition", d.foldPosition), foldDirection: o.num("foldDirection", d.foldDirection), foldRadius: o.num("foldRadius", d.foldRadius), lightDirection: o.num("lightDirection", d.lightDirection), render: o.text("render", d.render), backPageOpacity: o.num("backPageOpacity", d.backPageOpacity), paperColor: o.text("paperColor", d.paperColor) }) }
+    else { return false }
+    true
+}

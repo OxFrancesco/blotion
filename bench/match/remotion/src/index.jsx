@@ -4,7 +4,7 @@ import {AbsoluteFill, CanvasImage, Composition, registerRoot, staticFile, Sequen
 import {TransitionSeries, linearTiming} from '@remotion/transitions';
 import {effects, transitions} from './list.js';
 const camel = (s) => s.replace(/-(.)/g, (_, c) => c.toUpperCase());
-const pick = (all, name) => { const m = all[name]; return m[camel(name)] ?? Object.values(m).find((f) => typeof f === 'function'); };
+const pick = (all, name) => { const m = all[name] ?? Object.values(all).find((x) => x[camel(name)]); return m[camel(name)] ?? Object.values(m).find((f) => typeof f === 'function'); };
 const Effect = ({name, options, src, bg}) => (
   <AbsoluteFill style={{backgroundColor: bg}}>
     <CanvasImage src={staticFile(src)} width={640} height={360} effects={name ? [pick(effects, name)(options)] : []} />

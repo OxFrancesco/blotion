@@ -1,0 +1,290 @@
+namespace blotion
+
+// Effects that blur, glow or pixelate by different amounts across the picture.
+
+/// One place a blur looks: how many pixels away, and how much it counts.
+@derive(Copy)
+struct Tap { off: i64, k: f32 }
+
+/// How many places a blur of radius `r` looks at on each side.
+fn taps_of(r: f64) -> u64 { std.num.clamp(std.f64.ceil(r / 2.0), 4.0, 32.0).to_u64() }
+/// How much the place `i` of `n` counts: a bell curve a third of the radius wide.
+fn bell_at(n: u64, i: u64) -> f64 { let t = i.to_f64() / n.to_f64() * 3.0; std.f64.exp(0.0 - t * t / 2.0) }
+
+/// Every place a blur looks at, in whole pixels. A place between two pixels counts for both.
+fn bell(r: f64) -> Vec<Tap> {
+    let n = taps_of(r)
+    let sum = 1.0f64
+    for i in 1..=n { sum += 2.0 * bell_at(n, i) }
+    let o: Vec<Tap> = []
+    o.push(Tap { off: 0, k: (1.0 / sum).to_f32() })
+    for i in 1..=n {
+        let at = i.to_f64() * r / n.to_f64()
+        let whole = std.f64.floor(at)
+        let part = at - whole
+        let near = (bell_at(n, i) / sum * (1.0 - part)).to_f32()
+        let far = (bell_at(n, i) / sum * part).to_f32()
+        let d = whole.to_i64()
+        o.push(Tap { off: d, k: near })
+        o.push(Tap { off: 0 - d, k: near })
+        if part > 0.0 { o.push(Tap { off: d + 1, k: far }); o.push(Tap { off: -1 - d, k: far }) }
+    }
+    o
+}
+
+fn add_bytes(mut t: [f32], s: [u8], k: f32) requires s.len == t.len { for i in 0..t.len { t[i] += s[i].to_f32() * k } }
+fn add_floats(mut t: [f32], s: [f32], k: f32) requires s.len == t.len { for i in 0..t.len { t[i] += s[i] * k } }
+fn give_bytes(t: [f32], mut d: [u8]) requires d.len == t.len { for i in 0..t.len { d[i] = (std.num.clamp(t[i], 0.0f32, 255.0f32) + 0.5).to_u8() } }
+fn wipe_floats(mut t: [f32]) { for i in 0..t.len { t[i] = 0.0 } }
+
+/// The same blur all over, across, down or both. Edges go on for ever.
+fn Sheet.smear(mut s: Sheet, r: f64, across: bool, down: bool) {
+    if r <= 0.0 || s.w == 0 || s.h == 0 { return }
+    let taps = bell(r)
+    let row = s.w * 4
+    let sum: Vec<f32> = Vec.filled<f32>(row, 0.0f32)
+    if across { s.smear_across(taps, std.f64.ceil(r).to_u64() + 1, mut sum) }
+    if down {
+        let from = s.px.clone()
+        let last = s.h.to_i64() - 1
+        for y in 0..s.h {
+            wipe_floats(mut sum.items.slice_mut(0, row))
+            for t in taps { let q = std.num.clamp(y.to_i64() + t.off, 0, last).to_u64(); add_bytes(mut sum.items.slice_mut(0, row), from.view_of()[q * row..q * row + row], t.k) }
+            give_bytes(sum.view_of(), mut s.px.items.slice_mut(y * row, y * row + row))
+        }
+    }
+}
+/// `m` is the room a row needs on either side.
+fn Sheet.smear_across(mut s: Sheet, taps: Vec<Tap>, m: u64, mut sum: Vec<f32>) {
+    let row = s.w * 4
+    let line: Vec<u8> = Vec.filled<u8>((s.w + 2 * m) * 4, 0u8)
+    for y in 0..s.h {
+        for x in 0..s.w + 2 * m {
+            let q = if x < m { 0 } else { std.num.min(x - m, s.w - 1) }
+            for c in 0..4u64 { line[x * 4 + c] = s.px[y * row + q * 4 + c] }
+        }
+        wipe_floats(mut sum.items.slice_mut(0, row))
+        for t in taps { let a = (m.to_i64() + t.off).to_u64() * 4; add_bytes(mut sum.items.slice_mut(0, row), line.view_of()[a..a + row], t.k) }
+        give_bytes(sum.view_of(), mut s.px.items.slice_mut(y * row, y * row + row))
+    }
+}
+
+/// A blur with a radius of its own for every pixel.
+fn Sheet.smear_by(mut s: Sheet, radii: Vec<f32>) {
+    for pass in 0..2u64 {
+        let from = s.copy_of()
+        for y in 0..s.h {
+            for x in 0..s.w { let i = y * s.w + x; if radii[i] > 0.0 { s.put(i * 4, from.bell_here(x.to_i64(), y.to_i64(), radii[i], pass == 1)) } }
+        }
+    }
+}
+fn Sheet.bell_here(s: Sheet, x: i64, y: i64, r: f32, down: bool) -> Px {
+    let n = taps_of(r.to_f64())
+    let o = s.get(x, y)
+    let sum = 1.0f32
+    let last = (if down { s.h } else { s.w }).to_i64() - 1
+    for i in 1..=n {
+        let t = i.to_f32() / n.to_f32()
+        let k = std.f32.exp(0.0 - t * t * 4.5)
+        let at = t * r
+        let whole = std.f32.floor(at)
+        let part = at - whole
+        let d = whole.to_i64()
+        o = o.add(s.beside(x, y, d, down, last).add(s.beside(x, y, 0 - d, down, last)).scale(k * (1.0 - part)))
+        if part > 0.0 { o = o.add(s.beside(x, y, d + 1, down, last).add(s.beside(x, y, -1 - d, down, last)).scale(k * part)) }
+        sum += 2.0 * k
+    }
+    o.scale(1.0 / sum)
+}
+@inline
+fn Sheet.beside(s: Sheet, x: i64, y: i64, d: i64, down: bool, last: i64) -> Px { if down { s.get(x, std.num.clamp(y + d, 0, last)) } else { s.get(std.num.clamp(x + d, 0, last), y) } }
+
+fn Sheet.copy_of(s: Sheet) -> Sheet { Sheet { w: s.w, h: s.h, px: s.px.clone(), plan: false, mark: 0 } }
+/// No colour brighter than its own transparency, which a browser can't hold either.
+fn Px.held(p: Px) -> Px { let a = sat(p.a); Px { r: std.num.clamp(p.r, 0.0, a), g: std.num.clamp(p.g, 0.0, a), b: std.num.clamp(p.b, 0.0, a), a } }
+
+/// `blur`: `radius` in pixels, along one axis or both.
+pub struct Blur { pub radius: f64 = 0.0, pub horizontal: bool = true, pub vertical: bool = true }
+pub fn Sheet.blur(mut s: Sheet, o: Blur) {
+    if s.noted("blur", "${o.radius} ${o.horizontal} ${o.vertical}") { return }
+    s.smear(o.radius, o.horizontal, o.vertical)
+}
+
+/// `glow`: light around the bright parts.
+pub struct Glow { pub radius: f64 = 20.0, pub intensity: f64 = 1.0, pub threshold: f64 = 0.0, pub color: str = "#ffffff" }
+pub fn Sheet.glow(mut s: Sheet, o: Glow) {
+    if s.noted("glow", "${o.radius} ${o.intensity} ${o.threshold} ${o.color}") { return }
+    let t = o.threshold.to_f32()
+    let light = s.copy_of()
+    light.shade { _, _, _, p => { let l = p.a * (if t >= 1.0 { 0.0 } else { sat((p.whole().luma() - t) / (1.0 - t)) }); Px { r: l, g: l, b: l, a: l } } }
+    light.smear(o.radius, true, true)
+    let ink = css(o.color)
+    let k = o.intensity.to_f32()
+    s.shade { _, x, y, p => p.add(ink.scale(sat(light.get(x.to_i64(), y.to_i64()).a * k))).held() }
+}
+
+/// `regionBlur`: blurs inside a box, for faces and number plates. Corners run from 0 to 1.
+pub struct RegionBlur { pub topLeft: [f64; 2] = [0.0, 0.0], pub bottomRight: [f64; 2] = [1.0, 1.0], pub blurRadius: f64 = 40.0, pub feather: f64 = 0.0, pub roundness: f64 = 0.0 }
+pub fn Sheet.region_blur(mut s: Sheet, o: RegionBlur) {
+    if s.noted("regionBlur", "${o.topLeft[0]} ${o.topLeft[1]} ${o.bottomRight[0]} ${o.bottomRight[1]} ${o.blurRadius} ${o.feather} ${o.roundness}") { return }
+    let soft = s.copy_of()
+    soft.smear(o.blurRadius, true, true)
+    let w = s.w.to_f64()
+    let h = s.h.to_f64()
+    let hw = ((o.bottomRight[0] - o.topLeft[0]) * w / 2.0).to_f32()
+    let hh = ((o.bottomRight[1] - o.topLeft[1]) * h / 2.0).to_f32()
+    let cx = ((o.bottomRight[0] + o.topLeft[0]) * w / 2.0).to_f32()
+    let cy = ((o.bottomRight[1] + o.topLeft[1]) * h / 2.0).to_f32()
+    let r = std.num.min(hw, hh) * o.roundness.to_f32()
+    let f = o.feather.to_f32()
+    s.shade { _, x, y, p => {
+        // `d` is how far inside the box this is.
+        let qx = std.f32.abs(x - cx) - hw + r
+        let qy = std.f32.abs(y - cy) - hh + r
+        let d = r - std.f32.hypot(std.num.max(qx, 0.0), std.num.max(qy, 0.0)) - std.num.min(std.num.max(qx, qy), 0.0)
+        let m = if f > 0.0 { smoothstep(0.0 - f / 2.0, f / 2.0, d) } else if d >= 0.0 { 1.0 } else { 0.0 }
+        if m <= 0.0 { p } else { p.mix(soft.get(x.to_i64(), y.to_i64()), m) }
+    } }
+}
+
+/// From `a` to `b` for every pixel, by how far it is along the way from `start` to `end`, which run from 0 to 1.
+fn way_along(w: u64, h: u64, start: [f64; 2], end: [f64; 2], a: f64, b: f64) -> Vec<f32> {
+    let o: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    let dx = end[0] - start[0]
+    let dy = end[1] - start[1]
+    let l = dx * dx + dy * dy
+    for y in 0..h {
+        for x in 0..w {
+            let u = (x.to_f64() + 0.5) / w.to_f64() - start[0]
+            let v = (y.to_f64() + 0.5) / h.to_f64() - start[1]
+            let t = if l <= 0.0 { 1.0 } else { std.num.clamp((u * dx + v * dy) / l, 0.0, 1.0) }
+            o.push((a + (b - a) * t).to_f32())
+        }
+    }
+    o
+}
+/// An ellipse, as the radial effects take it.
+struct Oval { center: [f64; 2], width: f64, height: f64, rotation: f64, start: f64 }
+/// From `a` to `b` for every pixel, from the middle of an ellipse to its rim.
+fn way_out(w: u64, h: u64, q: Oval, a: f64, b: f64) -> Vec<f32> {
+    let o: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    let (sn, cs) = std.f64.sin_cos(q.rotation * PI / 180.0)
+    let rx = std.num.max(q.width * w.to_f64() / 2.0, 0.0001)
+    let ry = std.num.max(q.height * h.to_f64() / 2.0, 0.0001)
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x.to_f64() + 0.5 - q.center[0] * w.to_f64()
+            let dy = y.to_f64() + 0.5 - q.center[1] * h.to_f64()
+            let l = std.f64.hypot((dx * cs + dy * sn) / rx, (dy * cs - dx * sn) / ry)
+            let t = if q.start < 1.0 { std.num.clamp((l - q.start) / (1.0 - q.start), 0.0, 1.0) } else if l >= 1.0 { 1.0 } else { 0.0 }
+            o.push((a + (b - a) * t).to_f32())
+        }
+    }
+    o
+}
+
+/// `linearProgressiveBlur`: a blur that changes along a line.
+pub struct LinearProgressiveBlur { pub start: [f64; 2] = [0.0, 0.5], pub end: [f64; 2] = [1.0, 0.5], pub startBlur: f64 = 0.0, pub endBlur: f64 = 50.0 }
+pub fn Sheet.linear_progressive_blur(mut s: Sheet, o: LinearProgressiveBlur) {
+    if s.noted("linearProgressiveBlur", "${o.start[0]} ${o.start[1]} ${o.end[0]} ${o.end[1]} ${o.startBlur} ${o.endBlur}") { return }
+    s.smear_by(way_along(s.w, s.h, o.start, o.end, std.num.max(o.startBlur, 0.0), std.num.max(o.endBlur, 0.0)))
+}
+
+/// `radialProgressiveBlur`: a blur that changes from the middle of an ellipse to its rim.
+pub struct RadialProgressiveBlur { pub center: [f64; 2] = [0.5, 0.5], pub width: f64 = 1.0, pub height: f64 = 1.0, pub rotation: f64 = 0.0, pub start: f64 = 0.0, pub startBlur: f64 = 0.0, pub endBlur: f64 = 50.0 }
+pub fn Sheet.radial_progressive_blur(mut s: Sheet, o: RadialProgressiveBlur) {
+    if s.noted("radialProgressiveBlur", "${o.center[0]} ${o.center[1]} ${o.width} ${o.height} ${o.rotation} ${o.start} ${o.startBlur} ${o.endBlur}") { return }
+    s.smear_by(way_out(s.w, s.h, Oval { center: o.center, width: o.width, height: o.height, rotation: o.rotation, start: o.start }, std.num.max(o.startBlur, 0.0), std.num.max(o.endBlur, 0.0)))
+}
+
+/// Blocks of a size of their own for every pixel. Sizes are powers of two, and those in between fade from one to the next.
+fn Sheet.blocks_by(mut s: Sheet, sizes: Vec<f32>) {
+    let w = s.w
+    s.shade { from, x, y, p => {
+        let size = sizes[y.to_u64() * w + x.to_u64()]
+        if size <= 1.0 { p } else {
+            let b = 1.0f32
+            while b * 2.0 <= size { b *= 2.0 }
+            from.block(x, y, b).mix(from.block(x, y, b * 2.0), (std.f64.ln((size / b).to_f64()) / std.f64.ln(2.0)).to_f32())
+        }
+    } }
+}
+/// The colour in the middle of the block of `b` pixels around a place. Blocks start at the bottom left.
+fn Sheet.block(s: Sheet, x: f32, y: f32, b: f32) -> Px {
+    let h = s.h.to_f32()
+    s.at((std.f32.floor(x / b) + 0.5) * b / s.w.to_f32(), 1.0 - (std.f32.floor((h - y) / b) + 0.5) * b / h)
+}
+
+/// `linearProgressivePixelate`: blocks that change size along a line.
+pub struct LinearProgressivePixelate { pub start: [f64; 2] = [0.0, 0.5], pub end: [f64; 2] = [1.0, 0.5], pub startBlockSize: f64 = 1.0, pub endBlockSize: f64 = 40.0 }
+pub fn Sheet.linear_progressive_pixelate(mut s: Sheet, o: LinearProgressivePixelate) {
+    if s.noted("linearProgressivePixelate", "${o.start[0]} ${o.start[1]} ${o.end[0]} ${o.end[1]} ${o.startBlockSize} ${o.endBlockSize}") { return }
+    s.blocks_by(way_along(s.w, s.h, o.start, o.end, std.num.max(o.startBlockSize, 1.0), std.num.max(o.endBlockSize, 1.0)))
+}
+
+/// `radialProgressivePixelate`: blocks that change size from the middle of an ellipse to its rim.
+pub struct RadialProgressivePixelate { pub center: [f64; 2] = [0.5, 0.5], pub width: f64 = 1.0, pub height: f64 = 1.0, pub rotation: f64 = 0.0, pub start: f64 = 0.0, pub startBlockSize: f64 = 1.0, pub endBlockSize: f64 = 40.0 }
+pub fn Sheet.radial_progressive_pixelate(mut s: Sheet, o: RadialProgressivePixelate) {
+    if s.noted("radialProgressivePixelate", "${o.center[0]} ${o.center[1]} ${o.width} ${o.height} ${o.rotation} ${o.start} ${o.startBlockSize} ${o.endBlockSize}") { return }
+    s.blocks_by(way_out(s.w, s.h, Oval { center: o.center, width: o.width, height: o.height, rotation: o.rotation, start: o.start }, std.num.max(o.startBlockSize, 1.0), std.num.max(o.endBlockSize, 1.0)))
+}
+
+/// `zoomBlur`: smears away from a point. The height of that point counts from the bottom, as Remotion's does.
+pub struct ZoomBlur { pub amount: f64 = 40.0, pub center: [f64; 2] = [0.5, 0.5], pub samples: f64 = 24.0 }
+pub fn Sheet.zoom_blur(mut s: Sheet, o: ZoomBlur) {
+    if s.noted("zoomBlur", "${o.amount} ${o.center[0]} ${o.center[1]} ${o.samples}") { return }
+    let n = std.num.clamp(o.samples, 1.0, 64.0).to_u64()
+    if n < 2 || o.amount == 0.0 { return }
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let cx = o.center[0].to_f32()
+    let cy = 1.0 - o.center[1].to_f32()
+    let step = o.amount.to_f32() / std.num.min(w, h) / (n - 1).to_f32()
+    s.shade { from, x, y, _ => {
+        let u = x / w
+        let v = y / h
+        let t = Px {}
+        for i in 0..n { let k = i.to_f32() * step; t = t.add(from.at(u - (u - cx) * k, v - (v - cy) * k)) }
+        t.scale(1.0 / n.to_f32())
+    } }
+}
+
+/// `lightTrail`: streaks of light from the bright or solid parts.
+pub struct LightTrail { pub direction: f64 = 180.0, pub distance: f64 = 80.0, pub intensity: f64 = 1.0, pub decay: f64 = 0.9, pub threshold: f64 = 0.0, pub samples: f64 = 32.0, pub color: str = "#ffffff" }
+pub fn Sheet.light_trail(mut s: Sheet, o: LightTrail) {
+    if s.noted("lightTrail", "${o.direction} ${o.distance} ${o.intensity} ${o.decay} ${o.threshold} ${o.samples} ${o.color}") { return }
+    let n = std.num.clamp(o.samples, 1.0, 64.0).to_u64()
+    let (sn, cs) = sin_cos32(o.direction)
+    let step = o.distance.to_f32() / n.to_f32()
+    let ink = css(o.color)
+    let t = o.threshold.to_f32()
+    let k = o.intensity.to_f32() / n.to_f32()
+    let decay = o.decay.to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { from, x, y, p => {
+        let sum = 0.0f32
+        let fall = 1.0f32
+        for i in 1..=n {
+            let d = i.to_f32() * step
+            let q = from.inside((x - cs * d) / w, (y + sn * d) / h)
+            if q.a > 0.0 && t < 1.0 { sum += q.a * sat((std.num.max(q.whole().luma(), q.a) - t) / (1.0 - t)) * fall }
+            fall *= decay
+        }
+        p.add(ink.scale(sat(sum * k))).held()
+    } }
+}
+
+fn Sheet.blur_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "blur" { s.blur(Blur { radius: o.num("radius", 0.0), horizontal: o.on("horizontal", true), vertical: o.on("vertical", true) }) }
+    else if name == "glow" { let d = Glow {}; s.glow(Glow { radius: o.num("radius", d.radius), intensity: o.num("intensity", d.intensity), threshold: o.num("threshold", d.threshold), color: o.text("color", d.color) }) }
+    else if name == "region-blur" { let d = RegionBlur {}; s.region_blur(RegionBlur { topLeft: o.pair("topLeft", d.topLeft), bottomRight: o.pair("bottomRight", d.bottomRight), blurRadius: o.num("blurRadius", d.blurRadius), feather: o.num("feather", d.feather), roundness: o.num("roundness", d.roundness) }) }
+    else if name == "linear-progressive-blur" { let d = LinearProgressiveBlur {}; s.linear_progressive_blur(LinearProgressiveBlur { start: o.pair("start", d.start), end: o.pair("end", d.end), startBlur: o.num("startBlur", d.startBlur), endBlur: o.num("endBlur", d.endBlur) }) }
+    else if name == "radial-progressive-blur" { let d = RadialProgressiveBlur {}; s.radial_progressive_blur(RadialProgressiveBlur { center: o.pair("center", d.center), width: o.num("width", d.width), height: o.num("height", d.height), rotation: o.num("rotation", d.rotation), start: o.num("start", d.start), startBlur: o.num("startBlur", d.startBlur), endBlur: o.num("endBlur", d.endBlur) }) }
+    else if name == "linear-progressive-pixelate" { let d = LinearProgressivePixelate {}; s.linear_progressive_pixelate(LinearProgressivePixelate { start: o.pair("start", d.start), end: o.pair("end", d.end), startBlockSize: o.num("startBlockSize", d.startBlockSize), endBlockSize: o.num("endBlockSize", d.endBlockSize) }) }
+    else if name == "radial-progressive-pixelate" { let d = RadialProgressivePixelate {}; s.radial_progressive_pixelate(RadialProgressivePixelate { center: o.pair("center", d.center), width: o.num("width", d.width), height: o.num("height", d.height), rotation: o.num("rotation", d.rotation), start: o.num("start", d.start), startBlockSize: o.num("startBlockSize", d.startBlockSize), endBlockSize: o.num("endBlockSize", d.endBlockSize) }) }
+    else if name == "zoom-blur" { let d = ZoomBlur {}; s.zoom_blur(ZoomBlur { amount: o.num("amount", d.amount), center: o.pair("center", d.center), samples: o.num("samples", d.samples) }) }
+    else if name == "light-trail" { let d = LightTrail {}; s.light_trail(LightTrail { direction: o.num("direction", d.direction), distance: o.num("distance", d.distance), intensity: o.num("intensity", d.intensity), decay: o.num("decay", d.decay), threshold: o.num("threshold", d.threshold), samples: o.num("samples", d.samples), color: o.text("color", d.color) }) }
+    else { return s.lens_effect(name, o) }
+    true
+}

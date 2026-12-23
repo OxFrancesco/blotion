@@ -1,0 +1,128 @@
+namespace blotion
+
+// Effects that follow the outline of what's on a see-through picture: bevels, shadows and outlines.
+
+/// How solid the picture is at a whole pixel. Nothing outside.
+@inline
+fn Sheet.solid(s: Sheet, x: i64, y: i64) -> f32 { if x < 0 || y < 0 || x >= s.w.to_i64() || y >= s.h.to_i64() { 0.0 } else { s.px[(y.to_u64() * s.w + x.to_u64()) * 4 + 3].to_f32() / 255.0 } }
+/// The same at any place in pixels.
+fn Sheet.solid_at(s: Sheet, x: f32, y: f32) -> f32 {
+    let fx = std.f32.floor(x - 0.5)
+    let fy = std.f32.floor(y - 0.5)
+    let a = x - 0.5 - fx
+    let b = y - 0.5 - fy
+    let i = fx.to_i64()
+    let j = fy.to_i64()
+    (s.solid(i, j) * (1.0 - a) + s.solid(i + 1, j) * a) * (1.0 - b) + (s.solid(i, j + 1) * (1.0 - a) + s.solid(i + 1, j + 1) * a) * b
+}
+
+/// How solid the picture is after a true bell-curve blur `sigma` wide, in fine steps.
+fn Sheet.soft_solid(s: Sheet, sigma: f64) -> Vec<f32> {
+    let w = s.w
+    let h = s.h
+    let m = std.f64.ceil(sigma * 3.0).to_u64()
+    let k: Vec<f32> = []
+    let sum = 0.0f64
+    for i in 0..=2 * m { let d = i.to_f64() - m.to_f64(); sum += std.f64.exp(0.0 - d * d / (2.0 * sigma * sigma)) }
+    for i in 0..=2 * m { let d = i.to_f64() - m.to_f64(); k.push((std.f64.exp(0.0 - d * d / (2.0 * sigma * sigma)) / sum).to_f32()) }
+    let a: Vec<f32> = Vec.filled<f32>(w * h, 0.0f32)
+    let line: Vec<f32> = Vec.filled<f32>(w + 2 * m, 0.0f32)
+    for y in 0..h {
+        for x in 0..w + 2 * m { line[x] = s.solid(std.num.clamp(x.to_i64() - m.to_i64(), 0, w.to_i64() - 1), y.to_i64()) }
+        for i in 0..=2 * m { add_floats(mut a.items.slice_mut(y * w, y * w + w), line.view_of()[i..i + w], k[i]) }
+    }
+    let o: Vec<f32> = Vec.filled<f32>(w * h, 0.0f32)
+    for y in 0..h {
+        for i in 0..=2 * m { let q = std.num.clamp(y.to_i64() + i.to_i64() - m.to_i64(), 0, h.to_i64() - 1).to_u64(); add_floats(mut o.items.slice_mut(y * w, y * w + w), a.view_of()[q * w..q * w + w], k[i]) }
+    }
+    o
+}
+
+/// `bevelAlpha`: light and shade along the edges, as if the shape were raised. `lightAngle` is clockwise from above.
+pub struct BevelAlpha { pub edgeThickness: f64 = 2.0, pub lightAngle: f64 = -60.0, pub lightColor: str = "white", pub lightIntensity: f64 = 0.4 }
+pub fn Sheet.bevel_alpha(mut s: Sheet, o: BevelAlpha) {
+    if s.noted("bevelAlpha", "${o.edgeThickness} ${o.lightAngle} ${o.lightColor} ${o.lightIntensity}") { return }
+    if o.edgeThickness <= 0.0 || o.lightIntensity <= 0.0 { return }
+    let sigma = o.edgeThickness / 2.0
+    let up = s.soft_solid(sigma)
+    let w = s.w
+    let h = s.h
+    let k = (sigma * std.f64.sqrt(2.0 * PI) / 2.0).to_f32()
+    let (sn, cs) = sin_cos32(o.lightAngle)
+    let ink = css(o.lightColor)
+    let power = o.lightIntensity.to_f32() * std.f32.sqrt(2.0)
+    s.shade { _, fx, fy, p => {
+        if p.a <= 0.0 { p } else {
+            let x = fx.to_u64()
+            let y = fy.to_u64()
+            let gx = (up[y * w + std.num.min(x + 1, w - 1)] - up[y * w + (if x > 0 { x - 1 } else { 0 })]) * k
+            let gy = (up[std.num.min(y + 1, h - 1) * w + x] - up[(if y > 0 { y - 1 } else { 0 }) * w + x]) * k
+            // The slope lit from 45 degrees up. Flat parts keep their colour.
+            let up_part = 1.0 / std.f32.sqrt(1.0 + gx * gx + gy * gy)
+            let d = power * (up_part * (gy * cs - gx * sn) + up_part - 1.0)
+            let q = p.scale(std.num.max(1.0 + std.num.min(d, 0.0), 0.0)).add(ink.scale(std.num.max(d, 0.0) * p.a))
+            Px { r: q.r, g: q.g, b: q.b, a: p.a }.held()
+        }
+    } }
+}
+
+/// `dropShadow`: a soft shadow behind the picture.
+pub struct DropShadow { pub radius: f64 = 12.0, pub offsetX: f64 = 8.0, pub offsetY: f64 = 8.0, pub opacity: f64 = 0.5, pub color: str = "#000000" }
+pub fn Sheet.drop_shadow(mut s: Sheet, o: DropShadow) {
+    if s.noted("dropShadow", "${o.radius} ${o.offsetX} ${o.offsetY} ${o.opacity} ${o.color}") { return }
+    let soft = s.copy_of()
+    soft.smear(o.radius, true, true)
+    let ink = css(o.color).scale(o.opacity.to_f32())
+    let dx = o.offsetX.to_f32()
+    let dy = o.offsetY.to_f32()
+    s.shade { _, x, y, p => ink.scale(soft.solid_at(x - dx, y - dy)).under(p) }
+}
+
+/// `longShadows`: the outline drawn out into a flat shadow. `angle` is clockwise from the right.
+pub struct LongShadows { pub length: f64 = 240.0, pub angle: f64 = 45.0, pub color: str = "#777777", pub opacity: f64 = 1.0 }
+pub fn Sheet.long_shadows(mut s: Sheet, o: LongShadows) {
+    if s.noted("longShadows", "${o.length} ${o.angle} ${o.color} ${o.opacity}") { return }
+    if o.length <= 0.0 { return }
+    let (sn, cs) = sin_cos32(o.angle)
+    let n = std.f64.ceil(o.length).to_u64()
+    let step = (o.length / n.to_f64()).to_f32()
+    let ink = css(o.color).scale(o.opacity.to_f32())
+    s.shade { from, x, y, p => {
+        if p.a >= 1.0 { p } else {
+            let m = 0.0f32
+            for i in 0..=n {
+                let d = i.to_f32() * step
+                m = std.num.max(m, from.solid_at(x - cs * d, y - sn * d))
+                if m >= 0.999 { break }
+            }
+            ink.scale(m).under(p)
+        }
+    } }
+}
+
+/// `outline`: a line of `width` pixels around everything solid.
+pub struct Outline { pub width: f64 = 8.0, pub edgeSimplification: f64 = 0.0, pub color: str = "#ffffff", pub opacity: f64 = 1.0, pub outlineOnly: bool = false }
+pub fn Sheet.outline(mut s: Sheet, o: Outline) {
+    if s.noted("outline", "${o.width} ${o.edgeSimplification} ${o.color} ${o.opacity} ${o.outlineOnly}") { return }
+    let ink = css(o.color).scale(o.opacity.to_f32())
+    // The pixel itself, and three rings of 32 places.
+    let ring: Vec<(f32, f32)> = [(0.0f32, 0.0f32)]
+    for r in 1..=3u64 {
+        for i in 0..32u64 { let (sn, cs) = std.f64.sin_cos(i.to_f64() * PI / 16.0); let d = o.width * r.to_f64() / 3.0; ring.push(((cs * d).to_f32(), (sn * d).to_f32())) }
+    }
+    let only = o.outlineOnly
+    s.shade { from, x, y, p => {
+        let hit = false
+        for q in ring { if from.solid(std.f32.floor(x + q.0).to_i64(), std.f32.floor(y + q.1).to_i64()) > 0.01 { hit = true; break } }
+        if only { if hit { ink } else { Px {} } } else if hit { ink.under(p) } else { p }
+    } }
+}
+
+fn Sheet.edge_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "bevel-alpha" { let d = BevelAlpha {}; s.bevel_alpha(BevelAlpha { edgeThickness: o.num("edgeThickness", d.edgeThickness), lightAngle: o.num("lightAngle", d.lightAngle), lightColor: o.text("lightColor", d.lightColor), lightIntensity: o.num("lightIntensity", d.lightIntensity) }) }
+    else if name == "drop-shadow" { let d = DropShadow {}; s.drop_shadow(DropShadow { radius: o.num("radius", d.radius), offsetX: o.num("offsetX", d.offsetX), offsetY: o.num("offsetY", d.offsetY), opacity: o.num("opacity", d.opacity), color: o.text("color", d.color) }) }
+    else if name == "long-shadows" { let d = LongShadows {}; s.long_shadows(LongShadows { length: o.num("length", d.length), angle: o.num("angle", d.angle), color: o.text("color", d.color), opacity: o.num("opacity", d.opacity) }) }
+    else if name == "outline" { let d = Outline {}; s.outline(Outline { width: o.num("width", d.width), edgeSimplification: o.num("edgeSimplification", 0.0), color: o.text("color", d.color), opacity: o.num("opacity", d.opacity), outlineOnly: o.on("outlineOnly", false) }) }
+    else { return false }
+    true
+}

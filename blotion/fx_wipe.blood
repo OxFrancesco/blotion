@@ -1,0 +1,172 @@
+namespace blotion
+
+// Effects that show or hide the picture bit by bit, by `progress` or by size.
+
+fn Sheet.clear(mut s: Sheet) { for i in 0..s.px.len() { s.px[i] = 0 } }
+/// 1 where `d` is 0 or more. With a soft edge `f` wide, a straight ramp around that.
+fn ramp(d: f32, f: f32) -> f32 { if f > 0.0 { sat(0.5 + d / f) } else if d >= 0.0 { 1.0 } else { 0.0 } }
+/// Degrees from straight up, clockwise.
+fn clock_angle(dx: f32, dy: f32) -> f32 { std.f32.atan2(dx, 0.0 - dy) * 180.0 / PI.to_f32() }
+
+/// `evolve`: wipes the picture in from one side or at an angle.
+pub struct Evolve { pub progress: f64 = 0.5, pub direction: str = "left", pub angle: f64 = 90.0, pub featherUnit: str = "relative", pub feather: f64 = 0.1, pub featherPixels: f64 = 0.0 }
+pub fn Sheet.evolve(mut s: Sheet, o: Evolve) {
+    if s.noted("evolve", "${o.progress} ${o.direction} ${o.angle} ${o.featherUnit} ${o.feather} ${o.featherPixels}") { return }
+    let p = o.progress.to_f32()
+    if p >= 1.0 { return }
+    if p <= 0.0 { s.clear(); return }
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let deg = if o.direction == "angle" { o.angle } else if o.direction == "right" { 270.0 } else if o.direction == "top" { 180.0 } else if o.direction == "bottom" { 0.0 } else { 90.0 }
+    let (sn, cs) = sin_cos32(deg)
+    let half = std.f32.abs(sn) * w / 2.0 + std.f32.abs(cs) * h / 2.0
+    let pixels = o.featherUnit == "pixels"
+    let f = (if pixels { o.featherPixels } else { o.feather }).to_f32()
+    let edge = (p * 2.0 - 1.0) * (half + f)
+    s.shade { _, x, y, c => {
+        let d = (x - w / 2.0) * sn - (y - h / 2.0) * cs
+        let t = d / (2.0 * half) + 0.5
+        c.scale(if pixels { ramp(edge - d, f) } else if f > 0.0 { 1.0 - smoothstep(p, p + f, t) } else if t <= p { 1.0 } else { 0.0 })
+    } }
+}
+
+/// `irisWipe`: cuts a polygon or a star out of the picture.
+pub struct IrisWipe { pub center: [f64; 2] = [0.5, 0.5], pub points: f64 = 6.0, pub outerRadius: f64 = 0.0, pub useInnerRadius: bool = false, pub innerRadius: f64 = 0.0, pub rotation: f64 = 0.0, pub feather: f64 = 0.0 }
+pub fn Sheet.iris_wipe(mut s: Sheet, o: IrisWipe) {
+    if s.noted("irisWipe", "${o.center[0]} ${o.center[1]} ${o.points} ${o.outerRadius} ${o.useInnerRadius} ${o.innerRadius} ${o.rotation} ${o.feather}") { return }
+    if o.outerRadius <= 0.0 && !(o.useInnerRadius && o.innerRadius > 0.0) { return }
+    // From one corner to the next. A star has twice as many, every other one at the inner radius.
+    let step = (if o.useInnerRadius { 180.0 } else { 360.0 }) / std.num.clamp(o.points, 3.0, 64.0)
+    let q = step.to_f32()
+    let far = o.outerRadius.to_f32()
+    let close = if o.useInnerRadius { o.innerRadius.to_f32() } else { far }
+    let turn = o.rotation.to_f32()
+    let cx = o.center[0].to_f32() * s.w.to_f32()
+    let cy = o.center[1].to_f32() * s.h.to_f32()
+    let f = o.feather.to_f32()
+    let rad = (PI / 180.0).to_f32()
+    let whole = std.f32.sin(q * rad)
+    s.shade { _, x, y, c => {
+        let t = modulo(clock_angle(x - cx, y - cy) - turn, 360.0)
+        let k = std.f32.floor(t / q)
+        let part = (t - k * q) * rad
+        let odd = modulo(k, 2.0) >= 1.0
+        let a = if odd { close } else { far }
+        let b = if odd { far } else { close }
+        // How far out the side is, looking this way.
+        let under = a * std.f32.sin(part) + b * std.f32.sin(q * rad - part)
+        c.scale(ramp(std.f32.hypot(x - cx, y - cy) - (if under > 0.0 { a * b * whole / under } else { 0.0 }), f))
+    } }
+}
+
+/// `pixelDissolve`: blocks go one by one, in an order set by `seed`. Remotion's order is its own, so this one differs.
+pub struct PixelDissolve { pub progress: f64 = 0.5, pub columns: f64 = 10.0, pub rows: f64 = 10.0, pub seed: f64 = 0.0, pub feather: f64 = 0.15 }
+pub fn Sheet.pixel_dissolve(mut s: Sheet, o: PixelDissolve) {
+    if s.noted("pixelDissolve", "${o.progress} ${o.columns} ${o.rows} ${o.seed} ${o.feather}") { return }
+    let p = o.progress.to_f32()
+    if p <= 0.0 { return }
+    if p >= 1.0 { s.clear(); return }
+    let f = o.feather.to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let across = std.num.max(o.columns, 1.0).to_f32()
+    let down = std.num.max(o.rows, 1.0).to_f32()
+    let seed = o.seed.to_f32()
+    s.shade { _, x, y, c => {
+        let r = hash21(std.f32.floor(x / w * across) + seed * 17.0, std.f32.floor(y / h * down) + seed * 31.0)
+        c.scale(if f > 0.0 { smoothstep(p - f / 2.0, p + f / 2.0, r) } else if r >= p { 1.0 } else { 0.0 })
+    } }
+}
+
+/// `radialWipe`: a wedge that opens like the hand of a clock.
+pub struct RadialWipe { pub progress: f64 = 0.0, pub startAngle: f64 = 0.0, pub center: [f64; 2] = [0.5, 0.5], pub direction: str = "clockwise", pub feather: f64 = 0.0 }
+pub fn Sheet.radial_wipe(mut s: Sheet, o: RadialWipe) {
+    if s.noted("radialWipe", "${o.progress} ${o.startAngle} ${o.center[0]} ${o.center[1]} ${o.direction} ${o.feather}") { return }
+    let p = o.progress.to_f32()
+    if p <= 0.0 { return }
+    if p >= 1.0 { s.clear(); return }
+    let first = o.startAngle.to_f32()
+    let f = o.feather.to_f32()
+    let cx = o.center[0].to_f32() * s.w.to_f32()
+    let cy = o.center[1].to_f32() * s.h.to_f32()
+    let both = o.direction == "both"
+    let back = o.direction == "counterclockwise"
+    let edge = p * (if both { 180.0 } else { 360.0 })
+    s.shade { _, x, y, c => {
+        let t = modulo(clock_angle(x - cx, y - cy) - first, 360.0)
+        let d = if both { std.num.min(t, 360.0 - t) } else if back { modulo(0.0 - t, 360.0) } else { t }
+        c.scale(ramp(d - edge, f))
+    } }
+}
+
+/// `venetianBlinds`: slats that open from their middles.
+pub struct VenetianBlinds { pub progress: f64 = 0.5, pub direction: str = "vertical", pub slats: f64 = 12.0 }
+pub fn Sheet.venetian_blinds(mut s: Sheet, o: VenetianBlinds) {
+    if s.noted("venetianBlinds", "${o.progress} ${o.direction} ${o.slats}") { return }
+    let p = o.progress.to_f32()
+    if p >= 1.0 { return }
+    let n = std.num.max(o.slats, 1.0).to_f32()
+    let flat = o.direction == "horizontal"
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { _, x, y, c => { let t = fract((if flat { y / h } else { x / w }) * n); if std.f32.abs(t - 0.5) * 2.0 < p { c } else { Px {} } } }
+}
+
+/// `tear`: rips the picture along a zigzag, and the two halves swing apart.
+pub struct Tear { pub progress: f64 = 0.5, pub angle: f64 = 0.0, pub rotation: f64 = 20.0, pub jaggedness: f64 = 20.0 }
+/// A tear under way: the middle of the picture, the way it runs, half the picture's width across it and its length along
+/// it, how far the tip has come, how far the halves have turned, how long the bend is, how far apart they are, and the zigzag.
+struct Rip { cx: f32, cy: f32, sn: f32, cs: f32, half: f32, long: f32, tip: f32, turn: f32, bend: f32, apart: f32, amp: f32, wave: f32 }
+pub fn Sheet.tear(mut s: Sheet, o: Tear) {
+    if s.noted("tear", "${o.progress} ${o.angle} ${o.rotation} ${o.jaggedness}") { return }
+    let p = o.progress.to_f32()
+    if p <= 0.0 { return }
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let (sn, cs) = sin_cos32(o.angle)
+    let long = std.f32.abs(sn) * w + std.f32.abs(cs) * h
+    let half = (std.f32.abs(cs) * w + std.f32.abs(sn) * h) / 2.0
+    let turn = (o.rotation * PI / 180.0).to_f32() * std.num.min(p, 1.0)
+    let r = Rip { cx: w / 2.0, cy: h / 2.0, sn, cs, half, long, tip: long * std.num.min(p, 1.0), turn, bend: 3.0 * half * turn, apart: half * std.num.max(p - 1.0, 0.0), amp: std.num.min(o.jaggedness.to_f32(), half * 0.9), wave: long / 6.0 }
+    s.shade { from, x, y, c => {
+        // `d` runs along the rip and `a` across it.
+        let d = (x - r.cx) * sn + (y - r.cy) * cs + long / 2.0
+        let a = (x - r.cx) * cs - (y - r.cy) * sn
+        if d >= r.tip && p < 1.0 { c } else {
+            let q = r.piece(from, a, d, -1.0)
+            if q.a > 0.0 { q } else { r.piece(from, a, d, 1.0) }
+        }
+    } }
+}
+/// What one half shows at a place, or nothing. `side` is -1 for the half where `a` is less than 0.
+fn Rip.piece(r: Rip, from: Sheet, a: f32, d: f32, side: f32) -> Px {
+    let x = a - side * r.apart
+    let up = r.tip - d
+    // How far before the tip this came from. The turn grows with that distance, so look for the one that ends up here.
+    let lo = 0.0f32
+    let hi = r.long * 2.0 + r.half
+    for _ in 0..24u64 {
+        let m = (lo + hi) / 2.0
+        let t = r.turn_at(m)
+        if up * std.f32.cos(t) + side * x * std.f32.sin(t) < m { hi = m } else { lo = m }
+    }
+    let t = r.turn_at(lo)
+    let sx = x * std.f32.cos(t) - side * up * std.f32.sin(t)
+    let sd = r.tip - lo
+    if (sx - r.zigzag(sd)) * side < 0.0 { return Px {} }
+    let y = sd - r.long / 2.0
+    from.inside((r.cx + y * r.sn + sx * r.cs) / (r.cx * 2.0), (r.cy + y * r.cs - sx * r.sn) / (r.cy * 2.0))
+}
+fn Rip.turn_at(r: Rip, m: f32) -> f32 { if r.bend <= 0.0 { r.turn } else { r.turn * smoothstep(0.0, r.bend, m) } }
+fn Rip.zigzag(r: Rip, d: f32) -> f32 { let t = fract(d / r.wave + 0.25); r.amp * (1.0 - 4.0 * std.f32.abs(t - 0.5)) }
+
+fn Sheet.wipe_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "evolve" { let d = Evolve {}; s.evolve(Evolve { progress: o.num("progress", d.progress), direction: o.text("direction", d.direction), angle: o.num("angle", d.angle), featherUnit: o.text("featherUnit", d.featherUnit), feather: o.num("feather", d.feather), featherPixels: o.num("featherPixels", d.featherPixels) }) }
+    else if name == "iris-wipe" { let d = IrisWipe {}; s.iris_wipe(IrisWipe { center: o.pair("center", d.center), points: o.num("points", d.points), outerRadius: o.num("outerRadius", 0.0), useInnerRadius: o.on("useInnerRadius", false), innerRadius: o.num("innerRadius", 0.0), rotation: o.num("rotation", 0.0), feather: o.num("feather", 0.0) }) }
+    else if name == "pixel-dissolve" { let d = PixelDissolve {}; s.pixel_dissolve(PixelDissolve { progress: o.num("progress", d.progress), columns: o.num("columns", d.columns), rows: o.num("rows", d.rows), seed: o.num("seed", d.seed), feather: o.num("feather", d.feather) }) }
+    else if name == "radial-wipe" { let d = RadialWipe {}; s.radial_wipe(RadialWipe { progress: o.num("progress", 0.0), startAngle: o.num("startAngle", 0.0), center: o.pair("center", d.center), direction: o.text("direction", d.direction), feather: o.num("feather", 0.0) }) }
+    else if name == "venetian-blinds" { let d = VenetianBlinds {}; s.venetian_blinds(VenetianBlinds { progress: o.num("progress", d.progress), direction: o.text("direction", d.direction), slats: o.num("slats", d.slats) }) }
+    else if name == "tear" { let d = Tear {}; s.tear(Tear { progress: o.num("progress", d.progress), angle: o.num("angle", d.angle), rotation: o.num("rotation", d.rotation), jaggedness: o.num("jaggedness", d.jaggedness) }) }
+    else { return false }
+    true
+}

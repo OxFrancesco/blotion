@@ -1,0 +1,101 @@
+namespace blotion
+
+/// `lensBlur`: out of focus, through an opening with straight or round sides.
+pub struct LensBlur { pub radius: f64 = 10.0, pub irisShape: str = "hexagon", pub irisRoundness: f64 = 0.0, pub irisRotation: f64 = 0.0, pub irisAspectRatio: f64 = 1.0, pub highlightGain: f64 = 0.0, pub highlightThreshold: f64 = 1.0, pub highlightSaturation: f64 = 1.0, pub repeatEdgePixels: bool = false, pub samples: f64 = 256.0, pub linearLight: bool = false }
+
+pub fn Sheet.lens_blur(mut s: Sheet, o: LensBlur) {
+    if s.noted("lensBlur", "${o.radius} ${o.irisShape} ${o.irisRoundness} ${o.irisRotation} ${o.irisAspectRatio} ${o.highlightGain} ${o.highlightThreshold} ${o.highlightSaturation} ${o.repeatEdgePixels} ${o.samples} ${o.linearLight}") { return }
+    if o.radius <= 0.0 { return }
+    let n = std.num.clamp(o.samples, 16.0, 2048.0).to_u64()
+    let room = std.f64.ceil(o.radius * std.num.max(1.0, o.irisAspectRatio)).to_u64() + 2
+    let row = (s.w + 2 * room) * 4
+    let wide = s.lens_light(o, room)
+    let spots: Vec<(f64, f64)> = []
+    for i in 0..n { spots.push(iris_spot(o, i, n)) }
+    let len = s.w * 4
+    let sum: Vec<f32> = Vec.filled<f32>(len, 0.0f32)
+    for y in 0..s.h {
+        wipe_floats(mut sum.items.slice_mut(0, len))
+        for q in spots {
+            // Every pixel of a row looks the same way, so whole rows add up at once, four for the places between pixels.
+            let fx = std.f64.floor(0.0 - q.0)
+            let fy = std.f64.floor(0.0 - q.1)
+            let a = (0.0 - q.0 - fx).to_f32()
+            let b = (0.0 - q.1 - fy).to_f32()
+            let at = ((y + room).to_i64() + fy.to_i64()).to_u64() * row + (room.to_i64() + fx.to_i64()).to_u64() * 4
+            add_floats(mut sum.items.slice_mut(0, len), wide.view_of()[at..at + len], (1.0 - a) * (1.0 - b))
+            add_floats(mut sum.items.slice_mut(0, len), wide.view_of()[at + 4..at + 4 + len], a * (1.0 - b))
+            add_floats(mut sum.items.slice_mut(0, len), wide.view_of()[at + row..at + row + len], (1.0 - a) * b)
+            add_floats(mut sum.items.slice_mut(0, len), wide.view_of()[at + row + 4..at + row + 4 + len], a * b)
+        }
+        for x in 0..s.w {
+            let p = Px { r: sum[x * 4], g: sum[x * 4 + 1], b: sum[x * 4 + 2], a: sum[x * 4 + 3] }.scale(1.0 / n.to_f32())
+            let c = if o.linearLight { let q = p.whole(); Px { r: to_srgb(q.r), g: to_srgb(q.g), b: to_srgb(q.b), a: q.a }.times_alpha() } else { p }
+            s.put((y * s.w + x) * 4, c.held())
+        }
+    }
+}
+
+fn iris_sides(s: str) -> f64 { if s == "triangle" { 3.0 } else if s == "square" { 4.0 } else if s == "pentagon" { 5.0 } else if s == "hexagon" { 6.0 } else if s == "heptagon" { 7.0 } else if s == "octagon" { 8.0 } else if s == "nonagon" { 9.0 } else if s == "decagon" { 10.0 } else { 0.0 } }
+
+/// Where a point of light lands, spot `i` of `n`. They lie like seeds in a sunflower: each turns by the golden angle and
+/// sits a little further out.
+fn iris_spot(o: LensBlur, i: u64, n: u64) -> (f64, f64) {
+    let t = i.to_f64() * PI * (3.0 - std.f64.sqrt(5.0))
+    let r = o.radius * std.f64.sqrt((i.to_f64() + 0.5) / n.to_f64())
+    let sides = iris_sides(o.irisShape)
+    if sides > 0.0 {
+        // One corner points up. Between corners the side cuts in.
+        let q = 2.0 * PI / sides
+        let z = t + PI / 2.0 + q / 2.0
+        let off = std.f64.abs(z - std.f64.floor(z / q) * q - q / 2.0)
+        let k = std.f64.cos(q / 2.0) / std.f64.cos(off - q / 2.0)
+        r *= k + (1.0 - k) * o.irisRoundness
+    }
+    let (a, b) = std.f64.sin_cos(t)
+    let (sn, cs) = std.f64.sin_cos(o.irisRotation * PI / 180.0)
+    let x = r * b * o.irisAspectRatio
+    let y = r * a
+    (x * cs - y * sn, x * sn + y * cs)
+}
+
+/// The picture with `m` pixels of room around it, ready to add up: brighter highlights, and linear light if asked for.
+fn Sheet.lens_light(s: Sheet, o: LensBlur, m: u64) -> Vec<f32> {
+    let w = s.w + 2 * m
+    let h = s.h + 2 * m
+    let v: Vec<f32> = Vec.filled<f32>(w * h * 4, 0.0f32)
+    let gain = o.highlightGain.to_f32() * 4.0
+    let t = o.highlightThreshold.to_f32()
+    let tint = o.highlightSaturation.to_f32()
+    for y in 0..h {
+        for x in 0..w {
+            let sx = x.to_i64() - m.to_i64()
+            let sy = y.to_i64() - m.to_i64()
+            let p = if o.repeatEdgePixels { s.near(sx.to_f32(), sy.to_f32()) } else { s.get(sx, sy) }
+            if p.a <= 0.0 { continue }
+            let c = p.whole()
+            let l = if gain <= 0.0 { 0.0 } else if t < 1.0 { gain * smoothstep(t, 1.0, c.luma()) } else if c.luma() >= 1.0 { gain } else { 0.0 }
+            if o.linearLight { c = Px { r: to_linear(c.r), g: to_linear(c.g), b: to_linear(c.b), a: c.a } }
+            if l > 0.0 {
+                // The added light goes from white to the pixel's own colour.
+                let top = std.num.max(c.r, std.num.max(c.g, c.b))
+                c = Px { r: c.r + l * (top + (c.r - top) * tint), g: c.g + l * (top + (c.g - top) * tint), b: c.b + l * (top + (c.b - top) * tint), a: c.a }
+            }
+            let i = (y * w + x) * 4
+            v[i] = c.r * c.a
+            v[i + 1] = c.g * c.a
+            v[i + 2] = c.b * c.a
+            v[i + 3] = c.a
+        }
+    }
+    v
+}
+fn to_linear(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+fn to_srgb(c: f32) -> f32 { if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 } }
+
+fn Sheet.lens_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name != "lens-blur" { return false }
+    let d = LensBlur {}
+    s.lens_blur(LensBlur { radius: o.num("radius", d.radius), irisShape: o.text("irisShape", d.irisShape), irisRoundness: o.num("irisRoundness", 0.0), irisRotation: o.num("irisRotation", 0.0), irisAspectRatio: o.num("irisAspectRatio", 1.0), highlightGain: o.num("highlightGain", 0.0), highlightThreshold: o.num("highlightThreshold", 1.0), highlightSaturation: o.num("highlightSaturation", 1.0), repeatEdgePixels: o.on("repeatEdgePixels", false), samples: o.num("samples", d.samples), linearLight: o.on("linearLight", false) })
+    true
+}
