@@ -132,6 +132,8 @@ fn is_hangul(c: u32) -> bool { c >= 0xAC00 && c <= 0xD7AF || c >= 0x1100 && c < 
 /// What mustn't start a line, and what mustn't end one.
 fn sticks_back(c: u32) -> bool { "、。，．・：；？！゛゜ヽヾゝゞ々ー’”）〕］｝〉》」』】°′″℃¢％ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ,.:;?!)]}…‥".contains(char_text(c)) }
 fn sticks_on(c: u32) -> bool { "‘“（〔［｛〈《「『【£¥＄([{".contains(char_text(c)) }
+/// Whether a wide full stop or bracket is followed by an opening one, so that the two share the space between them.
+fn meets_tight(a: str, b: str) -> bool { if a == "" || b.len() < 3 { return false }; let l = letters(a); "、。，．）」』】］｝〉》〕".contains(l[l.len() - 1]) && l[l.len() - 1].len() > 2 && "（「『【［｛〈《〔".contains(char_text(first_char(b))) }
 fn char_text(c: u32) -> str { let b = std.bytes.Bytes.new(); put_char(mut b, c); std.text.from_utf8_lossy(b.view_of()) }
 
 /// A word cut where a line may end inside of it. The flag says a hyphen shows when it does.
@@ -364,7 +366,7 @@ fn Tree.gather_text(mut t: Tree, mut w: Web, i: u64, mut o: Vec<Bit>) needs { Na
                 if s.break_all { let l = letters(word); for k in 0..l.len() { let v = w.width(s, l[k])?; o.push(Bit { node: i, text: l[k].clone(), w: v, can: !s.no_wrap && k + 1 < l.len() }) } }
                 else {
                     let p = break_spots(word, s.keep_all, s.hyphens)
-                    for k in 0..p.len() { let v = w.width(s, p[k].0)?; o.push(Bit { node: i, text: p[k].0.clone(), w: v, can: !s.no_wrap && k + 1 < p.len(), shy: p[k].1 }) }
+                    for k in 0..p.len() { let v = w.width(s, p[k].0)?; if k + 1 < p.len() && meets_tight(p[k].0, p[k + 1].0) { v -= s.size / 2.0 }; o.push(Bit { node: i, text: p[k].0.clone(), w: v, can: !s.no_wrap && k + 1 < p.len(), shy: p[k].1 }) }
                     // Two texts that touch can still part between them, as in 日本<b>語</b>.
                 }
             }
@@ -474,8 +476,10 @@ fn Tree.lay_lines(mut t: Tree, mut w: Web, mut f: Frame, i: u64, run: Vec<u64>, 
     let y: f64 = 0.0
     let at: u64 = 0
     let row_no: u64 = 0
+    let shown: f64 = -1.0
     while at < bits.len() {
-        if t.lines_left == 0 { break }
+        // Lines past the last one that counts are still there, for what shows of them.
+        if t.lines_left == 0 && shown < 0.0 { shown = y }
         let lead = if row_no == 0 { indent } else { 0.0 }
         let (rx0, rx1) = t.room_at(x0, iw, y0 + y, line0)
         let width = std.num.min(rx1 - rx0, limit) - lead
@@ -600,7 +604,7 @@ fn Tree.lay_lines(mut t: Tree, mut w: Web, mut f: Frame, i: u64, run: Vec<u64>, 
         row_no += 1
         at = if cut { end + 1 } else { end }
     }
-    y
+    if shown >= 0.0 { shown } else { y }
 }
 
 /// Puts words in the order they're seen. L2 of the algorithm.
@@ -726,8 +730,6 @@ fn Tree.shorten(t: Tree, mut w: Web, mut line: Vec<Bit>, i: u64, room: f64, full
     }
     // The dots stand right after the last letter.
     while line.len() > 0 && line[line.len() - 1].text == "" && !line[line.len() - 1].atom { used -= line[line.len() - 1].w + line[line.len() - 1].space; line.truncate(line.len() - 1) }
-    let n = line.len()
-    if n > 0 && line[n - 1].space > 0.0 && q < line.len() + 1 { used -= line[n - 1].space; line[n - 1].space = 0.0 }
     let level: u8 = if t.nodes[i].style.rtl { 1 } else { 0 }
     line.push(Bit { node: i, text: dots.clone(), w: dw, level, gap: level })
     used + dw

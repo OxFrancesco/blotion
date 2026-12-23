@@ -55,7 +55,7 @@ blockquote,figure{margin-inline:40px} dd{margin-inline-start:40px}
 h1{font-size:2em;margin-block:.67em;font-weight:700} h2{font-size:1.5em;margin-block:.83em;font-weight:700} h3{font-size:1.17em;margin-block:1em;font-weight:700} h4{margin-block:1.33em;font-weight:700} h5{font-size:.83em;margin-block:1.67em;font-weight:700} h6{font-size:.67em;margin-block:2.33em;font-weight:700}
 b,strong,th{font-weight:bolder} i,em,cite,var,dfn,address{font-style:italic} u,ins{text-decoration:underline} s,del,strike{text-decoration:line-through}
 small{font-size:.8333333em} sup{font-size:.8333333em;vertical-align:super} sub{font-size:.8333333em;vertical-align:sub} mark{background:#ff0;color:#000}
-code,kbd,samp,pre,tt{font-family:monospace;font-size:.8125em} pre{white-space:pre} center{text-align:center} nobr{white-space:nowrap}
+code,kbd,samp,pre,tt{font-family:monospace} pre{white-space:pre} center{text-align:center} nobr{white-space:nowrap}
 ul,menu{list-style-type:disc;padding-inline-start:40px} ol{list-style-type:decimal;padding-inline-start:40px} li{display:list-item} summary{display:block}
 ul ul,ol ul{list-style-type:circle} ul ul ul,ol ul ul,ul ol ul,ol ol ul{list-style-type:square} ul ul,ul ol,ol ul,ol ol{margin-block:0}
 hr{border:1px inset #808080;margin:.5em auto;color:#808080;overflow:hidden} a[href]{color:#0000ee;text-decoration:underline}
@@ -231,7 +231,7 @@ fn Tree.add(mut t: Tree, p: u64, tag: str, text: str, el: u64, scope: u64, move 
         if s.show == Show.Inline || s.show == Show.InlineBlock || s.show == Show.Cell || s.show == Show.Row || s.show == Show.Group { if s.show == Show.InlineBlock || s.show == Show.Cell { s.root = true }; s.show = .Block }
     }
     // Raised text inside raised text goes up twice.
-    if s.show == Show.Inline && t.nodes[p].style.show == Show.Inline { s.valign += t.nodes[p].style.valign }
+    if tag != "#text" && s.show == Show.Inline && t.nodes[p].style.show == Show.Inline { s.valign += t.nodes[p].style.valign }
     t.nodes.push(Node { tag: tag.clone(), text: text.clone(), up: p, el, scope, kids: [], style: move s })
     let n = t.nodes.len() - 1
     t.nodes[p].kids.push(n)

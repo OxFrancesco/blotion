@@ -52,7 +52,7 @@ struct Style {
     decos: Vec<Deco> = [], deco_line: u8 = 0, deco_style: u8 = 1, deco_color: Option<Px> = .None, deco_thick: Len = Len { auto: true }, deco_gap: Len = Len { auto: true }, deco_skip: bool = true
     dots: str = "", clamp: u64 = 0
     list_type: str = "disc", list_inside: bool = false, quotes: str = "", inner: str = "", count_reset: str = "", count_up: str = "", count_set: str = ""
-    stroke: f64 = 0.0, stroke_color: Px = Px { a: 1.0 }, stroke_first: bool = false, text_shadows: Vec<Shade> = [], fill: Option<Px> = .None, valign: f64 = 0.0, hang: u8 = 0
+    stroke: f64 = 0.0, stroke_color: Px = Px { a: 1.0 }, stroke_first: bool = false, text_shadows: Vec<Shade> = [], fill: Option<Px> = .None, valign: f64 = 0.0, hang: u8 = 0, rise: u8 = 0
     back: Px = Px {}, back_image: str = "", back_size: str = "", back_pos: str = "", back_repeat: str = "", back_from: str = "", back_clip: str = "", back_blend: str = ""
     mask_image: str = "", mask_size: str = "", mask_pos: str = "", mask_repeat: str = "", mask_from: str = "", mask_clip: str = "", mask_join: str = ""
     shadows: Vec<Shade> = [], opacity: f64 = 1.0, steps: Vec<Step> = [], lone: [Vec<Step>; 3] = [[], [], []], origin: [Len; 2] = [Len { part: 0.5 }, Len { part: 0.5 }], origin_z: f64 = 0.0
@@ -281,6 +281,11 @@ fn Style.set_size(mut s: Style, v: str, base: Units) {
 
 /// Takes a list of properties, later ones over earlier ones. `p` is the parent, whose font size `base` holds.
 fn Style.take(mut s: Style, all: Vec<(str, str)>, base: Units, p: Style) {
+    // Browsers set `monospace` on its own at 13 pixels where other text has 16.
+    let family = ""
+    let given = ""
+    for d in all { if d.0 == "font-family" { family = d.1.clone() } else if d.0 == "font-size" { given = d.1.clone() } else if d.0 == "font" { family = ""; given = d.1.clone() } }
+    let small = if family == "monospace" && p.family != "monospace" && (given == "" || given.ends_with("em") && !given.ends_with("rem") || given.ends_with("%")) { 0.8125 } else if family != "" && family != "monospace" && family != "inherit" && p.family == "monospace" && given == "" { 1.0 / 0.8125 } else { 1.0 }
     for d in all {
         if d.0 == "font-size" { if d.1 == "inherit" || d.1 == "unset" { s.size = p.size } else if d.1 == "initial" { s.size = 16.0 } else { s.set_size(d.1, base) } }
         else if d.0 == "font" { for w in css_split(d.1, ' ') { if is_size(w) { s.set_size(css_first(w, '/'), base); break } } }
@@ -288,6 +293,7 @@ fn Style.take(mut s: Style, all: Vec<(str, str)>, base: Units, p: Style) {
         else if d.0 == "direction" { s.rtl = d.1 == "rtl" || d.1 == "inherit" && p.rtl }
         else if d.0 == "writing-mode" { s.vertical = if d.1 == "vertical-rl" || d.1 == "sideways-rl" { 1 } else if d.1 == "vertical-lr" || d.1 == "sideways-lr" { 2 } else { 0 }; if d.1.starts_with("sideways") { s.upright = 2 } }
     }
+    s.size = s.size * small
     let k = Units { em: s.size, ..base }
     for d in all {
         let v = d.1
@@ -318,7 +324,8 @@ fn Style.settle(mut s: Style, p: Style) {
         s.decos.push(Deco { line: s.deco_line, style: s.deco_style, color: c, thick: if s.deco_thick.auto { -1.0 } else { s.deco_thick.of(s.size) }, gap: if s.deco_gap.auto { std.f64.NAN } else { s.deco_gap.of(s.size) }, skip: s.deco_skip, own: Style2 { family: s.family.clone(), size: s.size, weight: s.weight, slant: s.slant } })
     }
     if s.spacing_x > 0.0 && s.collapse && s.show == Show.Table { s.spacing_x = 0.0; s.spacing_y = 0.0 }
-    let _ = p
+    // Raised and lowered text counts from the size of the text around it.
+    if s.rise == 1 { s.valign = 0.0 - std.f64.floor(p.size / 3.0 + 1.0) } else if s.rise == 2 { s.valign = std.f64.floor(p.size / 5.0 + 1.0) }
 }
 /// Everything the shaper has to know about the letters, in HarfBuzz's own words.
 fn Style.tune(s: Style) -> str { if s.features == "" && s.figures == "" && s.ligatures == "" && s.kerning == "" && s.axes == "" { "" } else { "${s.ligatures}${s.kerning}${s.figures}${s.features}|${s.axes}" } }
@@ -608,7 +615,8 @@ fn Style.set_text(mut s: Style, n: str, v: str, k: Units) {
     else if n == "hyphens" { s.hyphens = if v == "none" { 1 } else if v == "auto" { 2 } else { 0 } }
     else if n == "vertical-align" {
         s.hang = if v == "middle" { 1 } else if v == "top" { 2 } else if v == "bottom" { 3 } else if v == "text-top" { 4 } else if v == "text-bottom" { 5 } else { 0 }
-        s.valign = if v == "super" { 0.0 - s.size / 3.0 } else if v == "sub" { s.size / 5.0 } else { let l = css_len(v, k); if l.auto { 0.0 } else { 0.0 - l.of(if s.line < 0.0 { 0.0 - s.line } else if s.line > 0.0 { s.line * s.size } else { s.size * 1.2 }) } }
+        s.rise = if v == "super" { 1 } else if v == "sub" { 2 } else { 0 }
+        s.valign = if s.rise > 0 { 0.0 } else { let l = css_len(v, k); if l.auto { 0.0 } else { 0.0 - l.of(if s.line < 0.0 { 0.0 - s.line } else if s.line > 0.0 { s.line * s.size } else { s.size * 1.2 }) } }
     }
     else if n == "visibility" { s.unseen = v == "hidden" || v == "collapse" }
     else if n == "quotes" { s.quotes = v.clone() }

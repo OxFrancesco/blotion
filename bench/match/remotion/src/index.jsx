@@ -37,7 +37,7 @@ const Page = ({html, time}) => {
     for (const v of ref.current.querySelectorAll('svg')) { v.pauseAnimations(); v.setCurrentTime(time); }
     requestAnimationFrame(() => requestAnimationFrame(() => continueRender(handle)));
   })(); }, []);
-  const here = html.replace(/src="([abc]\.png)"/g, (_, f) => `src="${staticFile(f)}"`).replace(/url\(([abc]\.png)\)/g, (_, f) => `url(${staticFile(f)})`).replaceAll('font-family:Inter', 'font-family:Inter,Emoji');
+  const here = html.replace(/src="([abc]\.png)"/g, (_, f) => `src="${staticFile(f)}"`).replace(/url\(([abc]\.png)\)/g, (_, f) => `url(${staticFile(f)})`).replace(/url\((sans\.ttf)\)/g, (_, f) => `url(${staticFile(f)})`).replaceAll('font-family:Inter', 'font-family:Inter,Emoji');
   return <div ref={ref} style={{position: 'absolute', inset: 0}} dangerouslySetInnerHTML={{__html: here}} />;
 };
 registerRoot(() => (<>

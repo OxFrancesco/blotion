@@ -174,6 +174,7 @@ fn Tree.collect(t: Tree, i: u64, x: f64, y: f64, chain: u64, hold: u64, mode: u8
         if show == Show.Inline && !n.is_media() { t.collect(c, x, y, chain, if n.holds() { chain } else { hold }, mode, mut s, mut ch); continue }
         let (dx, dy) = t.nudge(c)
         let (cx, cy) = (x + n.x + dx, y + n.y + dy)
+        if n.tag == "#marker" && n.is_out() { if mode < 2 { s.text.push(Op { what: 1, node: c, x: cx, y: cy, chain, z: 0 }) }; continue }
         let inner = chain
         let lifted = t.is_lifted(c)
         let here = if n.style.stand == Stand.Fixed { 0 } else if n.style.stand == Stand.Absolute { hold } else { chain }
@@ -504,7 +505,7 @@ fn Tree.planes(t: Tree, i: u64, x: f64, y: f64, m: [f64; 16], mut o: Vec<Plane>)
     let s = t.nodes[i].style
     let (w, h) = (t.nodes[i].w, t.nodes[i].h)
     let solid = t.is_solid(i)
-    if !(s.hide_back && is_turned_away(m)) {
+    if !(s.hide_back && is_turned_away(m)) && (!solid || t.shows_itself(i, x, y)) {
         let pts: Vec<[f64; 3]> = []
         for q in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)] {
             let k = std.num.max(0.0001, m[12] * q.0 + m[13] * q.1 + m[15])
@@ -514,6 +515,13 @@ fn Tree.planes(t: Tree, i: u64, x: f64, y: f64, m: [f64; 16], mut o: Vec<Plane>)
     }
     if !solid { return }
     for q in t.ops_of(i, x, y, 0).0 { if q.what == 3 && t.is_in_space(q.node) { t.planes(q.node, q.x, q.y, if t.turned(q.node, q.x, q.y) is .Some(n) { solid_times(m, n) } else { m }, mut o) } }
+}
+/// Whether an element has anything to paint besides children that stand in space.
+fn Tree.shows_itself(t: Tree, i: u64, x: f64, y: f64) -> bool {
+    let s = t.nodes[i].style
+    if s.back.a > 0.0 || s.back_image != "" || s.shadows.len() > 0 || s.outline > 0.0 || s.border[0] + s.border[1] + s.border[2] + s.border[3] > 0.0 { return true }
+    for q in t.ops_of(i, x, y, 0).0 { if q.what != 0 && !(q.what == 3 && t.is_in_space(q.node)) || q.what == 0 && q.node != i { return true } }
+    false
 }
 /// Whether a child of a solid element stands on a plane of its own.
 fn Tree.is_in_space(t: Tree, i: u64) -> bool { t.nodes[i].style.steps.len() > 0 || t.nodes[i].style.hide_back || t.nodes[i].style.solid }
@@ -575,6 +583,8 @@ fn Tree.paint_solid(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b
         for q in 0..p.pts.len() { if q == 0 { c.d.move_to(p.pts[q][0], p.pts[q][1]) } else { c.d.line_to(p.pts[q][0], p.pts[q][1]) } }
         c.d.close()
         w.lay_path(mut k, c, 0.0, 0.0, false, 0.0, white(), Brush { m: b.m })
+        // Two halves meet without a seam when every pixel belongs to one of them.
+        if !k.plan { for q in 0..k.alpha.len() { k.alpha[q] = if k.alpha[q] >= 128 { 255 } else { 0 } } }
         g.keep_shape(move k)
         f.close(move g, Look { opacity: b.opacity, inside: b.clip, radius: b.round })
     }
@@ -795,13 +805,39 @@ fn onward(a: (f64, f64), d: (f64, f64), far: f64) -> (f64, f64) { let l = std.nu
 fn shaded(c: Px, dark: bool) -> Px {
     let q = c.whole()
     let most = std.num.max(q.r, std.num.max(q.g, q.b))
-    if !dark { return if most < 0.13 { px_of([q.r.to_f64() + 0.33, q.g.to_f64() + 0.33, q.b.to_f64() + 0.33], q.a.to_f64()) } else { c } }
-    if most < 0.13 { return c }
-    let k: f32 = std.num.max(0.0, (most - 0.33) / most)
-    Px { r: q.r * k, g: q.g * k, b: q.b * k, a: q.a }.times_alpha()
+    let k: f32 = if most > 0.0 { std.num.max(0.0, (most - 0.33) / most) } else { 0.0 }
+    let low = Px { r: q.r * k, g: q.g * k, b: q.b * k, a: q.a }
+    // Next to black there's nothing darker, so both sides get lighter, one of them twice.
+    let black = most < 0.1255
+    if dark && !black { return low.times_alpha() }
+    let one = lighter(q)
+    if black && !dark { lighter(one).times_alpha() } else { one.times_alpha() }
+}
+fn lighter(q: Px) -> Px {
+    let most = std.num.max(q.r, std.num.max(q.g, q.b))
+    if most <= 0.0 { return Px { r: 0.33, g: 0.33, b: 0.33, a: q.a } }
+    let up: f32 = std.num.min(1.0, most + 0.33) / most
+    Px { r: q.r * up, g: q.g * up, b: q.b * up, a: q.a }
 }
 fn same_color(a: Px, b: Px) -> bool { a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a }
 
+/// A box with round corners that starts after its top left one, which is where browsers begin their dashes.
+fn round_from_top(x: f64, y: f64, w: f64, h: f64, c: [(f64, f64); 4]) -> Path {
+    let o = Path.new()
+    let k = 0.4477152501692064
+    let (r, b) = (x + w, y + h)
+    o.d.move_to(x + c[0].0, y)
+    o.d.line_to(r - c[1].0, y)
+    if c[1].0 > 0.0 { o.d.cubic_to(r - c[1].0 * k, y, r, y + c[1].1 * k, r, y + c[1].1) }
+    o.d.line_to(r, b - c[2].1)
+    if c[2].0 > 0.0 { o.d.cubic_to(r, b - c[2].1 * k, r - c[2].0 * k, b, r - c[2].0, b) }
+    o.d.line_to(x + c[3].0, b)
+    if c[3].0 > 0.0 { o.d.cubic_to(x + c[3].0 * k, b, x, b - c[3].1 * k, x, b - c[3].1) }
+    o.d.line_to(x, y + c[0].1)
+    if c[0].0 > 0.0 { o.d.cubic_to(x, y + c[0].1 * k, x + c[0].0 * k, y, x + c[0].0, y) }
+    o.d.close()
+    o
+}
 /// How long the gaps between dashes come out so that a whole number fits.
 fn dash_gap(long: f64, dash: f64, gap: f64, closed: bool) -> f64 {
     let room = if closed { long } else { long + gap }
@@ -821,9 +857,9 @@ fn dashed_line(p: Path, width: f64, style: u8, closed: bool) -> Path {
         // Round dots, one at each end.
         let gap = dash_gap(if closed { long } else { long }, width, width, closed)
         let o = Path.new()
-        let at = width / 2.0
+        let at = if closed { 0.0 } else { width / 2.0 }
         let n: u64 = 0
-        while at <= long - if closed { 0.01 } else { width / 2.0 - 0.01 } && n < 5000 { let q = p.along(at); svg.build_ellipse_path(mut o.d, q.x, q.y, width / 2.0, width / 2.0); at += width + gap; n += 1 }
+        while at <= long - if closed { 0.01 } else { width / 2.0 - 0.01 } && n < 5000 { let q = p.along(at); let r = width / 2.0; o.round_box(q.x - r, q.y - r, width, width, [(r, r), (r, r), (r, r), (r, r)]); at += width + gap; n += 1 }
         return o
     }
     let dash = if style == 3 { width } else { width * if width >= 3.0 { 2.0 } else { 3.0 } }
@@ -879,8 +915,7 @@ fn Web.lay_border(mut w: Web, mut f: Frame, at: Place, c: [(f64, f64); 4], bd: [
         if !zero && only == 4 && bd[0] == bd[1] && bd[1] == bd[2] && bd[2] == bd[3] {
             // Round corners: one line all the way round.
             let h = bd[0] / 2.0
-            let p = Path.new()
-            p.round_box(h, h, at.w - bd[0], at.h - bd[0], shrink(c, [h, h, h, h]))
+            let p = round_from_top(h, h, at.w - bd[0], at.h - bd[0], shrink(c, [h, h, h, h]))
             w.lay_path(mut f, dashed_line(p, bd[0], style, true), at.x, at.y, false, 0.0, color[first], b)
             return
         }
@@ -908,7 +943,7 @@ fn Web.lay_border(mut w: Web, mut f: Frame, at: Place, c: [(f64, f64); 4], bd: [
         }
         let own = Brush { m: b.m }
         let g = f.open()
-        if s == 2 || s == 3 { if zero { w.lay_edge(mut g, sides[i], i % 2 == 0, s, color[i], own) } else { let h: [f64; 4] = [bd[0] / 2.0, bd[1] / 2.0, bd[2] / 2.0, bd[3] / 2.0]; let p = Path.new(); p.round_box(h[3], h[0], at.w - h[1] - h[3], at.h - h[0] - h[2], shrink(c, h)); w.lay_path(mut g, dashed_line(p, bd[i], s, true), at.x, at.y, false, 0.0, color[i], own) } }
+        if s == 2 || s == 3 { if zero { w.lay_edge(mut g, sides[i], i % 2 == 0, s, color[i], own) } else { let h: [f64; 4] = [bd[0] / 2.0, bd[1] / 2.0, bd[2] / 2.0, bd[3] / 2.0]; let p = round_from_top(h[3], h[0], at.w - h[1] - h[3], at.h - h[0] - h[2], shrink(c, h)); w.lay_path(mut g, dashed_line(p, bd[i], s, true), at.x, at.y, false, 0.0, color[i], own) } }
         else if s == 4 && bd[i] >= 3.0 { w.lay_path(mut g, ring_of(at, c, bd, 0.0, 1.0 / 3.0), at.x, at.y, true, 0.0, color[i], own); w.lay_path(mut g, ring_of(at, c, bd, 2.0 / 3.0, 1.0), at.x, at.y, true, 0.0, color[i], own) }
         else if s == 5 || s == 6 { w.lay_path(mut g, ring_of(at, c, bd, 0.0, 0.5), at.x, at.y, true, 0.0, outer, own); w.lay_path(mut g, ring_of(at, c, bd, 0.5, 1.0), at.x, at.y, true, 0.0, inner, own) }
         else { w.lay_path(mut g, ring_of(at, c, bd, 0.0, 1.0), at.x, at.y, true, 0.0, outer, own) }
@@ -995,6 +1030,8 @@ fn Web.lay_inset(mut w: Web, mut f: Frame, at: Place, c: [(f64, f64); 4], s: Sha
     }
 }
 
+/// Pictures have even sides. A gradient of an odd number of pixels gets one more row or column, which is cut off when it's drawn.
+fn even_side(v: f64) -> f64 { if v == std.f64.floor(v) { std.num.max(4.0, std.f64.ceil(v / 2.0) * 2.0) } else { v } }
 fn Web.gradient_key(w: Web, kind: str, args: str, tw: f64, th: f64, k: Units, now: Px) -> u64 { let _ = w; std.hash.wymix(std.hash.wyhash(args, kind.len()), key_of(4, [tw, th, k.em, if args.contains("urrent") { px_rgb(now).to_f64() + now.a.to_f64() } else { 0.0 }])) }
 fn Web.make_gradient(mut w: Web, key: u64, kind: str, args: str, tw: f64, th: f64, k: Units, now: Px) { if w.paints.get_view(key) is .None { let g = css_gradient(kind, args, tw, th, k, now); w.paints.insert(key, move g) } }
 
@@ -1064,7 +1101,7 @@ fn Tree.paint_back(t: Tree, mut w: Web, mut f: Frame, l: Layer, i: u64, x: f64, 
             let (fw, fh) = (std.num.max(4u64, std.f64.ceil(at.w / 2.0).to_u64() * 2), std.num.max(4u64, std.f64.ceil(at.h / 2.0).to_u64() * 2))
             let g = Frame.glass(fw, fh)
             let q = if picture { w.pics.get_view(name) } else { w.paints.get_view(key) }
-            if q is .Some(v) { let yy = sy; while yy < at.h { let xx = sx; while xx < at.w { g.picture(v, Place { x: xx, y: yy, w: tw, h: th }, Look {}); xx += step_x; if one_x { break } }; yy += step_y; if one_y { break } } }
+            if q is .Some(v) { let yy = sy; while yy < at.h { let xx = sx; while xx < at.w { if picture { g.picture(v, Place { x: xx, y: yy, w: tw, h: th }, Look {}) } else { g.picture(v, Place { x: xx, y: yy, w: even_side(tw), h: even_side(th) }, Look { inside: .Some(Place { x: xx, y: yy, w: tw, h: th }) }) }; xx += step_x; if one_x { break } }; yy += step_y; if one_y { break } } }
             let soft = halve_side(g.alpha.view_of(), fw, fh)
             w.paints.insert(full, Pic { w: fw, h: fh, px: g.px.clone(), al: g.alpha.clone(), soft: move soft, key: full, smaller: [] })
         }
@@ -1092,7 +1129,14 @@ fn Tree.paint_back(t: Tree, mut w: Web, mut f: Frame, l: Layer, i: u64, x: f64, 
     while yy < at.h {
         let xx = px
         while xx < at.w {
-            let (to, look) = part.lay(Place { x: at.x + xx, y: at.y + yy, w: pw, h: ph }, 1.0)
+            let plain = Place { x: at.x + xx, y: at.y + yy, w: pw, h: ph }
+            let full = if picture || sheet { plain } else { Place { w: even_side(pw), h: even_side(ph), ..plain } }
+            let (to, look) = part.lay(full, 1.0)
+            if full.w != pw || full.h != ph {
+                // The spare row is outside of the clip already when the tile fills the box.
+                if part.is_flat() { if !covers { let (q, _) = part.lay(plain, 1.0); let m = meet(part.clip, part.round, q, 0.0); look.inside = m.0; look.radius = m.1 } }
+                else { let (q, _) = part.lay(plain, 1.0); to = q }
+            }
             if !odd && !b.is_flat() { look.radius = r }
             let q = if picture && !sheet { w.pics.get_view(name) } else { w.paints.get_view(key) }
             if q is .Some(v) { if odd { g.picture(v, to, look) } else { f.picture(v, to, look) } }
@@ -1147,10 +1191,10 @@ fn css_gradient(kind: str, args: str, w: f64, h: f64, k: Units, now: Px) -> Pic 
         }
         head = kept
     }
-    let pw = std.num.max(4, std.f64.ceil(w - 0.01).to_u64())
-    let ph = std.num.max(4, std.f64.ceil(h - 0.01).to_u64())
-    let kx = w / pw.to_f64()
-    let ky = h / ph.to_f64()
+    let pw = std.num.max(4, std.f64.ceil(w / 2.0 - 0.005).to_u64() * 2)
+    let ph = std.num.max(4, std.f64.ceil(h / 2.0 - 0.005).to_u64() * 2)
+    let kx = if even_side(w) == pw.to_f64() { 1.0 } else { w / pw.to_f64() }
+    let ky = if even_side(h) == ph.to_f64() { 1.0 } else { h / ph.to_f64() }
     let again = kind.starts_with("repeating")
     if kind.ends_with("linear-gradient") {
         let deg: f64 = 180.0
@@ -1237,9 +1281,11 @@ fn settle(m: Vec<Mark2>, whole: f64, space: u8, way: u8) -> (Vec<Stop>, f64, f64
         let mid: f64 = 0.5
         if e < n && m[e].hint { if e + 1 < n && at[e + 1] > at[q] { mid = unit((at[e] - at[q]) / (at[e + 1] - at[q])) }; e += 1 }
         if e >= n || z <= a || at[e] <= at[q] || space == 0 && mid == 0.5 { continue }
-        let steps: u64 = 24
+        // Browsers bend a colour hint into nine stops, most of them on its longer side.
+        let steps: u64 = if space == 0 { 10 } else { 24 }
         for k in 1..steps {
-            let x = k.to_f64() / steps.to_f64()
+            let q9 = k.to_f64() - 1.0
+            let x = if space > 0 { k.to_f64() / steps.to_f64() } else if mid > 0.5 { if k < 8 { mid * (7.0 + q9) / 13.0 } else { mid + (1.0 - mid) * (q9 - 6.0) / 3.0 } } else if k < 3 { mid * k.to_f64() / 3.0 } else { mid + (1.0 - mid) * (q9 - 2.0) / 13.0 }
             let y = if mid == 0.5 { x } else if mid <= 0.0 { 1.0 } else if mid >= 1.0 { 0.0 } else { std.f64.pow(x, std.f64.ln(0.5) / std.f64.ln(mid)) }
             let c = mix_through(m[q].c, m[e].c, y, space, way)
             o.push(Stop { at: (at[q] + (at[e] - at[q]) * x - a) / (z - a), rgb: px_rgb(c), alpha: c.a.to_f64() })

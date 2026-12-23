@@ -316,7 +316,7 @@ fn Web.sieve_step(mut w: Web, d: Tree, s: u64, tag: str, move a: Slab, source: S
         let back = m.back() ?? Matrix {}
         for y in 0..a.h {
             for x in 0..a.w {
-                let (px, py) = back.at(x.to_f64() + left, y.to_f64() + top)
+                let (px, py) = back.at(x.to_f64() + left + 0.5, y.to_f64() + top + 0.5)
                 let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
                 for c in 0..4u64 {
                     let (sum, k, vx, vy) = (0.0f64, 1.0f64, px * fx, py * fy)

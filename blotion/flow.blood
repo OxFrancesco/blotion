@@ -156,7 +156,7 @@ fn Tree.wants(mut t: Tree, mut w: Web, mut f: Frame, i: u64, least: bool) -> f64
 fn Tree.wants_inside(mut t: Tree, mut w: Web, mut f: Frame, i: u64, least: bool) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
     let kids = t.nodes[i].kids.clone()
     let show = t.nodes[i].style.show
-    if t.nodes[i].style.vertical != t.nodes[t.nodes[i].up].style.vertical && i > 0 {
+    if t.nodes[i].style.vertical != t.nodes[t.nodes[i].up].style.vertical && i > 0 && t.nodes[i].turned != 1 {
         // Text that runs the other way is as wide as its lines are deep.
         t.lay(mut w, mut f, i, 1.0e6, if t.nodes[i].style.height.auto { -1.0 } else { t.k.vh }, -1.0, -1.0)?
         return t.nodes[i].w - t.nodes[i].style.frame_x(0.0)
