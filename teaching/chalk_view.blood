@@ -40,6 +40,7 @@ pub fn ChalkView.at(c: ChalkView, u: f64, v: f64, n: f64) -> (f64, f64) {
     ((m[0] * u + m[1] * v + m[2] * n + m[3]) / w, (m[4] * u + m[5] * v + m[6] * n + m[7]) / w)
 }
 
+fn ChalkView.depth(c: ChalkView, u: f64, v: f64) -> f64 { c.m[8] * u + c.m[9] * v + c.m[11] }
 /// Whether a point is in front of the camera.
 fn ChalkView.sees(c: ChalkView, u: f64, v: f64) -> bool { c.m[8] * u + c.m[9] * v + c.m[11] > 0.0001 }
 
@@ -58,6 +59,36 @@ pub fn ChalkView.scale(c: ChalkView, u: f64, v: f64) -> f64 { let j = c.slopes(u
 fn ChalkView.back(c: ChalkView) -> Option<blotion.Matrix> {
     let m = c.m
     blotion.Matrix { a: m[0], b: m[1], c: m[3], d: m[4], e: m[5], f: m[7], g: m[8], h: m[9], i: m[11] }.back()
+}
+
+/// Puts a picture made elsewhere on the board: `px` holds how white each spot is, `w` by `h`, `scale` of them to a metre, from (`u`, `v`).
+pub fn ChalkMask.print(mut m: ChalkMask, px: [u8], w: u64, h: u64, u: f64, v: f64, scale: f64, c: ChalkView, light: f64) requires px.len == w * h && w > 1 && h > 1 {
+    let .Some(back) = c.back() else { return }
+    let box = CHALK_EMPTY
+    let k = (light / 255.0).to_f32()
+    for y in 0..m.h {
+        for x in 0..m.w {
+            let (bu, bv) = back.at(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let px0 = (bu - u) * scale - 0.5
+            let py0 = (bv - v) * scale - 0.5
+            if px0 < 0.0 || py0 < 0.0 || px0 >= (w - 1).to_f64() || py0 >= (h - 1).to_f64() { continue }
+            if !c.sees(bu, bv) { continue }
+            let i = px0.to_u64()
+            let j = py0.to_u64()
+            let fx = (px0 - i.to_f64()).to_f32()
+            let fy = (py0 - j.to_f64()).to_f32()
+            let q = j * w + i
+            let a = px[q].to_f32() * (1.0 - fx) + px[q + 1].to_f32() * fx
+            let b = px[q + w].to_f32() * (1.0 - fx) + px[q + w + 1].to_f32() * fx
+            let e = (a * (1.0 - fy) + b * fy) * k
+            if e <= 0.002 { continue }
+            let at = y * m.w + x
+            m.a[at] = m.a[at] + e * (1.0 - m.a[at])
+            m.b[at] = m.b[at] + e * (1.0 - m.b[at])
+            box = box.with(ChalkBox { x0: x, y0: y, x1: x + 1, y1: y + 1 })
+        }
+    }
+    if box.x1 > box.x0 { m.used = m.used.with(box) }
 }
 
 /// Everything the view depends on, for `Frame.custom`.

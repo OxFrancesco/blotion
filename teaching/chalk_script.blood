@@ -196,6 +196,11 @@ fn chalk_go(from: Option<(f64, f64, f64)>, to: (f64, f64, f64), t: f64) -> Optio
 /// Show it with `mask.show(mut f, move white)`, or with `show_ink` when there are no plates.
 pub fn ChalkShot.draw(s: ChalkShot, mut m: ChalkMask, c: ChalkView, t: f64, sun: f64) {
     m.clear()
+    s.draw_over(mut m, c, t, sun)
+}
+
+/// The same over what the mask holds already, such as a `print`. The wiper takes that away too.
+pub fn ChalkShot.draw_over(s: ChalkShot, mut m: ChalkMask, c: ChalkView, t: f64, sun: f64) {
     let n = s.items.len()
     let age: f64 = 1.0e18
     for i in 0..n {

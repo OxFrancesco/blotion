@@ -126,13 +126,20 @@ struct ChalkPiece { u0: f64, v0: f64, u1: f64, v1: f64, r: f64, s: f64, force: f
 /// Leaves the shape of one piece. `reach` is how far past its edge to go, in half widths.
 fn ChalkMask.piece(mut m: ChalkMask, c: ChalkView, p: ChalkPiece, reach: f64) {
     let (um, vm) = ((p.u0 + p.u1) / 2.0, (p.v0 + p.v1) / 2.0)
-    if !c.sees(um, vm) { return }
+    // Next to the camera's own plane a piece would fill the picture. There it isn't seen, only computed.
+    let d0 = c.depth(p.u0, p.v0)
+    let d1 = c.depth(p.u1, p.v1)
+    if std.num.min(d0, d1) < 0.0001 || std.num.min(d0, d1) < 0.35 * std.num.max(d0, d1) { return }
     let (xm, ym) = c.at(um, vm, 0.0)
+    // Far beside the picture, near the camera's plane, a line's width runs off to infinity.
+    let (pw, ph) = (m.w.to_f64(), m.h.to_f64())
+    if !(xm > 0.0 - pw && xm < 2.0 * pw && ym > 0.0 - ph && ym < 2.0 * ph) { return }
     let j = c.slopes(um, vm)
     let det = j[0] * j[3] - j[1] * j[2]
     if std.f64.abs(det) < 0.000000001 { return }
     // A line thinner than a pixel is drawn a pixel wide and fainter.
-    let scale = std.f64.sqrt(std.f64.abs(det))
+    // On a board seen from its side a metre is long one way and short the other, and the long way counts.
+    let scale = std.num.max(std.f64.hypot(j[0], j[2]), std.f64.hypot(j[1], j[3]))
     let r = std.num.max(p.r, 0.6 / scale)
     let force = p.force * std.num.min(1.0, p.r / r)
     let far = r * reach
@@ -257,7 +264,9 @@ fn ChalkMask.shape(mut m: ChalkMask, l: ChalkLines, c: ChalkView, half: f64, rea
             force = 0.93 + 0.13 * wave + 0.12 * slow + 0.16 * land
         }
         // Long pieces are cut up, so a camera at an angle bends them right.
-        let cuts = std.num.max(1, std.num.min(64, std.f64.ceil((s1 - s0) * near / 90.0).to_u64()))
+        let there = c.scale(b.u, b.v)
+        let most = if c.sees(a.u, a.v) && c.sees(b.u, b.v) { std.num.max(near, there) } else { 1.0e9 }
+        let cuts = std.num.max(1, std.num.min(64, std.f64.ceil(std.num.min(1.0e6, (s1 - s0) * most / 90.0)).to_u64()))
         for k in 0..cuts {
             let p0 = q0 + (q1 - q0) * k.to_f64() / cuts.to_f64()
             let p1 = q0 + (q1 - q0) * (k + 1).to_f64() / cuts.to_f64()
@@ -279,7 +288,7 @@ pub fn ChalkMask.draw_part(mut m: ChalkMask, l: ChalkLines, look: ChalkLook, c: 
     let .Some(back) = c.back() else { return }
     let half = look.width / 2.0
     let mid = l.at[l.at.len() / 2]
-    let px = if c.sees(mid.u, mid.v) { c.scale(mid.u, mid.v) } else { 100.0 }
+    let px = if c.sees(mid.u, mid.v) { std.num.max(c.scale(mid.u, mid.v), 20.0) } else { 100.0 }
     // Dust beside the line only shows up close.
     let ghost = half * px > 2.2 && (look.dust > 0.0 || look.double > 0.0)
     m.shape(l, c, half, if ghost { 2.7 } else { 1.7 }, from, to, true, look.seed)
