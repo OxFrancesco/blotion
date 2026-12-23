@@ -1,0 +1,245 @@
+namespace blotion
+
+// Colour tables: twelve looks of our own, worked out from a few numbers each, and a reader for `.cube` files.
+
+/// A colour table. A curve for each channel comes first when there is one, then a cube of colours. `low` and `high` are the colours its
+/// corners stand for. `@remotion/luts`.
+pub struct Lut { size: u64, rgb: Vec<f32>, key: u64, line: Vec<f32> = [], low: [f32; 3] = [0.0, 0.0, 0.0], high: [f32; 3] = [1.0, 1.0, 1.0] }
+
+fn Lut.sealed(move l: Lut) -> Lut {
+    let key: u64 = l.size + 7919 * l.line.len()
+    for x in l.rgb { key = std.hash.wymix(key ^ 0xA076_1D64_78BD_642F, x.to_bits().to_u64() + 0x9E37_79B9) }
+    for x in l.line { key = std.hash.wymix(key ^ 0xE703_7ED1_A0B4_28DB, x.to_bits().to_u64() + 0x9E37_79B9) }
+    for i in 0..3u64 { key = std.hash.wymix(key ^ l.low[i].to_bits().to_u64(), l.high[i].to_bits().to_u64() ^ 0x1D64_78BD_642F_A076) }
+    l.key = key
+    l
+}
+
+/// Reads a `.cube` file: tables in three dimensions or in one, or both, with `DOMAIN_MIN` and `DOMAIN_MAX`. A broken file says what's wrong and where.
+pub fn Lut.parse(text: str) -> Lut fails { Refused } {
+    let l = Lut { size: 0, rgb: [], key: 0 }
+    let flat: u64 = 0
+    let v: Vec<f32> = []
+    let n: u64 = 0
+    for raw in text.replace("\u{feff}", "").replace("\r", "\n").split("\n") {
+        n += 1
+        let s = raw.trim()
+        if s == "" || s.starts_with("#") { continue }
+        let p = css_split(s, ' ')
+        let word = p[0].clone()
+        if word == "TITLE" { continue }
+        if word == "LUT_3D_SIZE" || word == "LUT_1D_SIZE" {
+            let k = cube_num(p, 1, 1, n)?[0]
+            let most: f32 = if word == "LUT_3D_SIZE" { 256.0 } else { 65536.0 }
+            if k < 2.0 || k > most || k != std.f32.floor(k) { fail Refused { why: "line $n of this .cube file gives a size of ${p[1]}: it has to be a whole number from 2 to $most" } }
+            if v.len() > 0 { fail Refused { why: "line $n of this .cube file gives a size after the colours have started" } }
+            if word == "LUT_3D_SIZE" { l.size = k.to_u64() } else { flat = k.to_u64() }
+            continue
+        }
+        if word == "DOMAIN_MIN" { l.low = cube_num(p, 1, 3, n)?; continue }
+        if word == "DOMAIN_MAX" { l.high = cube_num(p, 1, 3, n)?; continue }
+        if word.ends_with("_INPUT_RANGE") { let r = cube_num(p, 1, 2, n)?; for i in 0..3u64 { l.low[i] = r[0]; l.high[i] = r[1] }; continue }
+        if read_number(word, 0).1 == 0 { fail Refused { why: "line $n of this .cube file starts with $word, which isn't a number or a setting it can have" } }
+        if l.size == 0 && flat == 0 { fail Refused { why: "line $n of this .cube file has colours before LUT_3D_SIZE or LUT_1D_SIZE says how many" } }
+        for x in cube_num(p, 0, 3, n)? { v.push(x) }
+    }
+    if l.size == 0 && flat == 0 { fail Refused { why: "this isn't a .cube file: it has neither LUT_3D_SIZE nor LUT_1D_SIZE" } }
+    for i in 0..3u64 { if !(l.high[i] > l.low[i]) { fail Refused { why: "in this .cube file DOMAIN_MAX isn't above DOMAIN_MIN" } } }
+    let want = flat + l.size * l.size * l.size
+    if v.len() != want * 3 { fail Refused { why: "this .cube file is ${if v.len() < want * 3 { "incomplete" } else { "too long" }}: it has ${v.len() / 3} colours where its size asks for $want" } }
+    for i in 0..flat * 3 { l.line.push(v[i]) }
+    for i in flat * 3..v.len() { l.rgb.push(v[i]) }
+    Lut.sealed(move l)
+}
+/// Numbers from a line of a `.cube` file, from the word `from` on.
+fn cube_num(p: Vec<str>, from: u64, count: u64, line: u64) -> [f32; 3] fails { Refused } {
+    if p.len() != from + count { fail Refused { why: "line $line of this .cube file has ${p.len() - from} numbers where $count belong" } }
+    let o: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..count {
+        let (v, q) = read_number(p[from + i], 0)
+        if q == 0 || q < p[from + i].len() || v > 1.0e30 || v < -1.0e30 { fail Refused { why: "line $line of this .cube file has ${p[from + i]}, which isn't a number" } }
+        o[i] = v.to_f32()
+    }
+    o
+}
+
+/// The table's colour for one, mixed from those around it.
+fn Lut.at(l: Lut, c: Rgb) -> Rgb {
+    let v: [f32; 3] = [c.r, c.g, c.b]
+    for i in 0..3u64 { v[i] = clip1((v[i] - l.low[i]) / (l.high[i] - l.low[i])) }
+    if l.line.len() > 0 {
+        let n = l.line.len() / 3 - 1
+        for i in 0..3u64 { let x = v[i] * n.to_f32(); let k = std.num.min(x.to_u64(), n - 1); let f = x - k.to_f32(); v[i] = l.line[k * 3 + i] * (1.0 - f) + l.line[k * 3 + 3 + i] * f }
+        if l.size == 0 { return Rgb { r: v[0], g: v[1], b: v[2] } }
+        for i in 0..3u64 { v[i] = clip1(v[i]) }
+    }
+    let m = (l.size - 1).to_f32()
+    let r = v[0] * m
+    let g = v[1] * m
+    let b = v[2] * m
+    let ir = std.num.min(r.to_u64(), l.size - 2)
+    let ig = std.num.min(g.to_u64(), l.size - 2)
+    let ib = std.num.min(b.to_u64(), l.size - 2)
+    let fr = r - ir.to_f32()
+    let fg = g - ig.to_f32()
+    let fb = b - ib.to_f32()
+    let o: [f32; 3] = [0.0, 0.0, 0.0]
+    for q in 0..8u64 {
+        let w = (if q & 1 == 1 { fr } else { 1.0 - fr }) * (if q & 2 == 2 { fg } else { 1.0 - fg }) * (if q & 4 == 4 { fb } else { 1.0 - fb })
+        let i = (((ib + (q >> 2)) * l.size + ig + ((q >> 1) & 1)) * l.size + ir + (q & 1)) * 3
+        for k in 0..3u64 { o[k] += l.rgb[i + k] * w }
+    }
+    Rgb { r: o[0], g: o[1], b: o[2] }
+}
+
+/// Grades the frame with a table, `amount` of the way: 0 changes nothing and 1 is the whole look.
+pub fn Frame.lut(mut f: Frame, l: Lut, amount: f64) {
+    if f.noted(l.key, [30.0, amount]) || amount <= 0.0 { return }
+    let k = unit(amount).to_f32()
+    let (w, h) = (f.w, f.h)
+    let n = w * h
+    // Colour is kept at half the size of light. It's read from a copy and mixed between samples, so edges stay clean.
+    let color = f.px.view_of()[n..n * 3 / 2].to_vec()
+    let q = n / 4
+    let hw = w / 2
+    let glass = f.alpha.len() > 0
+    for row in 0..h / 2 {
+        for col in 0..hw {
+            let (tu, tv) = (0.0f32, 0.0f32)
+            let next: u64 = if col + 1 < hw { 1 } else { 0 }
+            for p in 0..4u64 {
+                let x = col * 2 + (p & 1)
+                let y = row * 2 + (p >> 1)
+                let i = y * w + x
+                let a: f32 = if glass { f.alpha[i].to_f32() / 255.0 } else { 1.0 }
+                if a <= 0.0 { tu += 128.0; tv += 128.0; continue }
+                let far = if p < 2 { if row > 0 { row - 1 } else { row } } else if row + 1 < h / 2 { row + 1 } else { row }
+                let (near, away, side) = (row * hw + col, far * hw + col, if p & 1 == 1 { next } else { 0u64 })
+                let u = (3.0 * (color[near].to_f32() + color[near + side].to_f32()) + color[away].to_f32() + color[away + side].to_f32()) / 8.0
+                let v = (3.0 * (color[q + near].to_f32() + color[q + near + side].to_f32()) + color[q + away].to_f32() + color[q + away + side].to_f32()) / 8.0
+                let s = rgb_of(16.0 + (f.px[i].to_f32() - 16.0) / a, 128.0 + (u - 128.0) / a, 128.0 + (v - 128.0) / a)
+                let o = between(s, l.at(s), k)
+                f.px[i] = byte(16.0 + (o.y() - 16.0) * a)
+                tu += 128.0 + (o.u() - 128.0) * a
+                tv += 128.0 + (o.v() - 128.0) * a
+            }
+            f.px[n + row * hw + col] = byte(tu / 4.0)
+            f.px[n + q + row * hw + col] = byte(tv / 4.0)
+        }
+    }
+}
+
+/// `curves` and `posterize`: a table made from a function of each channel, from 0 to 1.
+pub fn curve(how: f64 -> f64) -> Lut {
+    let line: Vec<f32> = []
+    for i in 0..257u64 { let v = clip1(how(i.to_f64() / 256.0).to_f32()); for _ in 0..3u64 { line.push(v) } }
+    Lut.sealed(Lut { size: 0, rgb: [], key: 0, line: move line })
+}
+
+/// A table made from a function of the whole colour, each part from 0 to 1. For a look of your own.
+pub fn grade(how: [f64; 3] -> [f64; 3]) -> Lut {
+    let n: u64 = 25
+    let rgb: Vec<f32> = Vec.with_capacity<f32>(n * n * n * 3)
+    let k = (n - 1).to_f64()
+    for b in 0..n { for g in 0..n { for r in 0..n { for v in how([r.to_f64() / k, g.to_f64() / k, b.to_f64() / k]) { rgb.push(clip1(v.to_f32())) } } } }
+    Lut.sealed(Lut { size: n, rgb: move rgb, key: 0 })
+}
+
+// ---- the looks. Colours are changed in Oklab, where the same step looks the same size everywhere.
+
+/// The names `look` knows.
+pub const LOOKS: [str; 12] = ["warm-film", "cold-night", "bleach", "faded-print", "teal-and-orange", "soft-pastel", "hard-mono", "old-sepia", "golden-hour", "moonlight", "cross-processed", "neon"]
+
+/// What makes a look. Light is multiplied by `light`, bent by `contrast` around `middle`, and laid between `black` and `white`. `color` is
+/// how strong colours stay. The two tints are added to dark and to bright parts: green to red, then blue to yellow. `skin` is how much of
+/// all this skin tones are spared, from 0 to 1.
+@derive(Copy)
+struct Recipe { light: f64 = 1.0, contrast: f64 = 1.0, middle: f64 = 0.55, black: f64 = 0.0, white: f64 = 1.0, color: f64 = 1.0, dark: [f64; 2] = [0.0, 0.0], bright: [f64; 2] = [0.0, 0.0], skin: f64 = 0.0 }
+
+fn bend_light(l: f64, r: Recipe) -> f64 {
+    let x = unit(l * r.light)
+    // An S that keeps black, white and the middle where they are.
+    let y = if x < r.middle { r.middle * std.f64.pow(x / r.middle, r.contrast) } else { 1.0 - (1.0 - r.middle) * std.f64.pow((1.0 - x) / (1.0 - r.middle), r.contrast) }
+    r.black + y * (r.white - r.black)
+}
+/// How much a colour looks like skin, light or dark, from 0 to 1.
+fn like_skin(c: [f64; 3]) -> f64 {
+    let much = std.f64.hypot(c[1], c[2])
+    let turn = std.f64.atan2(c[2], c[1]) * 180.0 / PI - 52.0
+    std.f64.exp(0.0 - turn * turn / 800.0) * unit((much - 0.015) / 0.03) * unit((0.2 - much) / 0.05)
+}
+fn cook(v: [f64; 3], r: Recipe) -> [f64; 3] {
+    let c = into_space(v, 2)
+    let l = bend_light(c[0], r)
+    let k = 1.0 - r.skin * like_skin(c)
+    let low = (1.0 - l) * (1.0 - l) * unit(l * 6.0)
+    let high = l * l * unit((1.0 - l) * 6.0)
+    let s = 1.0 + (r.color - 1.0) * k
+    out_of_space([l, c[1] * s + (r.dark[0] * low + r.bright[0] * high) * k, c[2] * s + (r.dark[1] * low + r.bright[1] * high) * k], 2)
+}
+
+/// One of twelve looks made for Blotion, by name: `LOOKS` lists them. Use it with `Frame.lut`, or by name in `Sheet.effect("lut", …)`.
+/// Make it once, before the first frame.
+pub fn look(name: str) -> Lut fails { Refused } {
+    // Soft contrast, honey in the lights and a little green in the shadows, as on negative film.
+    if name == "warm-film" { return grade { c => cook(c, Recipe { contrast: 1.18, black: 0.05, white: 0.975, color: 0.94, dark: [-0.012, 0.006], bright: [0.012, 0.032], skin: 0.3 }) } }
+    // Late, cloudy and blue, with street lights still warm.
+    if name == "cold-night" { return grade { c => cook(c, Recipe { light: 0.86, contrast: 1.22, middle: 0.5, color: 0.72, dark: [-0.012, -0.055], bright: [-0.014, -0.018], skin: 0.35 }) } }
+    // Silver left in the film: hard light and hardly any colour.
+    if name == "bleach" { return grade { c => cook(c, Recipe { contrast: 1.6, middle: 0.6, color: 0.42, bright: [-0.002, 0.008] }) } }
+    // A print that hung in the sun: no real black, no real white.
+    if name == "faded-print" { return grade { c => cook(c, Recipe { contrast: 0.92, black: 0.2, white: 0.94, color: 0.68, dark: [0.028, -0.012], bright: [-0.004, 0.038], skin: 0.2 }) } }
+    // Shadows and cool colours go to teal, warm ones to orange, and skin stays skin.
+    if name == "teal-and-orange" {
+        return grade { c => {
+            let v = into_space(c, 2)
+            let warm = unit(0.5 + v[1] * 6.0 + v[2] * 5.0)
+            let k = 1.0 - 0.75 * like_skin(v)
+            let much = std.f64.hypot(v[1], v[2])
+            let to = [0.0 - 0.075 + 0.13 * warm, 0.0 - 0.045 + 0.125 * warm]
+            // Greens lie between the two and only lose some of their strength.
+            let pull = (0.55 - 0.3 * unit(0.0 - v[1] * 9.0) * unit(v[2] * 12.0)) * unit(much * 8.0) * k
+            cook(out_of_space([v[0], v[1] + (to[0] * much * 9.0 - v[1]) * pull, v[2] + (to[1] * much * 9.0 - v[2]) * pull], 2), Recipe { contrast: 1.2, color: 1.06, dark: [-0.03, -0.03], bright: [0.012, 0.024], skin: 0.6 })
+        } }
+    }
+    // Light, airy and quiet.
+    if name == "soft-pastel" { return grade { c => cook(c, Recipe { light: 1.06, contrast: 0.78, middle: 0.6, black: 0.14, white: 0.985, color: 0.74, dark: [0.012, -0.022], bright: [0.008, 0.004], skin: 0.35 }) } }
+    // Black and white as through a red filter: dark skies, bright skin, deep blacks.
+    if name == "hard-mono" {
+        return grade { c => {
+            let g = unbend(c[0]) * 0.55 + unbend(c[1]) * 0.4 + unbend(c[2]) * 0.05
+            let l = bend_light(cbrt(g), Recipe { contrast: 1.75, middle: 0.58 })
+            out_of_space([l, 0.0, 0.0], 2)
+        } }
+    }
+    // Brown ink on cream paper.
+    if name == "old-sepia" { return grade { c => { let v = into_space(c, 2); let l = bend_light(v[0], Recipe { contrast: 1.1, black: 0.12, white: 0.96 }); out_of_space([l, 0.02 * unit(l * 3.0) * (1.1 - l) + 0.006, 0.058 * unit(l * 3.0) * (1.25 - l) + 0.012], 2) } } }
+    // The last hour of sun: everything it touches turns to honey.
+    if name == "golden-hour" { return grade { c => cook(c, Recipe { light: 1.03, contrast: 1.1, black: 0.03, color: 1.1, dark: [0.022, 0.008], bright: [0.022, 0.075], skin: 0.35 }) } }
+    // Daylight made into night: dim, blue, and reds gone almost grey as they do for our eyes.
+    if name == "moonlight" {
+        return grade { c => {
+            let v = into_space(c, 2)
+            let red = unit(v[1] * 7.0)
+            cook(out_of_space([v[0] * (1.0 - 0.22 * red), v[1] * (1.0 - 0.6 * red), v[2] * (if v[2] > 0.0 { 0.45 } else { 1.0 })], 2), Recipe { light: 0.7, contrast: 1.28, middle: 0.42, color: 0.6, dark: [-0.012, -0.07], bright: [-0.022, -0.05] })
+        } }
+    }
+    // Slide film in the wrong bath: every channel bends its own way.
+    if name == "cross-processed" {
+        return grade { c => {
+            let r = c[0] * c[0] * (3.0 - 2.0 * c[0])
+            let g = c[1] + (c[1] * c[1] * (3.0 - 2.0 * c[1]) - c[1]) * 0.6
+            let b = 0.16 + c[2] * 0.66
+            cook([r, g, b], Recipe { contrast: 1.05, color: 1.04, bright: [-0.012, 0.022], skin: 0.25 })
+        } }
+    }
+    // Night in the city: violet shadows, pink and cyan lights.
+    if name == "neon" {
+        return grade { c => {
+            let v = into_space(c, 2)
+            let cool = unit(0.5 - v[2] * 6.0)
+            cook(out_of_space([v[0], v[1] + (if cool > 0.5 { -0.02 } else { 0.035 }) * unit(std.f64.hypot(v[1], v[2]) * 9.0), v[2] - 0.022], 2), Recipe { light: 0.97, contrast: 1.32, middle: 0.5, black: 0.04, color: 1.32, dark: [0.05, -0.075], bright: [-0.012, -0.012], skin: 0.3 })
+        } }
+    }
+    fail Refused { why: "there is no look called $name. There are ${std.text.join(LOOKS.to_vec(), ", ")}" }
+}

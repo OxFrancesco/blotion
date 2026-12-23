@@ -16,7 +16,7 @@ Or fork the repository and run **Benchmark against Remotion** under Actions. It 
 
 ## What makes it fair
 
-- **Remotion is tuned first, Blotion isn't.** For each scene and machine, `tune` tries one or many Chrome processes, both video tags, four numbers of pages at once and five drawing backends, and keeps the fastest. Remotion then runs both ways, tuned and as it comes, and Blotion is compared with whichever was faster. Blotion runs with its defaults.
+- **Remotion is tuned first, Blotion isn't.** For each scene and machine, `tune` tries one or many Chrome processes, both video tags, four numbers of pages at once and five drawing backends, and keeps the fastest. Remotion then runs both ways, tuned and as it comes, and Blotion is compared with whichever was faster. Blotion runs with its defaults, and once more with `--encoders`, which trades memory for speed on videos that are quick to draw.
 - **The same video.** Same size, frame rate, length, H.264 encoder, CRF 14 and `veryfast` preset. Every file must have the right number of frames or the run counts as failed. The report gives the likeness of the two pictures (SSIM, 1 is identical) and both file sizes.
 - **Turns in a random order.** Each round renders every scene once with every side, shuffled again each time, so a slow minute on the machine can hit anyone.
 - **Everything counts.** Each render runs in a control group of its own. Node, Chrome and all its children, or Blotion and its workers, are measured together. Remotion's bundle and Blotion's program are made beforehand and not counted. `setup.txt` says how long they take.

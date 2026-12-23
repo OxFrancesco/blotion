@@ -1,0 +1,196 @@
+namespace react
+
+// Plays a Remotion project. `bundle.mjs` made one script of it. Here the script runs, draws up every frame as markup, and Blotion paints those.
+//
+// Workers share the frames and run the script side by side, each with a page of its own, as Remotion does with tabs. They leave the markup in a
+// store. Only then does the usual render start: its dry run and its workers read the store, and no script runs any more.
+
+/// The JavaScript engine, through `js.c`. `call` is 0 when it's done, 1 when the script asks something first, and -1 when it failed.
+extern service Js {
+    fn call(name: [u8], arg: [u8]) -> i32 = "rjs_call"
+    fn answer(s: [u8]) -> i32 = "rjs_answer"
+    fn size() -> u64 = "rjs_size"
+    fn take(mut out: [u8]) = "rjs_take"
+    fn store_open(dir: [u8], workers: u32, frames: u64) -> i32 = "rjs_store_open"
+    fn store_own(who: u32) = "rjs_store_own"
+    fn store_put(i: u64, s: [u8]) -> i32 = "rjs_store_put"
+    fn store_len(i: u64) -> i64 = "rjs_store_len"
+    fn store_get(i: u64, mut out: [u8]) -> i32 = "rjs_store_get"
+}
+
+@derive(std.Json)
+struct Comp { id: str, w: f64, h: f64, fps: f64, frames: u64 }
+
+fn taken() -> str needs { Js } {
+    let n = Js.size()
+    let b: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    Js.take(mut b.items.slice_mut(0, n))
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// The page that measures, and the fonts it has so far.
+struct Page { web: blotion.Web, frame: blotion.Frame, dir: str, made: str, count: u64 }
+
+/// Adds fonts, a line for each: weight, slant, family and file.
+fn add_fonts(mut w: blotion.Web, lines: str) needs { blotion.Native } fails { blotion.Refused } {
+    for l in lines.split("\n") {
+        let p = l.split("\t")
+        if p.len() == 4 { w.font_styled(p[2], p[3], std.num.parse_f64(p[0]) catch { _ => 400.0 }, p[1] == "1")? }
+    }
+}
+
+fn answered(s: str) -> i32 needs { Js } { let b = std.bytes.of_str(s); Js.answer(b.view_of()) }
+
+/// Paints a drawing a script wants the pixels of, into a file of its own.
+fn draw_canvas(mut p: Page, svg: str, w: f64, h: f64) needs { blotion.Native, std.sys.Fs } fails { blotion.Refused } {
+    let f = blotion.Frame.glass((std.f64.ceil(w / 2.0) * 2.0).to_u64(), (std.f64.ceil(h / 2.0) * 2.0).to_u64())
+    p.count += 1
+    p.made = "${p.dir}/cache/canvas-${blotion.Native.me()}-${p.count}.png"
+    f.html(mut p.web, svg)?
+    blotion.write_still(f, p.made, "png", 100)?
+}
+
+/// Calls the script and answers what it asks on the way: how large things are.
+fn ask(mut p: Page, name: str, arg: str) -> str needs { Js, blotion.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { blotion.Refused } {
+    let n = std.bytes.of_str(name)
+    let a = std.bytes.of_str(arg)
+    let r = Js.call(n.view_of(), a.view_of())
+    while r == 1 {
+        let q = taken()
+        // Width, height and how many fonts, then the new fonts, then the page.
+        let e = q.find("\n") catch { _ => 0 }
+        let head = "${q[0..e]}".split(" ")
+        let cut = q.find("\n\n") catch { _ => e }
+        add_fonts(mut p.web, "${q[e..cut]}")?
+        if head.len() > 2 { draw_canvas(mut p, "${q[cut + 2..q.len()]}", number(head[0]), number(head[1]))?; r = answered(p.made); continue }
+        let boxes = p.web.boxes(mut p.frame, "${q[cut + 2..q.len()]}", std.num.parse_f64(head[0]) catch { _ => 0.0 }, std.num.parse_f64(head[1]) catch { _ => 0.0 })?
+        if std.sys.Env.var("BLOTION_BOXES") is .Some(_) { std.sys.Stdio.eprintln("${q[cut + 2..q.len()]}\n$boxes") }
+        r = answered(boxes)
+    }
+    if r < 0 { fail blotion.Refused { why: taken() } }
+    taken()
+}
+
+fn put(i: u64, s: str) needs { Js } fails { blotion.Refused } { let b = std.bytes.of_str(s); if Js.store_put(i, b.view_of()) < 0 { fail blotion.Refused { why: "cannot store frame $i: is the disk full?" } } }
+fn get(i: u64) -> str needs { Js } fails { blotion.Refused } {
+    let n = Js.store_len(i)
+    if n < 0 { fail blotion.Refused { why: "frame $i was never drawn up" } }
+    let b: Vec<u8> = Vec.filled<u8>(n.to_u64(), 0u8)
+    if Js.store_get(i, mut b.items.slice_mut(0, n.to_u64())) < 0 { fail blotion.Refused { why: "cannot read frame $i back" } }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// Draws up `want`, from `next` on, until none is left. Fonts and times go into slots after the frames.
+fn draw_up(mut p: Page, want: Vec<u64>, size: u64, shared: i64, who: u64, last: u64, open: str) needs { Js, blotion.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { blotion.Refused } {
+    Js.store_own(who.to_u32())
+    let began = blotion.Native.clock()
+    ask(mut p, "open", open)?
+    let done: u64 = 0
+    loop {
+        let k = blotion.Native.add(shared, 0, size.to_i64()).to_u64()
+        if k >= want.len() { break }
+        for i in k..std.num.min(k + size, want.len()) { put(want[i], ask(mut p, "frame", "${want[i]}")?)?; done += 1 }
+    }
+    put(last + 1 + who * 2, ask(mut p, "fonts", "")?)?
+    put(last + 2 + who * 2, "${blotion.Native.clock() - began} $done")?
+}
+
+fn quoted(s: str) -> str { let b = std.bytes.Bytes.new(); std.json.push_str_with(mut b, s, std.json.PutStrOptions {}); std.text.from_utf8_lossy(b.view_of()) }
+
+fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std.json.Bad } {
+    let c = blotion.cli()?
+    if c.args.len() != 1 { fail blotion.Refused { why: "usage: react render OUT -- FOLDER, where bundle.mjs has put the project" } }
+    let dir = c.args[0].clone()
+    let timed = std.sys.Env.var("BLOTION_TIMES") is .Some(_)
+    let dump = std.sys.Env.var("BLOTION_DUMP")
+    let t0 = blotion.Native.clock()
+    let p = Page { web: blotion.Web.new(), frame: blotion.Frame.new(16, 16), dir: dir.clone(), made: "", count: 0 }
+    let places = std.sys.Fs.read_text("$dir/places.json") catch { _ => fail blotion.Refused { why: "$dir holds no bundle" } }
+    ask(mut p, "eval", "globalThis.__places=$places")?
+    ask(mut p, "load", "$dir/page.js")?
+    let css = std.sys.Fs.read_text("$dir/app.css") catch { _ => "" }
+    if css.trim() != "" { ask(mut p, "eval", "__web.style(${quoted(css)},${quoted(dir)})")? }
+    ask(mut p, "load", "$dir/app.js")?
+    let t1 = blotion.Native.clock()
+    let all = std.json.decode<Vec<Comp>>(ask(mut p, "list", "{\"props\":${c.props},\"comp\":${if c.comp == "" { "null" } else { quoted(c.comp) }}}")?)?
+    let videos: Vec<blotion.Video> = []
+    for v in all {
+        let fps = std.f64.floor(v.fps + 0.5)
+        if fps != v.fps { std.sys.Stdio.eprintln("blotion: ${v.id} runs at ${v.fps} frames a second, rendered at $fps") }
+        videos.push(blotion.Video { w: v.w.to_u64(), h: v.h.to_u64(), fps: fps.to_u64(), frames: v.frames, name: v.id.clone() })
+    }
+    let kind = c.verb.clone()
+    let j = c.start_one(move videos)?
+    let want = j.wanted()
+    if want.len() == 0 { let f = j.frame(); while j.next(mut f)? is .Some(_) {}; return }
+    let last = want[want.len() - 1]
+    let v = j.video
+    let open = "{\"id\":${quoted(v.name)},\"w\":${v.w},\"h\":${v.h},\"fps\":${v.fps},\"frames\":${v.frames}${if kind == "still" { ",\"still\":true" } else { "" }}"
+    let t2 = blotion.Native.clock()
+
+    // The scripts' turn.
+    let hands = std.num.min(std.num.min(j.hands(), (want.len() + 3) / 4), 200)
+    let db = std.bytes.of_str("$dir/cache")
+    if Js.store_open(db.view_of(), hands.to_u32(), last + 2 + hands * 2) < 0 { fail blotion.Refused { why: "cannot make the store in $dir/cache" } }
+    let shared = blotion.Native.shared()
+    if hands < 2 { draw_up(mut p, want, want.len(), shared, 0, last, "$open}")? }
+    else {
+        let size = std.num.max(want.len() / (hands * 4), 2)
+        for i in 0..hands {
+            let k = blotion.Native.fork()
+            if k < 0 { fail blotion.Refused { why: "cannot start a worker" } }
+            if k == 0 {
+                let r = try { draw_up(mut p, want, size, shared, i, last, "$open,\"worker\":$i}")?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln("blotion: $why"); 1 } }
+                blotion.Native.leave(r)
+            }
+        }
+        if blotion.Native.gather() != 0 { fail blotion.Refused { why: "the project's own code failed, so there is no video" } }
+    }
+    let web = blotion.Web.new()
+    let known: Vec<str> = []
+    for i in 0..hands { for l in get(last + 1 + i * 2)?.split("\n") { if !known.contains(l) { known.push(l.clone()); add_fonts(mut web, l)? } } }
+    let t3 = blotion.Native.clock()
+    if timed {
+        let sum: f64 = 0.0
+        for i in 0..hands { sum += std.num.parse_f64(get(last + 2 + i * 2)?.split(" ")[0]) catch { _ => 0.0 } }
+        std.sys.Stdio.eprintln("load ${(t1 - t0) * 1000.0} ms, compositions ${(t2 - t1) * 1000.0} ms, script ${sum * 1000.0 / want.len().to_f64()} ms a frame on one core, ${(t3 - t2) * 1000.0} ms in all with $hands workers")
+    }
+
+    // Blotion's turn.
+    let f = j.frame()
+    web.clocked = timed
+    let shown: u64 = 0
+    while j.next(mut f)? is .Some(n) {
+        let s = get(n)?
+        if dump is .Some(p) && !f.plan { std.sys.write_text(p, s) catch { _ => () } }
+        let cut: u64 = if s.starts_with("\n") { 1 } else { (s.find("\n\n") catch { _ => 0 }) + 2 }
+        if f.plan {
+            for l in "${s[0..cut]}".split("\n") {
+                let q = l.split("\t")
+                if q.len() != 5 { continue }
+                f.sound(q[4], number(q[0]), blotion.Sound { volume: number(q[1]), rate: number(q[2]), filter: blotion.pitch(std.num.max(number(q[3]), 0.01)) })
+            }
+            // Pages that read the same look the same. Only footage has to be known ahead.
+            if !s.contains("<video") {
+                let h = std.hash.wyhash(std.bytes.of_str(s).view_of()[cut..s.len()], 1)
+                f.custom([(h >> 32).to_f64(), (h & 0xFFFF_FFFF).to_f64()])
+                continue
+            }
+        }
+        f.html(mut web, "${s[cut..s.len()]}")?
+        shown += 1
+        if timed && !f.plan && (shown % 25 == 0 || kind == "still") { std.sys.Stdio.eprintln("layout ${web.took[0] * 1000.0 / shown.to_f64()} ms, paint ${web.took[1] * 1000.0 / shown.to_f64()} ms a frame") }
+    }
+    let _ = ask(mut p, "tidy", "")?
+}
+
+fn number(s: str) -> f64 { std.num.parse_f64(s) catch { _ => 0.0 } }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } { provide { Js } {
+        try { run()?; 0 } catch {
+            blotion.Refused { why } => { std.sys.Stdio.eprintln("blotion: $why"); 1 }
+            _ => { std.sys.Stdio.eprintln("blotion: the props have to be JSON"); 1 }
+        }
+    } }
+}

@@ -2,13 +2,13 @@ namespace matching
 
 /// One effect or transition with its options, on one of the test pictures. `at` is the transition's progress.
 @derive(std.Json)
-struct Case { id: str, name: str, @std.Json(default: true) options: Option<std.json.Value>, @std.Json(default: true) src: Option<str>, @std.Json(default: true) at: Option<f64>, @std.Json(default: true) html: Option<str> }
+struct Case { id: str, name: str, @std.Json(default: true) options: Option<std.json.Value>, @std.Json(default: true) src: Option<str>, @std.Json(default: true) at: Option<f64>, @std.Json(default: true) html: Option<str>, @std.Json(default: true) t: Option<f64> }
 
 const W: u64 = 640
 const H: u64 = 360
 
 fn draw(mut f: blotion.Frame, mut page: blotion.Web, c: Case, dir: str) needs { blotion.Native, std.sys.Fs } fails { blotion.Refused } {
-    if c.html is .Some(h) { f.html(mut page, h)?; return }
+    if c.html is .Some(h) { page.time = .Some(c.t ?? 0.0); f.html(mut page, h)?; return }
     let all = blotion.place(0, 0, W, H)
     let o = if c.options is .Some(v) { blotion.Options { v: v.clone() } } else { blotion.Options.parse("{}")? }
     f.picture(blotion.Pic.load("$dir/${c.src ?? "a.png"}")?, all, blotion.Look {})
@@ -35,6 +35,9 @@ fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused, std.sys
     if cases.len() > 0 && cases[0].html is .Some(_) {
         page.font("Inter", "$dir/sans.ttf", 0.0)?
         page.font("Emoji", "$dir/emoji.ttf", 400.0)?
+        // Fonts of the machine, for scripts that run the other way or down the page.
+        page.font("DejaVu Sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 400.0) catch { _ => () }
+        page.font("Noto Sans CJK JP", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 400.0) catch { _ => () }
     }
     while j.next(mut f)? is .Some(n) {
         draw(mut f, mut page, cases[n], dir) catch { blotion.Refused { why } => { if !f.plan { std.sys.Stdio.eprintln("${cases[n].id}: $why") } } }

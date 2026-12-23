@@ -104,6 +104,7 @@ fn byte(x: f32) -> u8 { (x + 0.5).to_u8() }
 /// Any transform and any blend, two by two pixels at a time.
 @overflow(wrap)
 fn Frame.warp(mut f: Frame, t: Tex, to: Place, look: Look) {
+    if !t.flat && !(look.blend is .Normal) && f.blend_layer(t.w, t.h, t.px, t.al, t.ah, t.part, to, look) { return }
     let m = look.matrix ?? Matrix {}
     let .Some(k) = m.back() else { return }
     let op = unit(look.opacity).to_f32()

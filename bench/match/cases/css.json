@@ -1,0 +1,67 @@
+[
+{
+"id": "sel-tree",
+"name": "html",
+"html": "<style>.card{width:270px;padding:16px;background:#fff;border-radius:12px;font-size:20px} .card h2{margin:0;font-size:26px} .card > p{margin:8px 0;color:#2255cc} .card.hot{background:#ffe9d6} .card.hot h2, .card div p{color:#c0392b} h2 + p{font-weight:700} h2 ~ p{letter-spacing:.5px} .card p b i{color:#16a085} .nope .card{display:none} .card p > i{color:red}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;display:flex;gap:20px\"><div class=\"card hot\"><h2>Title</h2><p>One</p><p>Two <b>bold <i>both</i></b></p><p>Three</p></div><div class=\"card\"><h2>Second</h2><p>One</p><div><p>Deep</p></div></div></div>"
+},
+{
+"id": "sel-attr",
+"name": "html",
+"html": "<style>.b{padding:14px 22px;background:#ddd;border-radius:8px} [data-kind]{background:#ffd34d} [data-kind=\"big\"]{background:#e67e22} [lang|=en]{background:#2ecc71} [href$=\".pdf\"]{background:#3498db;color:#fff} [title~=\"World\"]{background:#8e44ad;color:#fff} [data-n*=\"cde\"]{background:#16a085;color:#fff} [data-c=\"loud\" i]{background:#c0392b;color:#fff} [href^=\"https\"]{font-weight:800}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;display:flex;flex-wrap:wrap;gap:14px;font-size:22px\"><div class=\"b\" data-kind=\"big one\">has</div><div class=\"b\" data-kind=\"big\">exact</div><div class=\"b\" lang=\"en-GB\">dash</div><div class=\"b\" href=\"https://a.b/x.pdf\">ends</div><div class=\"b\" title=\"Hello World\">word</div><div class=\"b\" data-n=\"abcdef\">inside</div><div class=\"b\" data-c=\"LOUD\">case</div><div class=\"b\" >none</div></div>"
+},
+{
+"id": "sel-nth",
+"name": "html",
+"html": "<style>ul{list-style:none;padding:0;margin:0;display:flex;gap:6px} li{width:42px;height:42px;background:#ccc;display:flex;align-items:center;justify-content:center} li:first-child{background:#e74c3c} li:last-child{background:#3498db} li:nth-child(3n+2){border-radius:50%} li:nth-child(even){color:#fff} li:nth-child(5){background:#2ecc71} li:nth-last-child(2){background:#f1c40f} li:not(:first-child):not(.x):nth-child(-n+4){outline:3px solid #222} .r{margin-top:20px;display:flex;gap:10px} .r > *{padding:8px 14px;background:#fff;font-style:normal;font-weight:400} .r b:nth-of-type(2){background:#e67e22} .r i:last-of-type{background:#9b59b6} .r :is(b,i):not(.z){border:2px solid #222} .r .z:only-of-type{background:red} .s{margin-top:16px} .s p{margin:4px 0;padding:6px;background:#ddd} .s p:empty{height:14px;background:#c0392b} section{margin-top:8px} section:has(em){background:#ffe08a} h3{margin:0;font-size:18px;display:inline} :where(section) h3{color:#666}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:20px\"><ul><li>1</li><li>2</li><li>3</li><li>4</li><li>5</li><li>6</li><li>7</li><li>8</li><li>9</li><li>10</li><li>11</li><li>12</li></ul><div class=\"r\"><b>a</b><i>b</i><b>c</b><i>d</i><b class=\"z\">e</b></div><div class=\"s\"><p></p><p>only</p></div><section><h3>has</h3><em>x</em></section><section><h3>has not</h3></section></div>"
+},
+{
+"id": "pseudo",
+"name": "html",
+"html": "<style>.tag{display:inline-block;position:relative;padding:8px 16px;background:#fff} .tag::before{content:\"\";position:absolute;left:0;top:0;bottom:0;width:6px;background:#c0392b} .tag::after{content:\"new\";margin-left:10px;font-size:14px;background:#2ecc71;color:#fff;padding:2px 8px;border-radius:99px} .q::before{content:open-quote;font-size:40px;color:#8e44ad} .q::after{content:close-quote} .q{quotes:\"«\" \"»\";margin:14px 0} .steps{counter-reset:s;list-style:none;padding:0;margin:0} .steps li{counter-increment:s;margin:6px 0} .steps li::before{content:counter(s) \". \" ;font-weight:800;color:#2980b9;margin-right:6px} .at::after{content:\" (\" attr(data-n) \")\";color:#888} .ring{position:absolute;right:40px;top:40px;width:120px;height:120px;border-radius:50%;background:#3498db} .ring:before,.ring:after{content:\"\";position:absolute;inset:16px;border:4px solid #fff;border-radius:inherit} .ring:after{inset:34px;background:#fff}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:22px\"><div class=\"tag\">Label</div><p class=\"q\">A quoted line</p><ol class=\"steps\"><li>First</li><li>Second</li><li>Third</li></ol><a data-n=\"42\" class=\"at\">Count</a><div class=\"ring\"></div></div>"
+},
+{
+"id": "cascade",
+"name": "html",
+"html": "<style>@layer base, comp; @layer comp{.lay{background:#3498db;color:#fff}} @layer base{.lay{background:#e74c3c;padding:30px}.strong{border-color:#c0392b !important}} .x{background:#ddd;padding:14px;color:#222} div.x.y{background:#f1c40f} #a{background:#e67e22} .x{background:#bbb} .y{color:#c0392b !important} #a{color:#000} .u{color:#8e44ad;border:4px solid} .u span{color:inherit;background:initial} .lay{border:4px solid #222} .strong{font-weight:800;border-color:#0a0} .x{font-weight:inherit}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:24px;display:grid;grid-template-columns:1fr 1fr;gap:14px\"><div id=\"a\" class=\"x y\">one</div><div class=\"x y\" style=\"background:#2ecc71\">two</div><div class=\"x\" style=\"color:#fff !important\">three</div><div class=\"x u\"><span>four</span></div><div class=\"lay\">five</div><div class=\"lay strong\">six</div></div>"
+},
+{
+"id": "vars",
+"name": "html",
+"html": "<style>:root{--c:#2980b9;--pad:14px;--r:calc(var(--pad) / 2);--shadow:0 6px 14px rgba(0,0,0,.3)} .k{--edge:4px solid var(--c);background:#fff;border:var(--edge);padding:var(--pad);border-radius:var(--r);margin-bottom:12px;color:var(--c);box-shadow:var(--shadow)} .alt{--c:#c0392b;--shadow:none} .bar{height:20px;background:linear-gradient(90deg,var(--c) var(--p),#ddd var(--p))} .fall{color:var(--nope,var(--also,#16a085));margin-top:var(--missing,12px);width:calc(var(--pad)*10 + 20%);background:#fff}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:24px\"><div class=\"k\">main</div><div class=\"k alt\">alt</div><div class=\"k\" style=\"--c:#8e44ad;--pad:30px\">inline</div><div class=\"bar\" style=\"--p:65%\"></div><div class=\"fall\">fallback</div></div>"
+},
+{
+"id": "math",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:20px\"><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:min(300px,50%)\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:max(120px,20%)\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:clamp(100px,90%,420px)\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:calc(100% - (40px + 10%) * 2)\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:calc(min(400px,100%) / 2 + 3em)\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:calc(1px * 3 * 40)\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:max(10rem,min(50vw,280px))\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:calc(200px * cos(60deg))\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:round(up,133px,50px)\"></div><div style=\"height:22px;margin-bottom:8px;background:#3498db;width:calc(100% * 1/3)\"></div></div>"
+},
+{
+"id": "colors",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;display:flex;flex-wrap:wrap;gap:10px\"><div style=\"width:88px;height:66px;background:oklch(0.7 0.15 150)\"></div><div style=\"width:88px;height:66px;background:oklch(62.3% .214 259.815)\"></div><div style=\"width:88px;height:66px;background:oklab(.6 .1 -.1)\"></div><div style=\"width:88px;height:66px;background:lab(50% 40 59.5)\"></div><div style=\"width:88px;height:66px;background:lch(52% 58 28)\"></div><div style=\"width:88px;height:66px;background:hsl(200 80% 50%)\"></div><div style=\"width:88px;height:66px;background:hsl(200deg 80% 50% / .5)\"></div><div style=\"width:88px;height:66px;background:hwb(320 10% 20%)\"></div><div style=\"width:88px;height:66px;background:rgb(255 99 71)\"></div><div style=\"width:88px;height:66px;background:rgb(255 99 71 / 40%)\"></div><div style=\"width:88px;height:66px;background:rgba(20%,60%,40%,.8)\"></div><div style=\"width:88px;height:66px;background:color-mix(in srgb,#f00,#00f)\"></div><div style=\"width:88px;height:66px;background:color-mix(in oklab,#2255cc 30%,white)\"></div><div style=\"width:88px;height:66px;background:color-mix(in oklab,#e74c3c 50%,transparent)\"></div><div style=\"width:88px;height:66px;background:color-mix(in hsl,red,lime 70%)\"></div><div style=\"width:88px;height:66px;background:color(srgb 1 .5 0)\"></div><div style=\"width:88px;height:66px;background:color(display-p3 .3 .7 .4)\"></div><div style=\"width:88px;height:66px;background:rebeccapurple\"></div><div style=\"width:88px;height:66px;background:#0a08\"></div><div style=\"width:88px;height:66px;background:#3498dbcc\"></div><div style=\"width:88px;height:66px;background:rgb(from #3498db r g b / .4)\"></div><div style=\"width:88px;height:66px;background:oklch(from #e67e22 calc(l - .2) c h)\"></div><div style=\"width:88px;height:66px;background:hsl(from teal h s 70%)\"></div><div style=\"width:88px;height:66px;background:color-mix(in oklch,gold,deepskyblue)\"></div></div>"
+},
+{
+"id": "grad-space",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;display:flex;flex-direction:column;gap:8px;justify-content:center\"><div style=\"height:44px;background:linear-gradient(to right in oklab,#f00,#00f)\"></div><div style=\"height:44px;background:linear-gradient(in oklch 90deg,#e74c3c,#3498db)\"></div><div style=\"height:44px;background:linear-gradient(90deg,oklch(.7 .2 30),oklch(.7 .2 250))\"></div><div style=\"height:44px;background:linear-gradient(90deg in oklch longer hue,red,lime)\"></div><div style=\"height:44px;background:linear-gradient(90deg,#000,30%,#fff)\"></div><div style=\"height:44px;background:linear-gradient(90deg,#2ecc71 20% 40%,transparent 60%,#8e44ad)\"></div><div style=\"height:44px;background:conic-gradient(in oklab,#ff0,#08f,#ff0)\"></div></div>"
+},
+{
+"id": "nesting",
+"name": "html",
+"html": "<style>.box{background:#fff;padding:14px;margin-bottom:12px;& p{margin:0;color:#c0392b} &.wide{background:#ffe08a} span{padding:4px 12px;background:#ddd;&.on{background:#2ecc71}} > p{font-weight:800} @media (min-width:600px){border-left:8px solid #2980b9} :where(& > :not(:last-child)){letter-spacing:1px}} @media (max-width:500px){.box{display:none}} @media (min-width:640px) and (orientation:landscape){.narrow{color:#8e44ad}} @media print, (width >= 900px){.narrow{display:none}} @supports (display:grid) and (not (display:madeup)){.sup{background:#16a085;color:#fff;padding:10px}} @supports not (color:oklch(0 0 0)){.sup{display:none}}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:22px\"><div class=\"box\"><p>Inside</p><span class=\"on\">On</span><span>Off</span></div><div class=\"box wide\"><p>Wide</p></div><div class=\"narrow\">hidden by media</div><div class=\"sup\">supports</div></div>"
+},
+{
+"id": "escapes",
+"name": "html",
+"html": "<style>.w-1\\/2{width:50%;background:#fff} .p-\\[14px\\]{padding:14px} .hover\\:bg-red:hover{background:red} @media (width>=40rem){.md\\:flex{display:flex;justify-content:flex-end}} .top-0\\.5{margin-top:20px} .text-\\[\\#c0392b\\]{color:#c0392b}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:26px\"><div class=\"w-1/2 p-[14px] hover:bg-red md:flex\">half</div><div class=\"top-0.5 text-[#c0392b]\">arb</div></div>"
+},
+{
+"id": "font-face",
+"name": "html",
+"html": "<style>@font-face{font-family:\"Brand\";src:url(sans.ttf) format(\"truetype\");font-weight:100 900}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px\"><p style=\"font:32px Brand\">Brand face regular</p><p style=\"font:800 32px Brand\">Brand face heavy</p><p style=\"font:32px Other,Brand\">Falls through</p></div>"
+},
+{
+"id": "keywords",
+"name": "html",
+"html": "<style>.p{color:#c0392b;border:3px solid #222;padding:12px;background:#fff} .p div{background:#ddd;margin:6px} .p .a{border:inherit;padding:inherit} .p .b{color:initial;background:initial} .p .c{color:unset;background:unset} button{all:unset;color:#2980b9;font-weight:800}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:22px\"><div class=\"p\"><div class=\"a\">inherit</div><div class=\"b\">initial</div><div class=\"c\">unset</div><button>Button</button></div></div>"
+}
+]

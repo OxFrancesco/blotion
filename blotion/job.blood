@@ -9,7 +9,7 @@ enum Mode { Plan, Work, Still, Studio, Done }
 @derive(Copy)
 struct Stretch { from: u64, to: u64, cost: u64 }
 
-/// Asks for one frame after another until the video is done. Behind it is a dry run, then a worker per share of the cores.
+/// Asks for one frame after another until the video is done. Behind it is a dry run, then workers that draw, one encoder and one reader.
 pub struct Job { pub video: Video, cli: Cli, mode: Mode, n: u64, first: u64, last: u64, going: bool, keys: Vec<u64>, cues: Vec<Vec<Cue>>, sounds: Vec<Heard>, plan: Vec<Stretch>, turn: u64, shared: i64, enc: i64, lined: bool, dir: str, small: Vec<Frame>, desk: Desk }
 
 /// Starts one of several videos that a program holds: the one `--comp` names, or the first. `Job.video.name` says which.
@@ -48,6 +48,18 @@ pub fn Cli.start(move c: Cli, move v: Video) -> Job needs { Native, std.sys.Stdi
     Job { video: move v, cli: move c, mode: move mode, n: first, first, last, going: false, keys: [], cues: [], sounds: [], plan: [], turn: 0, shared: 0, enc: 0, lined: false, dir: "", small: [], desk: Desk { asked: .None, sound: [], ready: false } }
 }
 
+/// The numbers of the frames that will be asked for, so a program can get them ready first. All of them for a preview, none for `info`.
+pub fn Job.wanted(j: Job) -> Vec<u64> {
+    let o: Vec<u64> = []
+    if j.mode is .Done { return o }
+    if j.mode is .Still { o.push(j.cli.at); return o }
+    let n = j.first
+    while n < j.last { o.push(n); n += if j.mode is .Studio { 1 } else { j.cli.every } }
+    o
+}
+/// How many workers to use for that, as `--concurrency` says.
+pub fn Job.hands(j: Job) -> u64 needs { Native } { if j.cli.jobs > 0 { j.cli.jobs } else { Native.cores().to_u64() } }
+
 /// The frame to draw on. See-through when the output keeps transparency.
 pub fn Job.frame(j: Job) -> Frame {
     let glass = j.cli.clear || j.cli.pixels.starts_with("yuva")
@@ -59,6 +71,11 @@ pub fn Job.frame(j: Job) -> Frame {
 
 /// The number of the next frame to draw on `f`, or `.None` when everything is done.
 pub fn Job.next(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio, std.sys.Fs } fails { Refused } {
+    let r = j.advance(mut f)?
+    if r is .Some(n) { f.now = n.to_f64() / j.video.fps.to_f64() }
+    r
+}
+fn Job.advance(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio, std.sys.Fs } fails { Refused } {
     if j.mode is .Plan {
         if j.going { j.take_notes(mut f); j.n += j.cli.every }
         j.going = true

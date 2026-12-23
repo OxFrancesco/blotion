@@ -5,20 +5,20 @@ Remotion's public API, package by package, and what Blotion has for it. Listed f
 - **Ported**: works and is tested or shown in an example.
 - **Partly**: works, with the limits in the note.
 - **Planned**: possible, not done.
-- **No**: needs a browser, React or JavaScript, which Blood doesn't have. The note gives the nearest thing.
+- **No**: needs a browser. The note gives the nearest thing.
 - **Not needed**: solves a problem Blotion doesn't have.
 
 "Tested against Remotion" means the unit tests hold numbers recorded from Remotion 4.0.550.
 
 ## The big difference
 
-Remotion shows a web page in Chrome for every frame. Blotion has no browser and no React: a program is written in Blood. You can write a frame as HTML and CSS, which Blotion's own engine lays out and paints, or draw it with functions. JavaScript libraries don't run.
+Remotion shows a web page in Chrome for every frame. Blotion has no browser. A program is written in Blood, or it's a React project made for Remotion, whose JavaScript runs in a small engine: see [React projects](#react-projects). The other tables are about programs in Blood. You can write a frame as HTML and CSS, which Blotion's own engine lays out and paints, or draw it with functions.
 
 "Scored" means a tool in `bench` draws the same thing with Remotion and with Blotion and compares the pictures. A score is SSIM: 1 is identical, and 0.98 is hard to see.
 
 | Scored against Remotion 4.0.550 | Cases at 0.98 or better | Mean |
 |---|---|---|
-| HTML and CSS pages, against Chrome | 35 of 35 | 0.997 |
+| HTML, CSS and SVG pages, against Chrome | 135 of 135 | 0.997 |
 | Lottie, against lottie-web | 85 of 85 | 0.997 |
 | Transitions | 72 of 76 | 0.989 |
 | Colour effects | 65 of 72 | 0.971 |
@@ -69,25 +69,82 @@ Most of what falls short is noise. Paper, contour lines, white noise, shatter, s
 | `createEffect()` | Ported | `Frame.bend` for moving pixels, or draw into `Frame.px` after `Frame.custom` |
 | `useCurrentScale()`, `usePixelDensity()`, `InteractivitySchema` | No | |
 
+## React projects
+
+`./blotion.sh react src/index.tsx render out.mp4` runs a project written for Remotion. `remotion` and `@remotion/*` are replaced by our own implementation, in `react/shim`, written from Remotion's documentation and measured on its output. Everything else in the project stays as it is.
+
+| Part | Status | Notes |
+|---|---|---|
+| Function and class components, hooks, context, refs, portals, `lazy`, Suspense | Ported | The project's own React, 18 or later, or ours (19). Tried with 19. The page stays up between frames, as in Remotion |
+| `Composition`, `Still`, `Folder`, `calculateMetadata`, `getInputProps`, `defaultProps`, `delayRender` | Ported | A fraction in `fps` is rounded, with a warning |
+| `Sequence`, `Series`, `Loop`, `Freeze`, `interpolate`, `interpolateColors`, `spring`, `Easing`, `random` | Ported | Numbers checked against Remotion's. `premountFor` does nothing |
+| `Img`, `Video`, `OffthreadVideo`, `Audio`, `AnimatedImage`, `@remotion/media` | Ported | Trims, speed, loops, `volume` as a number or a function, `toneFrequency`, `onVideoFrame`. For style sheets a video is always a `<video>`, where Remotion also uses `<img>` and `<canvas>`, so rules for those tags may size it differently |
+| `transitions` | Ported | Fade, slide, wipe, flip, clock wipe, iris and custom ones are styles. The others use Blotion's own transitions, over black |
+| `paths`, `shapes`, `noise`, `captions`, `layout-utils`, `media-utils`, `animation-utils`, `motion-blur`, `google-fonts` | Ported | Paths, shapes, noise, captions and audio spectra are checked against 185 recorded values |
+| `gif`, `lottie`, `effects` | Ported | Drawn by Blotion, with the limits given for them below. Four scenes scored |
+| `fonts`, `animated-emoji`, `rounded-text-box`, `light-leaks`, `starburst`, `zod-types`, `preload` | Partly | Written from the documentation, not compared yet |
+| Style sheets, CSS modules, Tailwind 3 and 4 | Ported | Selectors, layers, media queries, variables, `oklch()`, `color-mix()`, `::before` and `::after`. Sass and Less are written but not tried |
+| `<canvas>` 2D | Ported | Drawn with Blotion's paths. Reading pixels back works, and is slow |
+| WebGL 1 and 2, three.js, `@remotion/three` | Partly | OpenGL ES 3 from Mesa, in software without a graphics card. No transform feedback |
+| `fetch`, `FontFace`, `Intl`, `getBoundingClientRect`, timers, streams | Partly | Pages and files are fetched once and kept. `Intl` knows English, and the numbers and dates of six more languages. Timers follow the frame, never the clock |
+| Time zones other than UTC, `element.animate()` | No | |
+| `rive`, `skia` | No | Both are WebAssembly programs, and QuickJS-ng has no WebAssembly |
+| Mapbox and MapLibre | No | They need Web Workers |
+| Web Workers, Web Audio, `<IFrame>`, `player` | No | |
+
+Scored against Remotion 4.0.550 with [`bench/react/stills.mjs`](bench/react/stills.mjs), on 23 December 2026:
+
+| Project | Videos | Mean | Lowest | What differs |
+|---|---|---|---|---|
+| `template-three` | 1 | 1.000 | 1.000 | |
+| `Mockoops`, three projects | 5 | 0.984 | 0.926 | `<br>` straight inside a flex box takes no room |
+| `remotion-studio-monorepo`, 3D | 2 | 0.991 | 0.990 | |
+| `claude-remotion-skill` | 5 | 0.993 | 0.991 | |
+| `claude-faceless-shorts-creator` | 4 | 0.996 | 0.995 | |
+| `SwiftClip`, Tailwind 3 | 7 | 0.992 | 0.984 | |
+| `weilanx-claude-videos`, in Chinese | 4 | 0.987 | 0.986 | |
+| `shortvid.io` | 5 | 0.989 | 0.964 | |
+| `animation-styles`, hand-drawn | 7 | 0.831 | 0.586 | Grain from `feTurbulence` in other places, crayon a little less bright |
+| The lab, libraries and features | 58 | 0.993 | 0.882 | `cube()` at 1280 × 720 folds differently: 0.65 at its middle. Footage without a width sits in another box in three scenes |
+
+Sound was compared too: a talk 1.000, loops 0.997, and a changing volume with a clip at 1.25 times the speed 0.93 as correlation. Volumes follow the same curve, about a frame earlier.
+
 ## HTML and CSS
 
 `f.html(mut web, "<div style='…'>…</div>")?` draws a page over the frame, and `Frame.html_in` in a box of it. Keep one `Web` for the whole video and name the fonts it may use with `Web.font`. Styles can be written as in CSS or as in React (`backgroundColor`). `html_text` makes any text safe to put in. `Web.measure` gives the size of a block before it's drawn.
 
+`Web.style(css)` adds a style sheet that every page follows, such as the one Tailwind makes. CSS animations, transitions and SVG's `<animate>` are drawn at the frame's own second. Set `Web.time` for another one, or `--blotion-start: 2s` on an element to count its animations, and those inside it, from there.
+
+Test pages are in `bench/match/cases`: `html`, `css`, `text`, `layout`, `paint`, `svg`, `motion`, `tailwind` and `more`.
+
 | CSS | Status | Notes |
 |---|---|---|
-| Block, inline and inline-block layout, margins that join, padding, borders, `calc()`, `%`, `em`, `rem`, `vw`, `vh` | Ported | `box-sizing` is `border-box`, as in Remotion |
-| Flexbox | Ported | Grow, shrink, basis, wrap, gaps, order, all alignments, auto margins, baseline |
-| Grid | Partly | Columns and rows in px, %, `fr`, `auto` and `repeat()`, gaps and spans. No named areas or placement by line number |
-| `position`, `inset`, `z-index` | Partly | Children of elements that make no layer of their own are ordered with that element |
-| Text | Ported | Wrapping, mixed styles in one line, `text-align`, `white-space`, `line-height`, `letter-spacing`, `text-transform`, underline, `vertical-align`, stroke, shadows, gradient text. Falls back to another font or a colour emoji where a font has no letter |
-| Backgrounds | Ported | Colours, pictures (`cover`, `contain`, sizes, tiles) and `linear-`, `radial-`, `conic-` and `repeating-` gradients, several at once |
-| `border-radius`, `box-shadow`, `outline`, `overflow: hidden`, `opacity`, `object-fit` | Ported | Borders are always solid lines |
-| `transform`, `transform-origin`, `perspective` | Ported | 2D and 3D. No `preserve-3d`: each element is flat |
-| `filter`, `backdrop-filter`, `mix-blend-mode`, `clip-path`, `mask-image` | Ported | All 17 blend modes. `mask-size` and `mask-position` aren't read |
-| `<img>`, `<video at="1.5">`, `<svg>` | Ported | `at` is the second of the video to show |
-| `<style>` | Partly | Tags, `.class`, `#id` and `*`, one at a time. No nested selectors |
-| CSS animations and transitions, media queries, variables, floats, tables, columns, Tailwind, SCSS | No | Work out values for each frame, as Remotion asks you to |
-| SVG | Ported | Every shape, `g`, `use`, `symbol`, text with `tspan`, gradients, masks, clip paths, dashes, `pathLength`, blurs and drop shadows. No patterns, markers or text on a path |
+| Selectors | Ported | Descendants, children, siblings, lists, several classes, attributes, `:nth-child()` and its family, `:not()`, `:is()`, `:where()`, `:has()`, `:empty`, nesting with `&`. `:hover`, `:focus` and the like never match |
+| `::before`, `::after`, `::marker`, `::first-letter`, `::placeholder` | Ported | `content` with text, `attr()`, counters, quotes and pictures. No `::first-line` |
+| Cascade | Ported | Specificity, order, `!important`, `@layer`, `inherit`, `initial`, `unset`, `all`. `revert` acts as `unset` |
+| Variables | Ported | `var()` with fallbacks, `@property`, and registered variables in animations |
+| `@media`, `@supports`, `@container` | Ported | For the size of the frame or of the container. `@container` lays the page out twice |
+| `@keyframes`, `animation`, `@starting-style` with `transition` | Ported | At one moment, so any frame can be drawn alone. A `transition` without `@starting-style` shows its end at once. No `animation-composition` |
+| `@font-face` | Ported | Font files on disk, WOFF and WOFF2 too when the system's FreeType reads them. Nothing is downloaded |
+| Tailwind | Ported | Scored with the CSS that Tailwind 4 and 3 really make |
+| Values | Ported | `calc()`, `min()`, `max()`, `clamp()`, `round()`, trigonometry, every unit. When both sides of `min()` or `max()` hold a percentage, the page's width decides which is smaller |
+| Colours | Ported | `rgb`, `hsl`, `hwb`, `lab`, `lch`, `oklab`, `oklch`, `color()`, `color-mix()`, colours made from others, `light-dark()` as light. All end up in BT.709, so what a screen can't show is cut off |
+| Blocks, margins that join, floats, `clear`, `aspect-ratio`, logical properties | Ported | `box-sizing` is `border-box`, as in Remotion. No `shape-outside` |
+| Flexbox | Ported | |
+| Grid | Ported | Lines, names, areas, `minmax`, `auto-fill`, `auto-fit`, `fit-content`, dense flow, subgrid, all alignments. `align-items: baseline` acts as `start`, and what a subgrid holds doesn't widen its parent's tracks |
+| Tables | Ported | Fixed and automatic widths, spans, captions, collapsed borders. When collapsed borders differ, the wider one wins and no other rule counts |
+| Columns | Ported | Balanced, with rules and `break-inside`. No `column-span: all` |
+| Lists | Ported | Markers inside and outside, counters. No `list-style-image` |
+| `position`, `z-index`, stacking contexts | Ported | The order the specification gives. `sticky` stands where it is, because a video doesn't scroll |
+| Text | Ported | Wrapping, `text-overflow`, `line-clamp`, `text-wrap`, `overflow-wrap`, `word-break`, soft hyphens, indents, tabs, spacing, `text-align-last`, decorations of every style with gaps for letters, small capitals, font features and axes, strokes, shadows, gradient text, fallback fonts and emoji. `hyphens: auto` has no dictionary, `text-wrap: pretty` is our own idea of it |
+| Right to left, and lines that run both ways | Ported | Unicode's algorithm, with `<bdi>` and `dir` |
+| `writing-mode`, `text-orientation` | Ported | |
+| Backgrounds and masks | Ported | Several layers, `size`, `position`, `repeat`, `origin`, `clip`, `blend-mode`, `mask-composite`, gradients through any colour space, `data:` pictures. No `background-attachment: fixed`, `image-set()` or `cross-fade()` |
+| Borders, `outline`, `border-image`, `box-shadow` | Ported | Every style, one for each side, elliptical corners. `border-image` always stretches |
+| `transform`, `perspective`, `preserve-3d`, `backface-visibility` | Ported | Planes are cut where they go through each other |
+| `filter`, `backdrop-filter`, `mix-blend-mode`, `clip-path` | Ported | Also `url(#id)` of a filter, clip or mask in the page. `backdrop-filter` isn't drawn on something that's turned. No `path()` with units or `shape()` |
+| `<img>`, `<video at="1.5">`, `<svg>`, buttons and fields | Ported | `at` is the second of the video to show. SVG files work as pictures |
+| SVG | Ported | Every shape, `use`, `symbol`, nested drawings, gradients, patterns, markers, masks, clips, dashes, text on a path, `<foreignObject>`, `<animate>`, blend modes, and all filter steps but `feImage`. The page's style sheets reach inside |
 
 The same things exist as functions, which are a little quicker: `Look`, `Matrix`, `Tone`, `Frame.frost`, `shadow`, `linear_gradient`, `Frame.mask` and so on.
 
@@ -111,7 +168,7 @@ Colour is kept at half resolution both ways, as in the finished H.264 file. Thin
 | `motion-blur`: `<CameraMotionBlur>` | Ported | `Frame.expose`, `Exposure.add`, `Exposure.develop` |
 | `motion-blur`: `<Trail>` | Ported | Draw earlier moments first, fainter |
 | `effects`: all 90 or so | Ported | `Sheet.effect(name, options)` takes Remotion's names, options and defaults, on what's been drawn so far: `let s = f.sheet(); s.effect("halftone", o); f.lay_sheet(s)`. Scores are above. Quicker versions of the common ones, with their own maths, are `Frame.tone`, `Frame.blur`, `Frame.grain`, `Frame.vignette` and others in `effect.blood` |
-| `luts` | Partly | `Lut.parse` reads any `.cube` file. The 12 ready-made looks are Remotion's own files and aren't included |
+| `luts` | Ported | `look("golden-hour")` and eleven more, made for Blotion from formulas: [see them all](docs/looks.jpg). Remotion's own 12 files aren't included. `grade` makes a look from a function. `Lut.parse` reads any `.cube` file, in one or three dimensions and with a domain, and says what's wrong with a broken one. Use them with `Frame.lut(table, strength)`, or `Sheet.effect("lut", {"look": "neon", "strength": 0.5})` |
 | `light-leaks`, `starburst` | Ported | `Frame.light_leak`, `starburst` |
 | `rough-notation` | Ported | `rough` for all seven marks. The lines wobble in their own way |
 | `rounded-text-box` | Ported | `text_box` |
@@ -119,7 +176,7 @@ Colour is kept at half resolution both ways, as in the finished H.264 file. Thin
 | `gif` | Ported | GIFs play through `Frame.video` |
 | `animated-emoji` | Ported | `./blotion.sh emoji 🔥 fire.json` fetches it as a Lottie file. `Setter.emoji` draws still ones from a font |
 | `lottie`: `<Lottie>`, `getLottieMetadata` | Partly | `Lottie.load` or `Lottie.parse`, `Frame.lottie`, `Lottie.metadata`. Its own player, scored against lottie-web by `bench/lottie`. `playbackRate`, `direction` and `loop` are in `Lottie.play` and pick the frames Remotion picks. Remotion shows one of the file's frames on every frame of the video, whatever its frame rate: pass `frame / fps` of the Lottie for that. `assetsPath` is `Lottie.assets`, and text needs its font from `Lottie.font` unless the file holds the letters. For a changing speed, work out the seconds yourself. Not there: expressions other than a plain `loopOut()`, offset paths, perspective, slots and layer styles |
-| `three`, `rive`, `skia`, `gsap`, `maps`, `mac-cursors` | No | JavaScript and WebGL libraries. Render 3D elsewhere, such as in Blender, and bring in the frames as video |
+| `three`, `gsap`, `rive`, `skia`, `maps`, `mac-cursors` | No | JavaScript libraries. `three` and `gsap` run in [React projects](#react-projects). In Blood, render 3D elsewhere and bring in the frames as video |
 
 ## Text, captions and sound
 
@@ -128,7 +185,7 @@ Colour is kept at half resolution both ways, as in the finished H.264 file. Thin
 | `layout-utils`: `measureText`, `fitText`, `fillTextBox`, `fitTextOnNLines` | Ported | `Setter.width`, `fit`, `wrap`, `fit_lines` |
 | `google-fonts`, `fonts` | Ported | `./blotion.sh font "Inter" 600`, then `Setter.font`. Variable fonts work, with `Font.weight` |
 | Font fallback inside a line, emoji inside text | Ported | In `Frame.html`. `Setter` uses one font for each line |
-| Right-to-left and complex scripts | Partly | HarfBuzz shapes them. Lines that mix directions aren't reordered |
+| Right-to-left and complex scripts | Ported | In `Frame.html`. `Setter` shapes them but leaves the order of a line to you |
 | `captions`: `Caption`, `createTikTokStyleCaptions`, `parseSrt`, `parseVtt`, `serializeSrt`, `serializeVtt` | Ported | `caption.blood`, reading and writing the same JSON. Tested against Remotion |
 | Showing captions | Ported | `Setter.captions` and `Frame.captions`: word highlight, plate, outline, shadow, pop. Remotion leaves this to you |
 | `openai-whisper`, `elevenlabs` | Ported | `captions_from_words` |
@@ -146,6 +203,7 @@ Colour is kept at half resolution both ways, as in the finished H.264 file. Thin
 | `--sequence`, `--image-format`, `--jpeg-quality` | Ported | `sequence FOLDER`, PNG, JPEG or WebP |
 | `--codec` | Ported | H.264, H.265, VP8, VP9, AV1, ProRes, GIF, and WAV, MP3, M4A or FLAC for sound alone |
 | Transparent video | Ported | `--transparent` with WebM, ProRes 4444, PNG or WebP |
+| `--encoders`, `--threads` | Blotion's own | One encoder serves all workers, which keeps memory low. `--encoders 2` makes videos that are quick to draw about a third faster, for about 190 MB more at Full HD |
 | `--frames`, `--every-nth-frame`, `--scale`, `--crf`, `--x264-preset`, `--pixel-format`, `--muted`, `--audio-codec`, `--audio-bitrate`, `--concurrency`, `--props` | Ported | Same names. `--scale` above 1 enlarges, it doesn't draw sharper |
 | `--video-bitrate`, `--gop`, `--max-rate`, `--buffer-size`, `--prores-profile`, `--sample-rate`, `--enforce-audio-track`, `--image-sequence-pattern` | Ported | Same names. `--encoder-options` takes anything else, in ffmpeg's own words |
 | `--width`, `--height`, `--fps`, `--duration` | Ported | They replace what the program says, which reads them back from `Job.video` |

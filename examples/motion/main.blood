@@ -1,0 +1,43 @@
+namespace motion
+
+// Everything moves by CSS alone: Blotion draws the animations at each frame's own second. Tailwind's output goes in the same way.
+
+const CSS: str = """
+:root { --ink: #14161e; --a: #ff5f6d; --b: #4facfe }
+@property --turn { syntax: "<angle>"; inherits: false; initial-value: 0deg }
+@keyframes rise { from { opacity: 0; transform: translateY(60px) } }
+@keyframes turn { to { --turn: 360deg } }
+@keyframes draw { to { stroke-dashoffset: 0 } }
+@keyframes beat { 50% { scale: 1.12 } }
+.page { position: absolute; inset: 0; display: grid; grid-template-columns: 1.2fr 1fr; align-items: center; gap: 60px; padding: 90px; background: var(--ink); color: #fff; font-family: Text }
+h1 { margin: 0; font-size: 96px; line-height: 1; letter-spacing: -.04em; text-wrap: balance; & em { font-style: normal; color: transparent; background: linear-gradient(90deg in oklch, var(--a), var(--b)); background-clip: text } }
+.words > * { animation: rise .8s cubic-bezier(.2, .8, .2, 1) both }
+.words > :nth-child(2) { animation-delay: .25s }
+.words > :nth-child(3) { animation-delay: .5s }
+p { font-size: 30px; line-height: 1.5; color: color-mix(in oklab, white 65%, transparent) }
+ul { display: flex; gap: 14px; padding: 0; margin: 40px 0 0; list-style: none; & li { padding: 10px 22px; border-radius: 99px; font-size: 22px; border: 2px solid rgb(255 255 255 / 20%) } & li:first-child { background: var(--a); border-color: transparent; animation: beat 1s .9s ease-in-out infinite } }
+.card { position: relative; aspect-ratio: 1; border-radius: 48px; padding: 6px; background: conic-gradient(from var(--turn), var(--a), #ffc371, var(--b), var(--a)); animation: turn 3s linear infinite }
+.card svg { display: block; width: 100%; height: 100%; border-radius: 42px; background: #1c1f2a }
+.line { fill: none; stroke: var(--b); stroke-width: 10; stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.6s .4s ease-out both }
+"""
+
+const PAGE: str = """
+<div class="page"><div class="words"><h1>Motion from <em>plain CSS</em></h1><p>Keyframes, variables and gradients that turn, without a browser.</p><ul><li>Live</li><li>Grid</li><li>SVG</li></ul></div>
+<div class="card"><svg viewBox="0 0 400 400"><path d="M40 300H360M40 220H360M40 140H360" stroke="#2c3040" stroke-width="2"/><path class="line" pathLength="1" d="M40 300C90 280 120 180 170 200S250 260 280 160 330 90 360 80"/></svg></div></div>
+"""
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    if c.args.len() == 0 { fail blotion.Refused { why: "usage: motion render OUT.mp4 -- FONT.ttf" } }
+    let font = c.args[0].clone()
+    let j = c.start(blotion.Video { w: 1920, h: 1080, fps: 30, frames: 90 })?
+    let f = j.frame()
+    let web = blotion.Web.new()
+    web.font("Text", font, 0.0)?
+    web.style(CSS)
+    while j.next(mut f)? is .Some(_) { f.html(mut web, PAGE)? }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } { try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } } }
+}

@@ -1,0 +1,14 @@
+/// `react`: plays a Remotion project written in React. Its JavaScript runs in QuickJS-ng, and Blotion lays out and paints what React builds.
+/// `../setup.sh react` fetches the engine into quickjs/ (MIT). Programs that don't use this package don't link it.
+Package {
+    name: "react"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["rjs_*"]
+        linux: Link {
+            c_sources: ["js.c", "gl.c", "quickjs/quickjs-amalgam.c"]
+            c_flags: ["-std=gnu2x", "-O2", "-w", "-DQUICKJS_NG_BUILD", "-D_GNU_SOURCE"]
+            libs: ["avformat", "avcodec", "swscale", "avutil", "m", "pthread", "dl"]
+        }
+    }
+}

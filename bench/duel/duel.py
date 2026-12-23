@@ -60,9 +60,9 @@ def measure(cmd, cwd, limit=None, most=900):
         except OSError: time.sleep(0.05)
     return {"ok": p.returncode == 0 and not kills, "seconds": round(b - a, 3), "cpu": round(cpu["usage_usec"] / 1e6, 3), "held": top["held"], "peak": peak, "procs": top["procs"], "steal": round((s1 - s0) / max(1, t1 - t0), 4), "said": "" if p.returncode == 0 else text[-600:]}
 
-def blotion(scene, file, lean=False):
-    """`lean` uses a quarter of the cores as workers, for less memory."""
-    c, d = blotion_(scene, file); return ([*c[:3], "--jobs", str(max(1, cores // 4)), *c[3:]] if lean else c), d
+def blotion(scene, file, fast=False):
+    """`fast` gives light videos a second encoder, for more memory."""
+    c, d = blotion_(scene, file); return ([*c[:3], "--encoders", str(max(2, cores // 4)), *c[3:]] if fast else c), d
 
 def blotion_(scene, file):
     if scene in ("titles", "page"): return [f"{root}/out/{scene}", "render", file, "--", f"{clips}/bold.ttf"], root
@@ -111,12 +111,12 @@ def tune():
 
 def run(n):
     ready(); best = json.load(open(out + "/best.json")); log = open(out + "/runs.jsonl", "a"); random.seed(int(time.time()))
-    jobs = [(i, s, side) for i in range(n) for s in scenes for side in ("blotion", "blotion-lean", "remotion", "remotion-best")]
+    jobs = [(i, s, side) for i in range(n) for s in scenes for side in ("blotion", "blotion-fast", "remotion", "remotion-best")]
     # A new random order for every round, so that slow minutes on the machine hit everyone.
     for i in range(n):
         round_ = [j for j in jobs if j[0] == i]; random.shuffle(round_)
         for _, s, side in round_:
-            f = f"{out}/videos/{s}-{side}.mp4"; cmd = blotion(s, f, side == "blotion-lean") if side.startswith("blotion") else remotion(s, f, best[s] if side == "remotion-best" else {})
+            f = f"{out}/videos/{s}-{side}.mp4"; cmd = blotion(s, f, side == "blotion-fast") if side.startswith("blotion") else remotion(s, f, best[s] if side == "remotion-best" else {})
             r = one(side, s, *cmd, f); r["round"] = i; log.write(json.dumps(r) + "\n"); log.flush(); print(f"{i} {s:8} {side:14} {r['seconds']:8.2f} s {r['cpu']:8.1f} s cpu {r['held'] / 2**20:7.0f} MB {'' if r['ok'] else 'FAILED ' + r['said'][-160:]}", flush=True)
 
 def least():
@@ -148,12 +148,12 @@ def report():
     # Tuning can be fooled by a slow minute, so Blotion always meets whichever Remotion was faster in the real rounds.
     faster = {s: min(("remotion", "remotion-best"), key=lambda x: middle(get(s, x, "seconds") or [1e9])) for s in scenes}
     for title, key, unit, scale in (("Seconds", "seconds", "s", 1), ("Processor seconds", "cpu", "s", 1), ("Memory held at the peak", "held", "MB", 2**20)):
-        L += [f"**{title}** (middle, and least to most)", "", "| Scene | Blotion | Blotion, lean | Remotion as it comes | Remotion, tuned | The faster Remotion, divided by Blotion |", "|---|---|---|---|---|---|"]
+        L += [f"**{title}** (middle, and least to most)", "", "| Scene | Blotion | Blotion, more encoders | Remotion as it comes | Remotion, tuned | The faster Remotion, divided by Blotion |", "|---|---|---|---|---|---|"]
         for s in scenes:
-            v = {x: [q / scale for q in get(s, x, key)] for x in ("blotion", "blotion-lean", "remotion", "remotion-best")}
+            v = {x: [q / scale for q in get(s, x, key)] for x in ("blotion", "blotion-fast", "remotion", "remotion-best")}
             if not all(v.values()): continue
             d = (lambda x: f"{middle(x):.2f} ({min(x):.2f} to {max(x):.2f})") if scale == 1 else (lambda x: f"{middle(x):.0f} ({min(x):.0f} to {max(x):.0f})")
-            m, lo, hi = ratio(v["blotion"], v[faster[s]]); L.append(f"| {s} | {d(v['blotion'])} | {d(v['blotion-lean'])} | {d(v['remotion'])} | {d(v['remotion-best'])} | {m:.2f} ({lo:.2f} to {hi:.2f}) |")
+            m, lo, hi = ratio(v["blotion"], v[faster[s]]); L.append(f"| {s} | {d(v['blotion'])} | {d(v['blotion-fast'])} | {d(v['remotion'])} | {d(v['remotion-best'])} | {m:.2f} ({lo:.2f} to {hi:.2f}) |")
         L.append("")
     if os.path.exists(out + "/least.jsonl"):
         q = [json.loads(l) for l in open(out + "/least.jsonl")]; L += ["**Least memory it finishes in** (MB)", "", "| Scene | Blotion | Remotion at its best | Remotion, one page at a time |", "|---|---|---|---|"]

@@ -1,0 +1,8 @@
+@import "tailwindcss";
+:root { --brand: #3a7bdc; --gap: 24px; }
+.ticket { display: flex; gap: var(--gap); padding: 30px; border-radius: 20px; background: var(--brand); color: white; }
+.ticket > .cell:not(:last-child) { border-right: 2px solid rgba(255,255,255,.4); padding-right: var(--gap); }
+.ticket .cell:nth-child(2) { font-weight: 700; }
+.ticket.dark { --brand: #1a2133; }
+.tag::before { content: "# "; opacity: .5; }
+@media (min-width: 1000px) { .wide { letter-spacing: 6px; } }

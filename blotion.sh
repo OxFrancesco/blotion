@@ -7,11 +7,12 @@
 #   blotion.sh benchmark titles.main --runs 3 -- FONT.ttf
 #   blotion.sh font "Inter" 600 inter-600.ttf       (from Google Fonts)
 #   blotion.sh emoji 🔥 fire.json                    (an animated emoji as a Lottie file, by Google, CC BY 4.0)
+#   blotion.sh react src/index.tsx render out.mp4 --comp Main --props '{"title": "Hi"}'   (a Remotion project, written in React; also still, sequence, studio and info)
 #   blotion.sh whisper talk.wav talk.json base.en   (words with their times, as captions; builds whisper.cpp the first time)
 # Everything after ENTRY goes to the program, which can also be run by itself once it's built, from out/bin.
 set -euo pipefail
 die() { echo "blotion: $*" >&2; exit 1; }
-[ $# -ge 2 ] || { sed -n '2,11p' "$0" | cut -c3-; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,12p' "$0" | cut -c3-; exit 2; }
 verb=$1; entry=$2; shift 2
 if [ "$verb" = font ]; then
   weight=${1:-400}; out=${2:-$entry-$weight.ttf}
@@ -28,8 +29,33 @@ if [ "$verb" = emoji ]; then
 fi
 [ "$verb" != whisper ] || exec bash "$(dirname "$0")/tools/whisper.sh" "$entry" "$@"
 root=$(cd "$(dirname "$0")" && pwd); bin=$root/out/bin/$entry; mkdir -p "$root/out/bin"
+if [ "$verb" = react ]; then
+  # A project gets a folder of its own under out/react, with its bundle and what it fetched from the web.
+  # The player is only built when Blotion itself changed.
+  [ -s "$root/react/quickjs/quickjs-amalgam.c" ] && [ -d "$root/react/tools/node_modules" ] || die "React projects need a few more things: run ./setup.sh react"
+  src=$(realpath -e "$entry" 2>/dev/null) || die "there is no $entry"; [ $# -ge 1 ] || die "render, still, sequence, studio or info?"
+  what=$1; shift; dir=$root/out/react/$(basename "$(dirname "$(dirname "$src")")")-$(printf %s "$src" | cksum | cut -d' ' -f1); bin=$root/out/bin/react.main; mkdir -p "$dir"
+  mark=$(cd "$root" && cat blotion/*.blood blotion/native.c react/*.blood react/*.c react/quickjs/.version workspace.blood | cksum)
+  if [ "$(cat "$bin.mark" 2>/dev/null)" != "$mark" ] || ! [ -x "$bin" ]; then
+    echo "blotion: building the player, once" >&2; (cd "$root" && blood build react.main -o "$bin.new" >&2) || die "the player doesn't build"; mv -f "$bin.new" "$bin"; printf %s "$mark" > "$bin.mark"
+  fi
+  # Pictures of a run that was stopped half-way.
+  find "$dir/cache" -name 'px-*' -mmin +60 -delete 2>/dev/null || true
+  if [ "$what" = studio ]; then
+    node "$root/react/bundle.mjs" "$src" "$dir" --watch & watch=$!; pid=; key=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'); seen=
+    trap 'kill $watch ${pid:-} 2>/dev/null' EXIT; trap 'exit 0' INT TERM
+    while sleep 0.3; do
+      kill -0 "$watch" 2>/dev/null || die "the project doesn't bundle"
+      now=$(cat "$dir/stamp" 2>/dev/null || true); [ -n "$now" ] && [ "$now" != "$seen" ] || continue
+      [ -z "$pid" ] || { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+      seen=$now; BLOTION_KEY=$key "$bin" studio "$@" -- "$dir" & pid=$!
+    done
+  fi
+  node "$root/react/bundle.mjs" "$src" "$dir" || die "the project doesn't bundle"
+  verb=$what; set -- "$@" -- "$dir"; ready=1
+fi
 build() { (cd "$root" && blood build "$entry" -o "$bin.new" >&2) && mv -f "$bin.new" "$bin"; }
-build || die "$entry doesn't build"
+[ -n "${ready:-}" ] || build || die "$entry doesn't build"
 case $verb in
   render)
     out=${1:-}; [ -n "$out" ] || die "where to?"

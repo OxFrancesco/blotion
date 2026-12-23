@@ -24,22 +24,25 @@ const Clear = () => (
     <div style={{position: 'absolute', left: 310, top: 215, fontFamily: 'DejaVu Sans', fontWeight: 700, fontSize: 90, color: '#dc1f3a'}}>Star</div>
   </AbsoluteFill>
 );
-// A page of plain HTML, shown once its fonts and pictures are there.
-const Page = ({html}) => {
+// A page of plain HTML, shown once its fonts and pictures are there. `time` is the second its CSS and SVG animations are stopped at.
+const Page = ({html, time}) => {
   const [handle] = React.useState(() => delayRender());
   const ref = React.useRef(null);
   React.useEffect(() => { (async () => {
     for (const [name, file, range] of [['Inter', 'sans.ttf', '100 900'], ['Emoji', 'emoji.ttf', '400']]) document.fonts.add(await new FontFace(name, `url(${staticFile(file)})`, {weight: range}).load());
     await Promise.all([...ref.current.querySelectorAll('img')].map((i) => i.decode()));
     await Promise.all(['a.png', 'b.png', 'c.png'].map((f) => { const i = new Image(); i.src = staticFile(f); return i.decode(); }));
+    if (document.fonts.status !== 'loaded') await document.fonts.ready;
+    for (const a of document.getAnimations()) { if (a.playState !== 'paused') { a.pause(); a.currentTime = time * 1000; } }
+    for (const v of ref.current.querySelectorAll('svg')) { v.pauseAnimations(); v.setCurrentTime(time); }
     requestAnimationFrame(() => requestAnimationFrame(() => continueRender(handle)));
   })(); }, []);
-  const here = html.replace(/src="([abc]\.png)"/g, (_, f) => `src="${staticFile(f)}"`).replace(/url\(([abc]\.png)\)/g, (_, f) => `url(${staticFile(f)})`).replaceAll('font-family:Inter', 'font-family:Inter,Emoji');
+  const here = html.replace(/src="([abc]\.png)"/g, (_, f) => `src="${staticFile(f)}"`).replace(/url\(([abc]\.png)\)/g, (_, f) => `url(${staticFile(f)})`).replace(/url\((sans\.ttf)\)/g, (_, f) => `url(${staticFile(f)})`).replaceAll('font-family:Inter', 'font-family:Inter,Emoji');
   return <div ref={ref} style={{position: 'absolute', inset: 0}} dangerouslySetInnerHTML={{__html: here}} />;
 };
 registerRoot(() => (<>
   <Composition id="fx" component={Effect} width={640} height={360} fps={30} durationInFrames={60} defaultProps={{name: '', options: {}, src: 'a.png', bg: 'transparent'}} />
   <Composition id="tr" component={Change} width={640} height={360} fps={30} durationInFrames={40} defaultProps={{name: 'crosswarp', options: {}}} />
-  <Composition id="html" component={Page} width={640} height={360} fps={30} durationInFrames={1} defaultProps={{html: ''}} />
+  <Composition id="html" component={Page} width={640} height={360} fps={30} durationInFrames={1} defaultProps={{html: '', time: 0}} />
   <Composition id="clear" component={Clear} width={640} height={360} fps={30} durationInFrames={1} />
 </>));

@@ -1,0 +1,70 @@
+namespace blotion
+
+// Blend modes for layers that lie straight on the frame, pixel on pixel. Those that are turned or stretched go through `Frame.warp`,
+// which gives the same colours but works out where every pixel comes from.
+
+/// Blends a layer of the same grid, or says false when it doesn't lie straight. `part` is what was drawn on.
+@overflow(wrap)
+fn Frame.blend_layer(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8], part: Option<Place>, to: Place, look: Look) -> bool {
+    if look.matrix is .Some(_) || look.radius > 0.25 || to.w != w.to_f64() || to.h != h.to_f64() { return false }
+    let (x0, y0) = (std.f64.floor(to.x / 2.0) * 2.0, std.f64.floor(to.y / 2.0) * 2.0)
+    if x0 != to.x || y0 != to.y || x0 < 0.0 || y0 < 0.0 || x0 + to.w > f.w.to_f64() || y0 + to.h > f.h.to_f64() { return false }
+    let op = unit(look.opacity).to_f32()
+    if op <= 0.0 { return true }
+    // The box that can change, in pairs of pixels of the layer.
+    let r = Place { x: 0.0, y: 0.0, w: to.w, h: to.h }
+    if look.inside is .Some(q) {
+        for v in [q.x, q.y, q.w, q.h] { if std.f64.floor(v / 2.0) * 2.0 != v { return false } }
+        r = meet(.Some(r), 0.0, Place { x: q.x - x0, y: q.y - y0, w: q.w, h: q.h }, 0.0).0 ?? r
+    }
+    if part is .Some(q) { r = meet(.Some(r), 0.0, q, 0.0).0 ?? r }
+    if r.w <= 0.0 || r.h <= 0.0 { return true }
+    let (cx0, cy0) = ((r.x / 2.0).to_u64(), (r.y / 2.0).to_u64())
+    let (cx1, cy1) = (std.num.min(std.f64.ceil((r.x + r.w) / 2.0).to_u64(), w / 2), std.num.min(std.f64.ceil((r.y + r.h) / 2.0).to_u64(), h / 2))
+    let n = w * h
+    let (u0, v0) = (f.at_u(), f.at_v())
+    let (ox, oy) = (x0.to_u64(), y0.to_u64())
+    let glass = f.alpha.len() > 0
+    let mode = look.blend
+    let light = mode is .PlusLighter
+    for by in cy0..cy1 {
+        for bx in cx0..cx1 {
+            let s0 = by * 2 * w + bx * 2
+            // Nothing here on the layer: nothing changes.
+            if al.len > 0 && al[s0] == 0 && al[s0 + 1] == 0 && al[s0 + w] == 0 && al[s0 + w + 1] == 0 { continue }
+            let c = by * (w / 2) + bx
+            let ha: f32 = if ah.len > 0 { ah[c].to_f32() / 255.0 } else { 1.0 }
+            let uh: f32 = if ha > 0.0 { 1.0 / ha } else { 0.0 }
+            let su = 128.0 + (px[n + c].to_f32() - 128.0) * uh
+            let sv = 128.0 + (px[n * 5 / 4 + c].to_f32() - 128.0) * uh
+            let d = (by + oy / 2) * (f.w / 2) + bx + ox / 2
+            let du = f.px[u0 + d].to_f32()
+            let dv = f.px[v0 + d].to_f32()
+            let (tu, tv) = (0.0f32, 0.0f32)
+            for q in 0..4u64 {
+                let i = s0 + (q & 1) + (q >> 1) * w
+                let at = (by * 2 + oy + (q >> 1)) * f.w + bx * 2 + ox + (q & 1)
+                let sa: f32 = if al.len > 0 { al[i].to_f32() / 255.0 } else { 1.0 }
+                let a = sa * op
+                let ab: f32 = if glass { f.alpha[at].to_f32() / 255.0 } else { 1.0 }
+                let un: f32 = if ab > 0.0 { 1.0 / ab } else { 0.0 }
+                let b = rgb_of(16.0 + (f.px[at].to_f32() - 16.0) * un, 128.0 + (du - 128.0) * un, 128.0 + (dv - 128.0) * un)
+                let us: f32 = if sa > 0.0 { 1.0 / sa } else { 0.0 }
+                let s = rgb_of(16.0 + (px[i].to_f32() - 16.0) * us, su, sv)
+                let o = if light { Rgb { r: std.num.min(1.0, b.r * ab + s.r * a), g: std.num.min(1.0, b.g * ab + s.g * a), b: std.num.min(1.0, b.b * ab + s.b * a) } } else {
+                    let x = blend(mode, b, s)
+                    let (i1, i2, i3) = (a * (1.0 - ab), ab * (1.0 - a), a * ab)
+                    Rgb { r: s.r * i1 + b.r * i2 + x.r * i3, g: s.g * i1 + b.g * i2 + x.g * i3, b: s.b * i1 + b.b * i2 + x.b * i3 }
+                }
+                let l = 0.2126 * o.r + 0.7152 * o.g + 0.0722 * o.b
+                f.px[at] = byte(16.0 + 219.0 * l)
+                tu += o.b - l
+                tv += o.r - l
+                if glass { f.alpha[at] = byte((ab * (1.0 - a) + a) * 255.0) }
+            }
+            f.px[u0 + d] = byte(128.0 + 224.0 * (tu / 4.0) / 1.8556)
+            f.px[v0 + d] = byte(128.0 + 224.0 * (tv / 4.0) / 1.5748)
+        }
+    }
+    true
+}

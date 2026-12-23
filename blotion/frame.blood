@@ -69,6 +69,8 @@ pub struct Frame {
     pub plan: bool
     /// How far ahead footage may look, in seconds: half a frame, so rounding never shows the picture before.
     lean: f64
+    /// The second of the video this frame shows. CSS animations are drawn at it.
+    now: f64 = 0.0
     /// The number of the frame being drawn, plus one.
     turn: u64
     mark: u64
@@ -143,7 +145,7 @@ pub fn Frame.wipe(mut f: Frame) {
 
 /// A box with round corners, in the coordinates of one plane.
 @derive(Copy)
-struct Edge { x0: f64, y0: f64, x1: f64, y1: f64, r: f64 }
+struct Edge { x0: f64, y0: f64, x1: f64, y1: f64, r: f64, cut: bool = false, cx0: f64 = 0.0, cy0: f64 = 0.0, cx1: f64 = 0.0, cy1: f64 = 0.0 }
 
 fn edge_of(p: Place, r: f64) -> Edge {
     let most = std.num.min(p.w, p.h) / 2.0
@@ -151,25 +153,40 @@ fn edge_of(p: Place, r: f64) -> Edge {
 }
 
 /// The same box on a colour plane.
-fn Edge.half(e: Edge) -> Edge { Edge { x0: e.x0 / 2.0, y0: e.y0 / 2.0, x1: e.x1 / 2.0, y1: e.y1 / 2.0, r: e.r / 2.0 } }
+fn Edge.half(e: Edge) -> Edge { Edge { x0: e.x0 / 2.0, y0: e.y0 / 2.0, x1: e.x1 / 2.0, y1: e.y1 / 2.0, r: e.r / 2.0, cut: e.cut, cx0: e.cx0 / 2.0, cy0: e.cy0 / 2.0, cx1: e.cx1 / 2.0, cy1: e.cy1 / 2.0 } }
 
-/// Only what both boxes share. Round corners stay with `e`.
-fn Edge.within(e: Edge, b: Edge) -> Edge { Edge { x0: std.num.max(e.x0, b.x0), y0: std.num.max(e.y0, b.y0), x1: std.num.min(e.x1, b.x1), y1: std.num.min(e.y1, b.y1), r: e.r } }
+/// Only what both boxes share. Round corners stay where `e` has them.
+fn Edge.within(e: Edge, b: Edge) -> Edge {
+    let o = Edge { x0: std.num.max(e.x0, b.x0), y0: std.num.max(e.y0, b.y0), x1: std.num.min(e.x1, b.x1), y1: std.num.min(e.y1, b.y1), r: e.r }
+    if e.r > 0.25 { let c = e.round_box(); o.cut = true; o.cx0 = c.0; o.cy0 = c.1; o.cx1 = c.2; o.cy1 = c.3 }
+    o
+}
+/// The box the corners belong to, which can be larger than what's left of it.
+@inline
+fn Edge.round_box(e: Edge) -> (f64, f64, f64, f64) { if e.cut { (e.cx0, e.cy0, e.cx1, e.cy1) } else { (e.x0, e.y0, e.x1, e.y1) } }
 
 fn unit(x: f64) -> f64 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x } }
 
-/// How much of the pixel at (`x`, `y`) the box covers, 0 to 255.
+@inline
+fn low(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline
+fn high(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+/// How much of the pixel at (`x`, `y`) the box covers, 0 to 255. Runs for every pixel of a rim, so it calls nothing that might not be inlined.
+@inline
 fn Edge.at(e: Edge, x: u64, y: u64) -> u32 {
     let px = x.to_f64()
     let py = y.to_f64()
-    let flat = unit(std.num.min(px + 1.0, e.x1) - std.num.max(px, e.x0)) * unit(std.num.min(py + 1.0, e.y1) - std.num.max(py, e.y0))
+    let flat = unit(low(px + 1.0, e.x1) - high(px, e.x0)) * unit(low(py + 1.0, e.y1) - high(py, e.y0))
     if e.r <= 0.25 { return (flat * 255.0 + 0.5).to_u32() }
     let cx = px + 0.5
     let cy = py + 0.5
-    let dx = std.num.max(e.x0 + e.r - cx, cx - e.x1 + e.r)
-    let dy = std.num.max(e.y0 + e.r - cy, cy - e.y1 + e.r)
+    let (x0, y0, x1, y1) = e.round_box()
+    let dx = high(x0 + e.r - cx, cx - x1 + e.r)
+    let dy = high(y0 + e.r - cy, cy - y1 + e.r)
     if dx <= 0.0 || dy <= 0.0 { return (flat * 255.0 + 0.5).to_u32() }
-    (unit(e.r - std.f64.sqrt(dx * dx + dy * dy) + 0.5) * 255.0 + 0.5).to_u32()
+    let bend = unit(e.r - std.f64.sqrt(dx * dx + dy * dy) + 0.5)
+    ((if e.cut { low(flat, bend) } else { bend }) * 255.0 + 0.5).to_u32()
 }
 
 /// The pixels it touches, and how many on each side may be partly covered.
@@ -372,7 +389,7 @@ fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e
         let y = b.y + j
         let at = y * dw + b.x
         let full = e.at(mid, y)
-        if full == 0 { continue }
+        if full == 0 && !e.cut { continue }
         let rim = e.rim_at(b, y)
         let (row, g) = if unit { ((y.to_f64() + m.y).to_u64(), 0u32) } else { split(y.to_f64() * m.ky + m.y, sh) }
         let from = if unit { row * sw + (b.x.to_f64() + m.x).to_u64() } else { 0 }
@@ -452,7 +469,7 @@ fn Frame.lay_picture(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8],
 
 /// One colour inside a box.
 /// How many columns at each side can be less than whole on row `y`: the corners reach in only near the top and bottom.
-fn Edge.rim_at(e: Edge, b: Span, y: u64) -> u64 { let v = y.to_f64(); if v > e.y0 + e.r + 1.0 && v + 2.0 < e.y1 - e.r { std.num.min(b.rim, 2) } else { b.rim } }
+fn Edge.rim_at(e: Edge, b: Span, y: u64) -> u64 { let v = y.to_f64(); let (_, y0, _, y1) = e.round_box(); if v > y0 + e.r + 1.0 && v + 2.0 < y1 - e.r { std.num.min(b.rim, 2) } else { b.rim } }
 
 fn slab(mut d: [u8], dw: u64, dh: u64, e: Edge, c: u8, a: u32) {
     let b = e.span(dw, dh)
