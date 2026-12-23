@@ -48,7 +48,7 @@ class Context {
     G.BindFramebuffer(K.READ_FRAMEBUFFER, this.bound[K.READ_FRAMEBUFFER] ?? this.fb); G.BindFramebuffer(K.DRAW_FRAMEBUFFER, this.bound[K.DRAW_FRAMEBUFFER] ?? this.fb); if (scissor) G.enable(K.SCISSOR_TEST); if (pack) G.bindBuffer(K.PIXEL_PACK_BUFFER, pack);
     return u;
   }
-  _picture() { if (this.dirty || !this.path) { this.dirty = false; const p = `${T.__web.place.cache}/px-${T.__blot?.worker ?? 0}-${Context.made++}-${Context.run}.qoi`; if (!N.writeQoi(p, this._pixels(), this.w, this.h, true, !this.o.alpha ? 2 : this.o.premultipliedAlpha ? 1 : 0)) throw new Error('cannot store the picture of a canvas'); this.path = p; } return this.path; }
+  _picture() { if (this.dirty || !this.path) { this.dirty = false; const p = `${T.__web.place.cache}/px-${N.pid}-g${T.__blot?.worker ?? 0}-${Context.made++}.qoi`; if (!N.writeQoi(p, this._pixels(), this.w, this.h, true, !this.o.alpha ? 2 : this.o.premultipliedAlpha ? 1 : 0)) throw new Error('cannot store the picture of a canvas'); this.path = p; } return this.path; }
 
   getContextAttributes() { return {...this.o}; } isContextLost() { return false; } makeXRCompatible() { return Promise.resolve(); }
   getSupportedExtensions() { return Object.keys(EXT); }
@@ -116,7 +116,7 @@ class Context {
   }
   useProgram(p) { this._on(); this.program = p; G.useProgram(p); }
 }
-Context.made = 0; Context.run = Math.floor(N.now()).toString(36);
+Context.made = 0;
 for (const [n, k] of [['Buffer', 'Buffers'], ['Framebuffer', 'Framebuffers'], ['Renderbuffer', 'Renderbuffers'], ['Texture', 'Textures'], ['VertexArray', 'VertexArrays'], ['Query', 'Queries'], ['Sampler', 'Samplers'], ['TransformFeedback', 'TransformFeedbacks']]) { const C = T[n === 'VertexArray' ? 'WebGLVertexArrayObject' : `WebGL${n}`]; Context.prototype[`create${n}`] = function () { this._on(); return new C(this._gen(k)); }; Context.prototype[`delete${n}`] = function (o) { if (o) { this._on(); G[`Delete${k}`](1, new Uint32Array([o.id])); } }; }
 // Lists of numbers for shaders. Plain arrays are fine, as in a browser.
 for (const [s, A] of [['f', Float32Array], ['i', Int32Array], ['ui', Uint32Array]]) for (let n = 1; n < 5; n++) { const name = `uniform${n}${s}v`; let f; Context.prototype[name] = function (l, d, from = 0, len = 0) { if (!l) return; this._on(); f ??= N.glBind(up(name), 'oip', ''); let v = d instanceof A ? d : new A(d); if (from || len) v = v.subarray(from, len ? from + len : undefined); f(l, Math.floor(v.length / n), v); }; }

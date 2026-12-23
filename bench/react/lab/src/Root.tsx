@@ -6,6 +6,8 @@ import * as Plain from './plain';
 import * as Libs from './libs';
 import * as Draw from './draw';
 import * as Kit from './kit';
+import * as Sound from './sound';
+import * as Boxes from './boxes';
 
-const all = {...Plain, ...Libs, ...Draw, ...Kit} as unknown as Record<string, React.FC>;
+const all = {...Plain, ...Libs, ...Draw, ...Kit, ...Sound, ...Boxes} as unknown as Record<string, React.FC>;
 export const Root = () => <>{Object.entries(all).filter(([n]) => /^[A-Z]/.test(n)).map(([id, C]) => <Composition key={id} id={id} component={C} width={1280} height={720} fps={30} durationInFrames={90} />)}</>;

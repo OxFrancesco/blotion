@@ -6,4 +6,5 @@ react/quickjs/
 react/tools/node_modules/
 react/tools/fonts.json
 node_modules/
-bench/react/lab/public/a.*
+bench/react/lab/public/*.*
+!bench/react/lab/public/data.json

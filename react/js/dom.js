@@ -115,6 +115,7 @@ export class Style {
     if (this._v.get(n) === v) return;
     this._v.set(n, v);
     if (n === 'font-family' || n === 'font') families.add(v);
+    if (v.includes('var(')) needsVars.on = true;
     if (n.startsWith('--') && this._el) { needsVars.on = true; restyle(this._el); }
     this._changed();
   }
@@ -122,7 +123,7 @@ export class Style {
   getPropertyValue(n) { return this._v.get(n) ?? ''; }
   getPropertyPriority() { return ''; }
   get cssText() { return this._t ??= Array.from(this._v, ([k, v]) => k + ':' + v).join(';'); }
-  set cssText(s) { this._v.clear(); for (const [k, v] of declarations(s)) { this._v.set(k, v); if (k.startsWith('--')) needsVars.on = true; } noteFonts(s); if (this._el) restyle(this._el); this._changed(); }
+  set cssText(s) { this._v.clear(); for (const [k, v] of declarations(s)) { this._v.set(k, v); if (k.startsWith('--') || v.includes('var(')) needsVars.on = true; } noteFonts(s); if (this._el) restyle(this._el); this._changed(); }
   get length() { return this._v.size; }
   item(i) { return [...this._v.keys()][i] ?? ''; }
 }

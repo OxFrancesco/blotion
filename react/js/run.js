@@ -73,5 +73,7 @@ globalThis.__blot = {
   },
   // Every font used so far, a line for each.
   fonts: () => fonts.map(fontLine).join('\n'),
+  // Pictures made for single frames have been used.
+  tidy: () => { N.run(['find', place.cache, '-name', `px-${N.pid}-*`, '-delete']); return ''; },
   artifacts: () => JSON.stringify([...state.artifacts].map(([name, c]) => { const p = `${place.cache}/artifact-${name.replace(/[^\w.]/g, '_')}`; N.writeBytes(p, typeof c === 'string' ? new TextEncoder().encode(c) : c); return [name, p]; }))
 };

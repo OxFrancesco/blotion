@@ -89,7 +89,7 @@ const swap = (r) => {
   renameSync(join(out, 'app.new.js'), join(out, 'app.js')); renameSync(join(out, 'app.new.js.map'), join(out, 'app.js.map'));
   const css = join(out, 'app.new.css'); writeFileSync(join(out, 'app.css'), existsSync(css) ? readFileSync(css) : '');
   const pub = [join(root, 'public'), join(dirname(entry), 'public')].find((p) => existsSync(p) && statSync(p).isDirectory()) ?? join(root, 'public');
-  mkdirSync(join(out, 'cache'), {recursive: true}); writeFileSync(join(out, 'places.json'), JSON.stringify({public: process.env.BLOTION_PUBLIC ?? pub, dir: root, cache: join(out, 'cache')})); writeFileSync(join(out, 'stamp'), String(Date.now()));
+  mkdirSync(join(out, 'cache'), {recursive: true}); writeFileSync(join(out, 'places.json'), JSON.stringify({public: process.env.BLOTION_PUBLIC ?? pub, dir: root, cache: join(out, 'cache')})); writeFileSync(join(out, "stamp"), String(Date.now()));
   return true;
 };
 try {

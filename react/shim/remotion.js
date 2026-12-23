@@ -64,7 +64,7 @@ export const Sequence = React.forwardRef(({from = 0, durationInFrames = Infinity
   if (at < 0 || at > length - 0.5 || (up.length !== Infinity && now - up.from >= up.length)) return null;
   let kids = h(Part.Provider, {value: part}, children);
   if (typeof freeze === 'number') kids = h(Now.Provider, {value: start + freeze}, kids);
-  return layout === 'none' ? kids : h(AbsoluteFill, {ref, className, style: {...(width ? {width} : {}), ...(height ? {height} : {}), ...style}}, kids);
+  return layout === 'none' ? kids : h(AbsoluteFill, {ref, className, style: {flexDirection: /(^|\s)flex-(row|col)/.test(className ?? '') ? undefined : 'row', ...(width ? {width} : {}), ...(height ? {height} : {}), ...style}}, kids);
 });
 Sequence.displayName = 'Sequence';
 

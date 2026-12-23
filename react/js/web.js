@@ -245,6 +245,7 @@ const svgPicture = (p, css, el) => {
   const at = (k) => el.hasAttribute(k) || new RegExp(`(?:^|;)\\s*${k}\\s*:\\s*(?!auto)`).test(css), wide = at('width'), high = at('height'), fit = /object-fit:\s*([-\w]+)/.exec(css)?.[1], keep = fit === 'cover' ? 'xMidYMid slice' : fit === 'contain' || fit === 'scale-down' ? 'xMidYMid meet' : wide && high && (!fit || fit === 'fill') ? 'none' : null;
   let head = d.head; if (keep) head = head.replace(/\spreserveAspectRatio="[^"]*"/, '').replace(/>$/, ` preserveAspectRatio="${keep}">`);
   // With one side given, the other follows from the shape.
+  if (wide !== high) { const [a, b, k] = wide ? ['width', 'height', d.h / d.w] : ['height', 'width', d.w / d.h], v = new RegExp(`(?:^|;)\\s*${a}\\s*:\\s*([\\d.]+)px`).exec(css)?.[1] ?? (el.hasAttribute(a) ? parseFloat(el.getAttribute(a)) : 0); if (v) css = `${css.replace(new RegExp(`(^|;)\\s*${b}\\s*:\\s*auto`), '$1')};${b}:${v * k}px`; }
   const size = wide || high ? ['width', 'height'].filter((k) => el.hasAttribute(k)).map((k) => ` ${k}="${el.getAttribute(k)}"`).join('') : ` width="${d.w}" height="${d.h}"`;
   return head.replace(/^<svg/, `<svg${size} style="${attr(css)}"`) + d.rest;
 };

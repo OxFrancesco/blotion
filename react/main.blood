@@ -181,6 +181,7 @@ fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std
         shown += 1
         if timed && !f.plan && (shown % 25 == 0 || kind == "still") { std.sys.Stdio.eprintln("layout ${web.took[0] * 1000.0 / shown.to_f64()} ms, paint ${web.took[1] * 1000.0 / shown.to_f64()} ms a frame") }
     }
+    let _ = ask(mut p, "tidy", "")?
 }
 
 fn number(s: str) -> f64 { std.num.parse_f64(s) catch { _ => 0.0 } }

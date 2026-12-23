@@ -124,7 +124,7 @@ globalThis.Path2D = Path2D; globalThis.CanvasRenderingContext2D = Context; globa
 
 // Straight pixels as a QOI file, a simple format without loss that Blotion reads quickly.
 let made = 0;
-export const rawPicture = (px, w, h, flip) => { const p = `${globalThis.__web.place.cache}/px-${globalThis.__blot?.worker ?? 0}-${made++}.qoi`; globalThis.__native.writeQoi(p, px, w, h, !!flip); return p; };
+export const rawPicture = (px, w, h, flip) => { const p = `${globalThis.__web.place.cache}/px-${globalThis.__native.pid}-c${globalThis.__blot?.worker ?? 0}-${made++}.qoi`; globalThis.__native.writeQoi(p, px, w, h, !!flip); return p; };
 // How a picture, a video or another canvas is written inside SVG.
 const pictureOf = (img) => {
   if (img.localName === 'canvas') { const s = img._inside(); return (x, y, w, h) => `<svg x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" viewBox="0 0 ${img.width} ${img.height}" preserveAspectRatio="none">${s}</svg>`; }

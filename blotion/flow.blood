@@ -641,12 +641,15 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
                 // A shape of its own and a height decide the width.
                 let tall = t.nodes[c].style.outer(t.nodes[c].style.height, ih, 0.0)
                 if tall < 0.0 && ih >= 0.0 && own == Pack.Stretch && !t.nodes[i].style.wrap { tall = ih - my0 - my1 }
-                base = if t.nodes[c].style.width.fit == 1 { t.wants(mut w, mut f, c, true)? } else if t.nodes[c].style.ratio > 0.0 && tall >= 0.0 && !t.nodes[c].is_media() { tall * t.nodes[c].style.ratio } else if t.is_wide_svg(c) { iw - mx0 - mx1 } else { t.wants(mut w, mut f, c, false)? }
+                // A picture that stretches keeps its shape, so its width follows from the height.
+                let shape: f64 = 0.0
+                if t.nodes[c].is_media() && tall >= 0.0 && t.nodes[c].tag != "svg" { let (nw, nh) = t.natural(mut w, mut f, c)?; if nh > 0.0 { shape = nw / nh } }
+                base = if shape > 0.0 { let fy = t.nodes[c].style.frame_y(iw); std.num.max(0.0, tall - fy) * shape + fr } else if t.nodes[c].style.width.fit == 1 { t.wants(mut w, mut f, c, true)? } else if t.nodes[c].style.ratio > 0.0 && tall >= 0.0 && !t.nodes[c].is_media() { tall * t.nodes[c].style.ratio } else if t.is_wide_svg(c) { iw - mx0 - mx1 } else { t.wants(mut w, mut f, c, false)? }
             }
             most = t.nodes[c].style.outer(t.nodes[c].style.max_w, iw, fr)
             if most < 0.0 { most = 1.0e12 }
             // Left alone, an item doesn't shrink below its longest word.
-            least = if !t.nodes[c].style.min_w.auto { t.nodes[c].style.outer(t.nodes[c].style.min_w, iw, fr) } else if t.nodes[c].style.hidden { fr } else { let q = if t.is_wide_svg(c) { 0.0 } else { t.wants(mut w, mut f, c, true)? }; if given >= 0.0 { std.num.min(q, given) } else { std.num.min(q, std.num.max(most, fr)) } }
+            least = if !t.nodes[c].style.min_w.auto { t.nodes[c].style.outer(t.nodes[c].style.min_w, iw, fr) } else if t.nodes[c].style.hidden { fr } else { let q = if t.is_wide_svg(c) { 0.0 } else if t.nodes[c].is_media() && base >= 0.0 { std.num.min(base, t.wants(mut w, mut f, c, true)?) } else { t.wants(mut w, mut f, c, true)? }; if given >= 0.0 { std.num.min(q, given) } else { std.num.min(q, std.num.max(most, fr)) } }
         } else {
             let fr = t.nodes[c].style.frame_y(iw)
             base = t.nodes[c].style.outer(t.nodes[c].style.basis, ih, fr)
@@ -752,7 +755,7 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
             pos += items[p].m0 + if m[lead0].auto { slack } else { 0.0 }
             let size = if row { t.nodes[c].h } else { t.nodes[c].w }
             let left = tall[q] - size - items[p].c0 - items[p].c1
-            let open = if row { t.nodes[c].style.height.auto && t.nodes[c].style.ratio == 0.0 && !t.nodes[c].is_media() } else { t.nodes[c].style.width.auto }
+            let open = if row { t.nodes[c].style.height.auto && t.nodes[c].style.ratio == 0.0 } else { t.nodes[c].style.width.auto }
             if own == Pack.Stretch && open && row { t.lay(mut w, mut f, c, iw, ih, items[p].main, t.nodes[c].style.clamp_y(tall[q] - items[p].c0 - items[p].c1, ih, iw))?; left = 0.0 }
             let (a0, a1) = (m[if row { 0u64 } else if rtl { 1u64 } else { 3u64 }].auto, m[if row { 2u64 } else if rtl { 3u64 } else { 1u64 }].auto)
             if t.nodes[i].style.wrap_back && own == Pack.Start { own = .End } else if t.nodes[i].style.wrap_back && own == Pack.End { own = .Start }
