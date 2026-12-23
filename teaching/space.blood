@@ -1,0 +1,523 @@
+namespace teaching
+
+// A small 3D stage for chalk lines and dust. Metres, Z up.
+// Everything adds light to a sheet of numbers. `SpaceSheet.lay` turns the light into chalk on a frame.
+
+/// A point or a direction.
+@derive(Copy)
+pub struct P3 { pub x: f32, pub y: f32, pub z: f32 }
+
+pub fn p3(x: f32, y: f32, z: f32) -> P3 { P3 { x, y, z } }
+@inline
+pub fn P3.add(a: P3, b: P3) -> P3 { P3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline
+pub fn P3.sub(a: P3, b: P3) -> P3 { P3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline
+pub fn P3.times(a: P3, k: f32) -> P3 { P3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+@inline
+pub fn P3.dot(a: P3, b: P3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline
+pub fn P3.cross(a: P3, b: P3) -> P3 { P3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+@inline
+pub fn P3.len(a: P3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn P3.unit(a: P3) -> P3 { let n = a.len(); if n > 0.0 { a.times(1.0 / n) } else { P3 { x: 0.0, y: 0.0, z: 1.0 } } }
+@inline
+pub fn P3.toward(a: P3, b: P3, k: f32) -> P3 { P3 { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k } }
+
+// ---- small helpers
+
+@inline
+pub fn space_unit(x: f32) -> f32 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x } }
+@inline
+pub fn space_mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+/// 0 before `a`, 1 after `b`, smooth between.
+@inline
+pub fn space_step(a: f32, b: f32, x: f32) -> f32 { let k = space_unit((x - a) / (b - a)); k * k * (3.0 - 2.0 * k) }
+
+/// A number from 0 up to 1 for a whole number and a seed.
+@inline
+@overflow(wrap)
+pub fn space_random(i: u64, seed: u32) -> f32 {
+    let a = i.to_u32() * 0x9E3779B1 ^ seed * 0x85EBCA77
+    a = (a ^ (a >> 15)) * 0x2C1B3C6D
+    a = (a ^ (a >> 12)) * 0x297A2D39
+    a = a ^ (a >> 15)
+    (a >> 8).to_f32() / 16777216.0
+}
+
+/// Sine and cosine, good to about 0.00001. Quicker than the exact ones.
+@inline
+pub fn space_sin_cos(x: f32) -> (f32, f32) {
+    let q = std.f32.floor(x * 0.636619772 + 0.5)
+    let r = x - q * 1.57079633
+    let r2 = r * r
+    let s = r * (1.0 + r2 * (-0.166666567 + r2 * (0.00833216087 - r2 * 0.000195152959)))
+    let c = 1.0 + r2 * (-0.5 + r2 * (0.0416664568 + r2 * (-0.00138873163 + r2 * 0.0000244331571)))
+    let k = q.to_i32() & 3
+    if k == 0 { (s, c) } else if k == 1 { (c, -s) } else if k == 2 { (-s, -c) } else { (-c, s) }
+}
+
+/// The angle of (x, y), good to about 0.0001.
+@inline
+pub fn space_angle(y: f32, x: f32) -> f32 {
+    let ax = std.f32.abs(x)
+    let ay = std.f32.abs(y)
+    let big = if ax > ay { ax } else { ay }
+    let small = if ax > ay { ay } else { ax }
+    if big <= 0.0 { return 0.0 }
+    let a = small / big
+    let s = a * a
+    let r = a * (0.99997726 + s * (-0.33262347 + s * (0.19354346 + s * (-0.11643287 + s * (0.05265332 - s * 0.01172120)))))
+    let q = if ay > ax { 1.57079633 - r } else { r }
+    let h = if x < 0.0 { 3.14159265 - q } else { q }
+    if y < 0.0 { -h } else { h }
+}
+
+/// Moves, turns and sizes a drawing: a 3x4 matrix, row by row. Each call comes after the ones before it.
+@derive(Copy)
+pub struct SpacePose { m: [f32; 12] }
+
+pub fn space_pose() -> SpacePose { SpacePose { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] } }
+
+@inline
+pub fn SpacePose.at(p: SpacePose, q: P3) -> P3 {
+    let m = p.m
+    P3 { x: m[0] * q.x + m[1] * q.y + m[2] * q.z + m[3], y: m[4] * q.x + m[5] * q.y + m[6] * q.z + m[7], z: m[8] * q.x + m[9] * q.y + m[10] * q.z + m[11] }
+}
+
+/// `p` first, then `q`.
+pub fn SpacePose.then(p: SpacePose, q: SpacePose) -> SpacePose { SpacePose { m: space_product(q.m, p.m) } }
+
+/// `a` after `b`, both 3x4 with (0, 0, 0, 1) below.
+fn space_product(a: [f32; 12], b: [f32; 12]) -> [f32; 12] {
+    let o: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for r in 0..3u64 {
+        for c in 0..4u64 {
+            o[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + if c == 3 { a[r * 4 + 3] } else { 0.0 }
+        }
+    }
+    o
+}
+
+pub fn SpacePose.move_by(p: SpacePose, x: f32, y: f32, z: f32) -> SpacePose { p.then(SpacePose { m: [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z] }) }
+pub fn SpacePose.scale(p: SpacePose, k: f32) -> SpacePose { p.stretch(k, k, k) }
+pub fn SpacePose.stretch(p: SpacePose, x: f32, y: f32, z: f32) -> SpacePose { p.then(SpacePose { m: [x, 0.0, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, 0.0, z, 0.0] }) }
+/// Turns by degrees around an axis, against the clock when the axis points at you.
+pub fn SpacePose.turn_x(p: SpacePose, deg: f32) -> SpacePose { let (s, c) = std.f32.sin_cos(deg * 0.0174532925); p.then(SpacePose { m: [1.0, 0.0, 0.0, 0.0, 0.0, c, -s, 0.0, 0.0, s, c, 0.0] }) }
+pub fn SpacePose.turn_y(p: SpacePose, deg: f32) -> SpacePose { let (s, c) = std.f32.sin_cos(deg * 0.0174532925); p.then(SpacePose { m: [c, 0.0, s, 0.0, 0.0, 1.0, 0.0, 0.0, -s, 0.0, c, 0.0] }) }
+pub fn SpacePose.turn_z(p: SpacePose, deg: f32) -> SpacePose { let (s, c) = std.f32.sin_cos(deg * 0.0174532925); p.then(SpacePose { m: [c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] }) }
+
+// ---- camera
+
+/// Takes a point to (X, Y, W): the pixel is (X / W, Y / W), y down, and W is how far away it is.
+@derive(Copy)
+pub struct SpaceCam { m: [f32; 12], pub zoom: f32 }
+
+/// Twelve numbers of a camera file, row by row.
+pub fn space_cam_of(m: [f64; 12]) -> SpaceCam {
+    let o: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..12u64 { o[i] = m[i].to_f32() }
+    SpaceCam { m: o, zoom: space_zoom(o) }
+}
+
+fn space_zoom(m: [f32; 12]) -> f32 {
+    let w = p3(m[8], m[9], m[10])
+    let n = w.len()
+    if n > 0.0 { p3(m[0], m[1], m[2]).cross(w).len() / (n * n) } else { 1.0 }
+}
+
+/// Stands at `from` and looks at `to`. `fov` is the angle from the top of the picture to the bottom, in degrees.
+pub fn space_cam(from: P3, to: P3, fov: f32, w: f32, h: f32) -> SpaceCam { space_cam_tilted(from, to, fov, 0.0, w, h) }
+
+/// The same, with the camera rolled by `roll` degrees: the picture turns against the clock.
+pub fn space_cam_tilted(from: P3, to: P3, fov: f32, roll: f32, w: f32, h: f32) -> SpaceCam {
+    let d = to.sub(from).unit()
+    let side = d.cross(p3(0.0, 0.0, 1.0))
+    let r0 = if side.len() < 0.0001 { p3(1.0, 0.0, 0.0) } else { side.unit() }
+    let u0 = r0.cross(d)
+    let (s, c) = std.f32.sin_cos(roll * 0.0174532925)
+    let r = r0.times(c).sub(u0.times(s))
+    let u = u0.times(c).add(r0.times(s))
+    let f = h / 2.0 / std.f32.tan(fov * 0.00872664626)
+    let a = r.times(f).add(d.times(w / 2.0))
+    let b = u.times(-f).add(d.times(h / 2.0))
+    SpaceCam { m: [a.x, a.y, a.z, -a.dot(from), b.x, b.y, b.z, -b.dot(from), d.x, d.y, d.z, -d.dot(from)], zoom: f }
+}
+
+@inline
+pub fn SpaceCam.at(c: SpaceCam, q: P3) -> P3 {
+    let m = c.m
+    P3 { x: m[0] * q.x + m[1] * q.y + m[2] * q.z + m[3], y: m[4] * q.x + m[5] * q.y + m[6] * q.z + m[7], z: m[8] * q.x + m[9] * q.y + m[10] * q.z + m[11] }
+}
+
+/// The pixel of a point, or nothing when it's behind the camera.
+pub fn SpaceCam.pixel(c: SpaceCam, q: P3) -> Option<(f32, f32)> {
+    let p = c.at(q)
+    if p.z <= 0.0001 { .None } else { .Some((p.x / p.z, p.y / p.z)) }
+}
+
+/// Sees everything through a pose: draw a shape in its own coordinates.
+pub fn SpaceCam.posed(c: SpaceCam, p: SpacePose) -> SpaceCam { SpaceCam { m: space_product(c.m, p.m), zoom: c.zoom } }
+/// The world upside down below the height `z`, as still water shows it.
+pub fn SpaceCam.mirrored(c: SpaceCam, z: f32) -> SpaceCam { c.posed(space_pose().stretch(1.0, 1.0, -1.0).move_by(0.0, 0.0, 2.0 * z)) }
+/// For a sheet `k` times the size.
+pub fn SpaceCam.sized(c: SpaceCam, k: f32) -> SpaceCam {
+    let m = c.m
+    for i in 0..8u64 { m[i] *= k }
+    SpaceCam { m, zoom: c.zoom * k }
+}
+
+/// A camera file: one matrix for each frame from `from` on.
+@derive(std.Json)
+pub struct SpaceShot { pub from: u64, pub fps: f64, pub frames: Vec<Vec<f64>> }
+
+pub fn space_shot(json: str) -> SpaceShot fails { std.json.Bad } { std.json.decode<SpaceShot>(json)? }
+
+/// The camera of frame `n` of the film. Before the first frame and after the last it stands still.
+pub fn SpaceShot.cam(s: SpaceShot, n: u64) -> SpaceCam {
+    let i = if n < s.from { 0 } else { std.num.min(n - s.from, s.frames.len() - 1) }
+    let m: [f64; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for q in 0..12u64 { m[q] = s.frames[i][q] }
+    space_cam_of(m)
+}
+
+// ---- the sheet
+
+/// Light to add up, one number a pixel. 1 is a solid stroke of chalk, more is brighter.
+pub struct SpaceSheet { pub w: u64, pub h: u64, pub px: Vec<f32>, grain: Vec<f32>, tmp: Vec<f32>, tmp2: Vec<f32> }
+
+pub fn SpaceSheet.new(w: u64, h: u64) -> SpaceSheet {
+    // Chalk catches on a rough board: two layers of random numbers, the same in every frame.
+    let g: Vec<f32> = Vec.with_capacity<f32>(65536)
+    for i in 0..65536u64 {
+        let y = i / 256
+        let x = i % 256
+        let soft = space_random((y / 2) * 128 + x / 2, 5)
+        g.push(0.6 * space_random(i, 3) + 0.4 * soft)
+    }
+    SpaceSheet { w, h, px: Vec.filled<f32>(w * h, 0.0), grain: move g, tmp: [], tmp2: [] }
+}
+
+pub fn SpaceSheet.clear(mut s: SpaceSheet) { for x in mut s.px { x = 0.0 } }
+
+/// Everything on the sheet `k` times as bright.
+pub fn SpaceSheet.dim(mut s: SpaceSheet, k: f32) { for x in mut s.px { x = x * k } }
+
+/// A line in pixels. `w` is its width at both ends, `a` its light. Joined lines meet without a gap or a bright dot.
+/// `rough` from 0 to 1 breaks it up like chalk on a board.
+pub fn SpaceSheet.line(mut s: SpaceSheet, x0: f32, y0: f32, x1: f32, y1: f32, w0: f32, w1: f32, a0: f32, a1: f32, rough: f32) {
+    let w = s.w
+    let h = s.h
+    space_line(mut s.px.items.slice_mut(0, w * h), s.grain.view_of(), w, h, x0, y0, x1, y1, w0, w1, a0, a1, rough)
+}
+
+@overflow(wrap)
+fn space_line(mut px: [f32], grain: [f32], w: u64, h: u64, x0: f32, y0: f32, x1: f32, y1: f32, w0: f32, w1: f32, a0: f32, a1: f32, rough: f32) requires px.len == w * h && grain.len == 65536 {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let adx = std.f32.abs(dx)
+    let ady = std.f32.abs(dy)
+    let flat = adx >= ady
+    let run = if flat { adx } else { ady }
+    if !(run > 0.0001) || run > 100000.0 { return }
+    // Steps along the longer side, one pixel at a time, and draws a small cut across the line at each.
+    let swap = if flat { dx < 0.0 } else { dy < 0.0 }
+    let s0 = if flat { if swap { x1 } else { x0 } } else if swap { y1 } else { y0 }
+    let s1 = if flat { if swap { x0 } else { x1 } } else if swap { y0 } else { y1 }
+    let c0 = if flat { if swap { y1 } else { y0 } } else if swap { x1 } else { x0 }
+    let slope = if flat { dy / dx } else { dx / dy }
+    let far = if flat { w } else { h }
+    let wide = if flat { h } else { w }
+    let first = std.f32.ceil(s0 - 0.5)
+    let last = std.f32.ceil(s1 - 0.5)
+    let from = if first < 0.0 { 0.0 } else { first }
+    let to = if last > far.to_f32() { far.to_f32() } else { last }
+    if from >= to { return }
+    let lean = 1.0 / std.f32.sqrt(1.0 + slope * slope)
+    let wa = if swap { w1 } else { w0 }
+    let wb = if swap { w0 } else { w1 }
+    let la = if swap { a1 } else { a0 }
+    let lb = if swap { a0 } else { a1 }
+    let per = 1.0 / run
+    let n = (to - from).to_u64()
+    let begin = from.to_u64()
+    for k in 0..n {
+        let at = begin + k
+        let along = at.to_f32() + 0.5 - s0
+        let t = along * per
+        let mid = c0 + slope * along - 0.5
+        let ww = wa + (wb - wa) * t
+        let a = la + (lb - la) * t
+        // Thinner than a pixel: one pixel wide and fainter.
+        let half = if ww < 1.0 { 0.5 } else { ww * 0.5 }
+        let light = if ww < 1.0 { a * ww } else { a }
+        let reach = (half + 0.5) / lean
+        let lo = std.f32.ceil(mid - reach)
+        let hi = std.f32.floor(mid + reach)
+        if hi < 0.0 || lo >= wide.to_f32() { continue }
+        let b0 = if lo < 0.0 { 0 } else { lo.to_u64() }
+        let b1 = if hi >= wide.to_f32() - 1.0 { wide - 1 } else { hi.to_u64() }
+        let b = b0
+        while b <= b1 {
+            let d = std.f32.abs(b.to_f32() - mid) * lean
+            let c = half + 0.5 - d
+            let cover = if c > 1.0 { 1.0 } else if c < 0.0 { 0.0 } else { c }
+            let i = if flat { b * w + at } else { at * w + b }
+            if rough > 0.0 {
+                let g = grain[if flat { (b & 255) * 256 + (at & 255) } else { (at & 255) * 256 + (b & 255) }]
+                let edge = 1.0 - d / (half + 0.5)
+                let k2 = (edge * 2.2 + 1.0 - rough * (0.35 + 1.75 * g)) * 1.4
+                px[i] = px[i] + light * cover * (if k2 > 1.0 { 1.0 } else if k2 < 0.0 { 0.0 } else { k2 })
+            } else { px[i] = px[i] + light * cover }
+            b += 1
+        }
+    }
+}
+
+/// A soft round spot.
+@overflow(wrap)
+pub fn SpaceSheet.spot(mut s: SpaceSheet, x: f32, y: f32, r: f32, a: f32) {
+    if !(x > -r && y > -r && x < s.w.to_f32() + r && y < s.h.to_f32() + r) { return }
+    let x0 = std.f32.max(std.f32.floor(x - r), 0.0).to_u64()
+    let y0 = std.f32.max(std.f32.floor(y - r), 0.0).to_u64()
+    let x1 = std.num.min((std.f32.max(x + r, 0.0)).to_u64() + 1, s.w)
+    let y1 = std.num.min((std.f32.max(y + r, 0.0)).to_u64() + 1, s.h)
+    let k = 1.0 / (r * r)
+    for j in y0..y1 {
+        let dy = j.to_f32() + 0.5 - y
+        for i in x0..x1 {
+            let dx = i.to_f32() + 0.5 - x
+            let q = 1.0 - (dx * dx + dy * dy) * k
+            if q > 0.0 { let at = j * s.w + i; s.px[at] = s.px[at] + a * q * q }
+        }
+    }
+}
+
+/// Spreads light sideways in one pass: a box of `2r + 1`.
+@overflow(wrap)
+fn space_box_rows(src: [f32], mut dst: [f32], w: u64, h: u64, r: u64) requires src.len == w * h && dst.len == w * h && w > 0 {
+    let k = 1.0 / (2 * r + 1).to_f32()
+    for y in 0..h {
+        let o = y * w
+        let sum: f32 = 0.0
+        for q in 0..std.num.min(r + 1, w) { sum += src[o + q] }
+        for x in 0..w {
+            dst[o + x] = sum * k
+            if x + r + 1 < w { sum += src[o + x + r + 1] }
+            if x >= r { sum -= src[o + x - r] }
+        }
+    }
+}
+
+/// The same downwards, a whole row at a time.
+@overflow(wrap)
+fn space_box_cols(src: [f32], mut dst: [f32], mut sum: [f32], w: u64, h: u64, r: u64) requires src.len == w * h && dst.len == w * h && sum.len == w {
+    let k = 1.0 / (2 * r + 1).to_f32()
+    for x in mut sum { x = 0.0 }
+    for y in 0..std.num.min(r + 1, h) { let a = src[y * w..(y + 1) * w]; for x in 0..w { sum[x] = sum[x] + a[x] } }
+    for y in 0..h {
+        for x in 0..w { dst[y * w + x] = sum[x] * k }
+        if y + r + 1 < h { let a = src[(y + r + 1) * w..(y + r + 2) * w]; for x in 0..w { sum[x] = sum[x] + a[x] } }
+        if y >= r { let a = src[(y - r) * w..(y - r + 1) * w]; for x in 0..w { sum[x] = sum[x] - a[x] } }
+    }
+}
+
+fn space_room(mut v: Vec<f32>, n: u64) { if v.len() < n { v = Vec.filled<f32>(n, 0.0) } }
+
+/// Blurs the whole sheet: `rx` and `ry` are pixels each way.
+pub fn SpaceSheet.soften(mut s: SpaceSheet, rx: u64, ry: u64) {
+    let n = s.w * s.h
+    space_room(mut s.tmp, n)
+    space_room(mut s.tmp2, s.w)
+    for _ in 0..2u64 {
+        space_box_rows(s.px.view_of()[0..n], mut s.tmp.items.slice_mut(0, n), s.w, s.h, rx)
+        space_box_cols(s.tmp.view_of()[0..n], mut s.px.items.slice_mut(0, n), mut s.tmp2.items.slice_mut(0, s.w), s.w, s.h, ry)
+    }
+}
+
+@overflow(wrap)
+fn space_quarter_row(row: [f32], mut out: [f32]) requires row.len == out.len * 4 {
+    for x in 0..out.len { out[x] = out[x] + (row[x * 4] + row[x * 4 + 1] + row[x * 4 + 2] + row[x * 4 + 3]) * 0.0625 }
+}
+
+/// The sheet at a quarter of its width and height.
+@overflow(wrap)
+fn SpaceSheet.quarter(s: SpaceSheet) -> SpaceSheet {
+    let w = s.w / 4
+    let h = s.h / 4
+    let o: Vec<f32> = Vec.filled<f32>(w * h, 0.0)
+    for y in 0..h {
+        for q in 0..4u64 {
+            let row = s.px.view_of()[(y * 4 + q) * s.w..(y * 4 + q) * s.w + w * 4]
+            space_quarter_row(row, mut o.items.slice_mut(y * w, (y + 1) * w))
+        }
+    }
+    SpaceSheet { w, h, px: move o, grain: [], tmp: [], tmp2: [] }
+}
+
+@overflow(wrap)
+fn space_add_row(m: [f32], kx: f32, mut out: [f32]) {
+    for x in 0..out.len {
+        let u = std.f32.max((x.to_f32() + 0.5) * kx - 0.5, 0.0)
+        let i = u.to_u64()
+        if i + 1 < m.len { out[x] = out[x] + m[i] + (m[i + 1] - m[i]) * (u - i.to_f32()) }
+    }
+}
+
+/// Adds a smaller sheet, stretched over this one, `k` times as bright.
+@overflow(wrap)
+pub fn SpaceSheet.add(mut s: SpaceSheet, g: SpaceSheet, k: f32) {
+    let w = s.w
+    let kx = g.w.to_f32() / w.to_f32()
+    let ky = g.h.to_f32() / s.h.to_f32()
+    space_room(mut s.tmp, w * s.h)
+    // Blend two rows of the small sheet first, then stretch that row.
+    let mixed: Vec<f32> = Vec.filled<f32>(g.w + 1, 0.0)
+    for y in 0..s.h {
+        let v = std.f32.max((y.to_f32() + 0.5) * ky - 0.5, 0.0)
+        let j = std.num.min(v.to_u64(), g.h - 1)
+        let j2 = std.num.min(j + 1, g.h - 1)
+        let f = v - j.to_f32()
+        let a = g.px.view_of()[j * g.w..(j + 1) * g.w]
+        let b = g.px.view_of()[j2 * g.w..(j2 + 1) * g.w]
+        for x in 0..g.w { mixed[x] = (a[x] + (b[x] - a[x]) * f) * k }
+        mixed[g.w] = mixed[g.w - 1]
+        space_add_row(mixed.view_of(), kx, mut s.px.items.slice_mut(y * w, (y + 1) * w))
+    }
+}
+
+/// Light spills around bright chalk: `reach` is in pixels.
+pub fn SpaceSheet.glow(mut s: SpaceSheet, reach: f32, k: f32) {
+    let q = s.quarter()
+    let r = std.num.max((reach / 4.0).to_u64(), 1)
+    q.soften(r, r)
+    s.add(q, k)
+}
+
+/// Lays the light on a frame as chalk of one colour.
+pub fn SpaceSheet.lay(s: SpaceSheet, mut f: blotion.Frame, c: blotion.Ink, opacity: f32) requires s.w == f.w && s.h == f.h {
+    space_lay(s.px.view_of(), mut f.px, s.w, s.h, c, opacity)
+}
+
+/// How solid chalk is for an amount of light. It rises like the light at first and never passes 1.
+@inline
+pub fn space_solid(x: f32) -> f32 { let q = 1.0 + x * (1.0 + x * (0.5 + x * 0.35)); 1.0 - 1.0 / q }
+
+@overflow(wrap)
+fn space_lay(px: [f32], mut out: Vec<u8>, w: u64, h: u64, c: blotion.Ink, opacity: f32) requires px.len == w * h {
+    let n = w * h
+    space_lay_row(px, mut out.items.slice_mut(0, n), c.y.to_f32(), opacity)
+    let half = w / 2
+    for y in 0..h / 2 {
+        let r0 = px[y * 2 * w..(y * 2 + 1) * w]
+        let r1 = px[(y * 2 + 1) * w..(y * 2 + 2) * w]
+        for p in 0..2u64 {
+            let at = n + p * (n / 4) + y * half
+            space_lay_half(r0, r1, mut out.items.slice_mut(at, at + half), if p == 0 { c.u.to_f32() } else { c.v.to_f32() }, opacity)
+        }
+    }
+}
+
+@overflow(wrap)
+fn space_lay_row(px: [f32], mut d: [u8], ink: f32, opacity: f32) requires px.len == d.len {
+    for i in 0..d.len {
+        let a = space_solid(px[i]) * opacity
+        let v = d[i].to_i32().to_f32()
+        d[i] = (v + (ink - v) * a + 0.5).to_i32().to_u8()
+    }
+}
+
+@overflow(wrap)
+fn space_lay_half(r0: [f32], r1: [f32], mut d: [u8], ink: f32, opacity: f32) requires r0.len == d.len * 2 && r1.len == d.len * 2 {
+    for x in 0..d.len {
+        let a = space_solid((r0[x * 2] + r0[x * 2 + 1] + r1[x * 2] + r1[x * 2 + 1]) * 0.25) * opacity
+        let v = d[x].to_i32().to_f32()
+        d[x] = (v + (ink - v) * a + 0.5).to_i32().to_u8()
+    }
+}
+
+/// The light as a mask, a byte a pixel, for chalk that something else colours.
+@overflow(wrap)
+pub fn SpaceSheet.mask(s: SpaceSheet) -> Vec<u8> {
+    let o: Vec<u8> = Vec.filled<u8>(s.px.len(), 0u8)
+    let a = s.px.view_of()
+    for i in 0..a.len { o[i] = (space_solid(a[i]) * 255.0 + 0.5).to_u8() }
+    o
+}
+
+/// Adds what water shows. `m` holds the same drawing made with `cam.mirrored(z).sized(..)`, at any size.
+/// It's smeared downwards, broken into ripples that move with `t` seconds, and dimmed by `k`. `shore` is the row where the water starts.
+@overflow(wrap)
+pub fn SpaceSheet.water(mut s: SpaceSheet, mut m: SpaceSheet, t: f32, shore: f32, k: f32) {
+    let tall = std.num.max(m.h / 36, 1)
+    m.soften(1, tall)
+    let w = s.w
+    let kx = m.w.to_f32() / w.to_f32()
+    let ky = m.h.to_f32() / s.h.to_f32()
+    let top = std.f32.max(shore, 0.0).to_u64()
+    let span = std.f32.max(s.h.to_f32() - shore, 1.0)
+    for y in top..s.h {
+        // Waves look closer together and calmer near the shore.
+        let near = (y.to_f32() - shore) / span
+        let deep = 1.0 / (near + 0.06)
+        let (r1, _) = space_sin_cos(deep * 41.0 + t * 1.9)
+        let (r2, _) = space_sin_cos(deep * 23.0 - t * 1.3 + 1.7)
+        let (r3, _) = space_sin_cos(y.to_f32() * 1.13 + t * 2.9)
+        let push = (r1 * 5.0 + r2 * 7.0 + r3 * 2.0) * (0.15 + near) * kx
+        let light = k * (0.78 + 0.13 * r1 + 0.09 * r3) * space_step(0.0, 0.03, near)
+        let v = std.f32.max((y.to_f32() + 0.5) * ky - 0.5 + r2 * 1.5 * near, 0.0)
+        let j = std.num.min(v.to_u64(), m.h - 1)
+        let a = m.px.view_of()[j * m.w..(j + 1) * m.w]
+        space_water_row(a, kx, push, light, deep * 9.0 + t * 0.7, mut s.px.items.slice_mut(y * w, (y + 1) * w))
+    }
+}
+
+@overflow(wrap)
+fn space_water_row(a: [f32], kx: f32, push: f32, light: f32, phase: f32, mut out: [f32]) requires a.len > 1 {
+    for x in 0..out.len {
+        let u = x.to_f32() * kx + push
+        if u >= 0.0 && u < (a.len - 1).to_f32() {
+            let i = u.to_u64()
+            let c = a[i] + (a[i + 1] - a[i]) * (u - i.to_f32())
+            if c > 0.0005 {
+                let (q, _) = space_sin_cos(x.to_f32() * 0.021 + phase)
+                out[x] = out[x] + c * light * (0.85 + 0.15 * q)
+            }
+        }
+    }
+}
+
+/// Lets the board show through thin chalk: `k` from 0 to 1. Thick chalk hardly changes.
+@overflow(wrap)
+pub fn SpaceSheet.grit(mut s: SpaceSheet, k: f32) {
+    let g = s.grain.view_of()
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let i = y * s.w + x
+            let v = s.px[i]
+            if v > 0.0 { s.px[i] = v * std.f32.max(1.0 - k * 1.5 * g[(y & 255) * 256 + (x & 255)] / (1.0 + v * 0.7), 0.0) }
+        }
+    }
+}
+
+/// Chalk dust wiped over a dark board with a dry cloth: long faint streaks in an oval. `deg` is their direction, against the clock.
+@overflow(wrap)
+pub fn SpaceSheet.smudge(mut s: SpaceSheet, x: f32, y: f32, rx: f32, ry: f32, deg: f32, light: f32, seed: u32) {
+    let w = s.w / 4
+    let h = s.h / 4
+    let q = SpaceSheet { w, h, px: Vec.filled<f32>(w * h, 0.0), grain: [], tmp: [], tmp2: [] }
+    let (sn, cs) = std.f32.sin_cos(deg * 0.0174532925)
+    for j in 0..h {
+        for i in 0..w {
+            let dx = i.to_f32() * 4.0 + 2.0 - x
+            let dy = j.to_f32() * 4.0 + 2.0 - y
+            let e = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
+            if e >= 1.0 { continue }
+            let a = dx * cs - dy * sn
+            let b = dx * sn + dy * cs + a * a * 0.00012
+            let n = hole_noise(a / 260.0 + 40.0, b / 13.0 + 200.0, 256, 512, seed) * 0.5 + hole_noise(a / 420.0 + 40.0, b / 46.0 + 200.0, 256, 512, seed + 1) * 0.7
+            q.px[j * w + i] = light * (1.0 - e) * space_step(0.35, 0.95, n)
+        }
+    }
+    s.add(q, 1.0)
+}

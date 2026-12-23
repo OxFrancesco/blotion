@@ -1,0 +1,5 @@
+/// `teaching`: explainers with Blotion. Chalk, maths, space and sound.
+Package {
+    name: "teaching"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

@@ -1,0 +1,355 @@
+namespace teaching
+
+// Line drawings in 3D: strokes that draw themselves, crumble, and lend their points to dust.
+
+/// One stroke: points `from` to `to` of the drawing. `at` is its place in the order of drawing, 0 to 1.
+@derive(Copy)
+struct SpaceRun { from: u64, to: u64, wide: f32, light: f32, at: f32 }
+
+/// A drawing made of strokes. Set `wide` (metres), `light` and `pose`, then add strokes.
+pub struct SpaceArt { pts: Vec<P3>, runs: Vec<SpaceRun>, pub wide: f32, pub light: f32, pub pose: SpacePose }
+
+pub fn SpaceArt.new() -> SpaceArt { SpaceArt { pts: [], runs: [], wide: 0.01, light: 1.0, pose: space_pose() } }
+
+/// How many pieces of line it has.
+pub fn SpaceArt.count(a: SpaceArt) -> u64 { a.pts.len() - a.runs.len() }
+
+pub fn SpaceArt.pen(mut a: SpaceArt, wide: f32, light: f32) { a.wide = wide; a.light = light }
+
+/// Starts a stroke. `to` goes on with it.
+pub fn SpaceArt.begin(mut a: SpaceArt, p: P3) {
+    let i = a.runs.len()
+    let n = a.pts.len()
+    a.pts.push(a.pose.at(p))
+    a.runs.push(SpaceRun { from: n, to: n + 1, wide: a.wide, light: a.light, at: space_random(i, 77) })
+}
+
+pub fn SpaceArt.to(mut a: SpaceArt, p: P3) {
+    a.pts.push(a.pose.at(p))
+    let i = a.runs.len() - 1
+    a.runs[i].to = a.pts.len()
+}
+
+pub fn SpaceArt.line(mut a: SpaceArt, p: P3, q: P3) { a.begin(p); a.to(q) }
+
+pub fn SpaceArt.path(mut a: SpaceArt, p: [P3]) { for i in 0..p.len { if i == 0 { a.begin(p[0]) } else { a.to(p[i]) } } }
+
+/// A curve through `f(0)` to `f(1)`, in `n` pieces.
+pub fn SpaceArt.curve(mut a: SpaceArt, n: u64, f: f32 -> P3) {
+    a.begin(f(0.0))
+    for i in 1..=n { a.to(f(i.to_f32() / n.to_f32())) }
+}
+
+/// A net over `f(u, v)`: `nu` lines along v and `nv` lines along u, each in `fine` pieces.
+/// `closed_u` leaves out the last line across, where the surface meets itself.
+pub fn SpaceArt.net(mut a: SpaceArt, nu: u64, nv: u64, fine: u64, closed_u: bool, f: (f32, f32) -> P3) {
+    for i in 0..(if closed_u { nu } else { nu + 1 }) {
+        let u = i.to_f32() / nu.to_f32()
+        a.begin(f(u, 0.0))
+        for q in 1..=fine { a.to(f(u, q.to_f32() / fine.to_f32())) }
+    }
+    for i in 0..nv + 1 {
+        let v = i.to_f32() / nv.to_f32()
+        a.begin(f(0.0, v))
+        for q in 1..=fine { a.to(f(q.to_f32() / fine.to_f32(), v)) }
+    }
+}
+
+/// A circle in the plane of x and z, seen from the front, in `parts` strokes.
+pub fn SpaceArt.ring(mut a: SpaceArt, x: f32, y: f32, z: f32, r: f32, parts: u64) { a.arc(x, y, z, r, 0.0, 360.0, parts) }
+
+/// Part of such a circle, by degrees from the right, against the clock.
+pub fn SpaceArt.arc(mut a: SpaceArt, x: f32, y: f32, z: f32, r: f32, from: f32, to: f32, parts: u64) {
+    let fine = std.num.max((std.f32.abs(to - from) / 360.0 * 72.0 / parts.to_f32()).to_u64(), 4)
+    for q in 0..parts {
+        for i in 0..=fine {
+            let k = (q.to_f32() + i.to_f32() / fine.to_f32()) / parts.to_f32()
+            let (s, c) = std.f32.sin_cos((from + (to - from) * k) * 0.0174532925)
+            let p = p3(x + r * c, y, z + r * s)
+            if i == 0 { a.begin(p) } else { a.to(p) }
+        }
+    }
+}
+
+/// Everything in `b`, moved by `p` first.
+pub fn SpaceArt.join(mut a: SpaceArt, b: SpaceArt, p: SpacePose) {
+    let o = a.pts.len()
+    for q in b.pts { a.pts.push(a.pose.at(p.at(q))) }
+    for r in b.runs { a.runs.push(SpaceRun { from: r.from + o, to: r.to + o, ..r }) }
+}
+
+/// Makes strokes appear in the order they were added instead of a random one.
+pub fn SpaceArt.in_order(mut a: SpaceArt) {
+    let n = a.runs.len().to_f32()
+    for i in 0..a.runs.len() { a.runs[i].at = i.to_f32() / n }
+}
+
+/// How a drawing is drawn.
+@derive(Copy)
+pub struct SpaceInk {
+    /// Times the light of its strokes.
+    pub light: f32 = 1.0
+    /// Times the width of its strokes. In a posed camera, pass the pose's scale here too.
+    pub wide: f32 = 1.0
+    /// The thinnest line, in pixels. Thinner ones get fainter.
+    pub thin: f32 = 0.0
+    /// How much is drawn, 0 to 1.
+    pub drawn: f32 = 1.0
+    /// How much has crumbled away, 0 to 1.
+    pub gone: f32 = 0.0
+    /// Light halves every `haze` metres past `clear`. 0 is no haze.
+    pub haze: f32 = 0.0
+    pub clear: f32 = 0.0
+    /// Fades lines nearer than this many metres.
+    pub near: f32 = 0.0
+    /// Chalk on a rough board, 0 to 1.
+    pub rough: f32 = 0.0
+}
+
+/// Draws `a` as `cam` sees it.
+@overflow(wrap)
+pub fn SpaceSheet.art(mut s: SpaceSheet, cam: SpaceCam, a: SpaceArt, k: SpaceInk) {
+    let w = s.w
+    let h = s.h
+    space_art(mut s.px.items.slice_mut(0, w * h), s.grain.view_of(), w, h, cam, a, k)
+}
+
+@overflow(wrap)
+fn space_art(mut px: [f32], grain: [f32], w: u64, h: u64, cam: SpaceCam, a: SpaceArt, k: SpaceInk) requires px.len == w * h && grain.len == 65536 {
+    for ri in 0..a.runs.len() {
+        let r = a.runs[ri]
+        let n = r.to - r.from
+        if n < 2 { continue }
+        // Each stroke takes 0.4 of the time and starts at its own moment.
+        let part = space_unit((k.drawn * 1.0001 - r.at * 0.6) / 0.4)
+        if part <= 0.0 { continue }
+        let upto = part * (n - 1).to_f32()
+        let p = cam.at(a.pts[r.from])
+        let wide = r.wide * k.wide * cam.zoom
+        let light = r.light * k.light
+        for i in 0..n - 1 {
+            if i.to_f32() >= upto { break }
+            let q = cam.at(a.pts[r.from + i + 1])
+            let left = upto - i.to_f32()
+            let e = if left < 1.0 { p.toward(q, left) } else { q }
+            if k.gone <= 0.0 || space_random(r.from + i, 9) >= k.gone { space_segment(mut px, grain, w, h, p, e, wide, light, k) }
+            p = q
+        }
+    }
+}
+
+/// A piece of line in camera space, cut where it passes behind the camera.
+@inline
+fn space_segment(mut px: [f32], grain: [f32], w: u64, h: u64, a: P3, b: P3, wide: f32, light: f32, k: SpaceInk) requires px.len == w * h && grain.len == 65536 {
+    let edge: f32 = 0.02
+    if a.z < edge && b.z < edge { return }
+    let p = if a.z < edge { a.toward(b, (edge - a.z) / (b.z - a.z)) } else { a }
+    let q = if b.z < edge { b.toward(a, (edge - b.z) / (a.z - b.z)) } else { b }
+    let ip = 1.0 / p.z
+    let iq = 1.0 / q.z
+    let x0 = p.x * ip
+    let y0 = p.y * ip
+    let x1 = q.x * iq
+    let y1 = q.y * iq
+    let fw = w.to_f32() + 40.0
+    let fh = h.to_f32() + 40.0
+    if x0 < -40.0 && x1 < -40.0 || y0 < -40.0 && y1 < -40.0 || x0 > fw && x1 > fw || y0 > fh && y1 > fh { return }
+    let far = (p.z + q.z) * 0.5
+    let l = light
+    if k.haze > 0.0 && far > k.clear { l = l / (1.0 + (far - k.clear) / k.haze) }
+    if k.near > 0.0 { l = l * space_step(k.near * 0.25, k.near, far) }
+    if l < 0.003 { return }
+    let w0 = wide * ip
+    let w1 = wide * iq
+    space_line(mut px, grain, w, h, x0, y0, x1, y1, if w0 < k.thin { k.thin } else { w0 }, if w1 < k.thin { k.thin } else { w1 }, l, l, k.rough)
+}
+
+/// Three axes with arrow heads, `size` long.
+pub fn SpaceArt.axes(mut a: SpaceArt, size: f32) {
+    let o = p3(0.0, 0.0, 0.0)
+    a.arrow(o, p3(size, 0.0, 0.0), size * 0.06)
+    a.arrow(o, p3(0.0, size, 0.0), size * 0.06)
+    a.arrow(o, p3(0.0, 0.0, size), size * 0.06)
+}
+
+/// A line with a cone of `head` metres at its end.
+pub fn SpaceArt.arrow(mut a: SpaceArt, p: P3, q: P3, head: f32) {
+    a.line(p, q)
+    let d = q.sub(p).unit()
+    let u = d.cross(if std.f32.abs(d.z) < 0.9 { p3(0.0, 0.0, 1.0) } else { p3(1.0, 0.0, 0.0) }).unit()
+    let v = d.cross(u)
+    let foot = q.sub(d.times(head))
+    for i in 0..8u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 0.7853981634)
+        a.line(q, foot.add(u.times(c * head * 0.35)).add(v.times(s * head * 0.35)))
+    }
+}
+
+/// A globe of `lat` rings and `lon` half circles.
+pub fn SpaceArt.sphere(mut a: SpaceArt, c: P3, r: f32, lat: u64, lon: u64) {
+    a.net(lon, lat, 48, true) { u, v =>
+        let (s, k) = std.f32.sin_cos(u * 6.2831853)
+        let (sv, cv) = std.f32.sin_cos(v * 3.1415927)
+        c.add(p3(r * sv * k, r * sv * s, r * cv))
+    }
+}
+
+// ---- dust
+
+/// Points that dust can take the shape of.
+pub struct SpaceCloud { pub pts: Vec<P3> }
+
+/// `n` points spread evenly along a drawing, more where strokes are wide and bright. `spread` scatters them by that many metres.
+pub fn SpaceArt.dust(a: SpaceArt, n: u64, spread: f32, seed: u32) -> SpaceCloud {
+    let sum: Vec<f32> = []
+    let at: Vec<u64> = []
+    let total: f32 = 0.0
+    for r in a.runs {
+        for i in r.from..r.to - 1 {
+            total += a.pts[i].sub(a.pts[i + 1]).len() * (0.2 + r.light)
+            sum.push(total)
+            at.push(i)
+        }
+    }
+    let o: Vec<P3> = Vec.with_capacity<P3>(n)
+    if at.len() == 0 { return SpaceCloud { pts: move o } }
+    let i: u64 = 0
+    for q in 0..n {
+        let want = (q.to_f32() + space_random(q, seed)) / n.to_f32() * total
+        while i + 1 < sum.len() && sum[i] < want { i += 1 }
+        let p = a.pts[at[i]].toward(a.pts[at[i] + 1], space_random(q, seed + 1))
+        let g = p3(space_random(q, seed + 2) - 0.5, space_random(q, seed + 3) - 0.5, space_random(q, seed + 4) - 0.5)
+        o.push(p.add(g.times(2.0 * spread * space_random(q, seed + 5))))
+    }
+    // Neighbours in the list shouldn't be neighbours in the shape, or they would all move together.
+    for q in 0..n {
+        let j = (space_random(q, seed + 6) * n.to_f32()).to_u64() % n
+        let t = o[q]
+        o[q] = o[j]
+        o[j] = t
+    }
+    SpaceCloud { pts: move o }
+}
+
+/// `n` points in a ball, thicker towards the middle.
+pub fn space_ball(n: u64, c: P3, r: f32, seed: u32) -> SpaceCloud {
+    let o: Vec<P3> = Vec.with_capacity<P3>(n)
+    for q in 0..n { o.push(c.add(space_way(q, seed).times(r * space_random(q, seed + 2)))) }
+    SpaceCloud { pts: move o }
+}
+
+/// Moves every point.
+pub fn SpaceCloud.posed(c: SpaceCloud, p: SpacePose) -> SpaceCloud { SpaceCloud { pts: [p.at(q) for q in c.pts] } }
+
+/// Any direction, for a number and a seed.
+@inline
+pub fn space_way(i: u64, seed: u32) -> P3 {
+    let z = space_random(i, seed) * 2.0 - 1.0
+    let (s, c) = space_sin_cos(space_random(i, seed + 1) * 6.2831853)
+    let r = std.f32.sqrt(1.0 - z * z)
+    P3 { x: r * c, y: r * s, z }
+}
+
+/// How dust looks and travels between two shapes.
+@derive(Copy)
+pub struct SpaceDust {
+    /// 0 is all in the first shape, 1 all in the second.
+    pub p: f32
+    /// The grain, in metres, and its light.
+    pub size: f32 = 0.01
+    pub light: f32 = 0.6
+    /// Degrees it swirls on the way, around `about`, in the plane of x and z.
+    pub swirl: f32 = 140.0
+    pub about: P3
+    /// How far it wanders from the straight way, in metres.
+    pub wide: f32 = 1.0
+    /// How late the last grain leaves, as a part of the whole.
+    pub late: f32 = 0.5
+    /// How far back its streak starts, in the same numbers as `p`.
+    pub streak: f32 = 0.012
+    /// Hides grains that have arrived, or haven't left, by this much.
+    pub settle: f32 = 0.0
+    pub seed: u32 = 1
+}
+
+@inline
+fn space_travel(a: P3, b: P3, i: u64, p: f32, k: SpaceDust) -> P3 {
+    let e = space_unit(p * (1.0 + k.late) - k.late * space_random(i, k.seed + 11))
+    let s = e * e * (3.0 - 2.0 * e)
+    let q = a.toward(b, s)
+    let hump = 4.0 * s * (1.0 - s)
+    // Turning is strongest halfway, and grains further out turn less.
+    let (sn, cs) = space_sin_cos(k.swirl * 0.0174532925 * hump * (0.5 + 0.7 * space_random(i, k.seed + 12)))
+    let d = q.sub(k.about)
+    let grow = 1.0 + hump * 0.35 * space_random(i, k.seed + 15)
+    let r = P3 { x: (d.x * cs - d.z * sn) * grow, y: d.y, z: (d.x * sn + d.z * cs) * grow }
+    k.about.add(r).add(space_way(i, k.seed + 13).times(k.wide * hump * space_random(i, k.seed + 14)))
+}
+
+/// Dust on its way from one shape to another. Grain `i` goes from point `i` of `a` to point `i` of `b`.
+pub fn SpaceSheet.dust(mut s: SpaceSheet, cam: SpaceCam, a: SpaceCloud, b: SpaceCloud, k: SpaceDust) {
+    let n = std.num.min(a.pts.len(), b.pts.len())
+    s.grains(cam, n, k.size, k.light) { i =>
+        (space_travel(a.pts[i], b.pts[i], i, k.p, k), space_travel(a.pts[i], b.pts[i], i, k.p - k.streak, k))
+    }
+}
+
+/// Dust that moves as you like: `f(i)` says where grain `i` is now, and where its streak begins.
+@inline(always)
+pub fn SpaceSheet.grains(mut s: SpaceSheet, cam: SpaceCam, n: u64, size: f32, light: f32, f: u64 -> (P3, P3)) {
+    let w = s.w
+    let h = s.h
+    for i in 0..n {
+        let (now, before) = f(i)
+        let p = cam.at(now)
+        if p.z < 0.05 { continue }
+        let ip = 1.0 / p.z
+        let x = p.x * ip
+        let y = p.y * ip
+        if !(x > -60.0 && y > -60.0 && x < w.to_f32() + 60.0 && y < h.to_f32() + 60.0) { continue }
+        let q = cam.at(before)
+        if q.z < 0.05 { continue }
+        let iq = 1.0 / q.z
+        // No two grains are alike.
+        let v = space_random(i, 21)
+        s.grain_at(x, y, q.x * iq, q.y * iq, size * cam.zoom * ip * (0.5 + v), light * (0.35 + 0.65 * space_random(i, 22)))
+    }
+}
+
+/// One grain: a short streak, or a dot when it hardly moves. The faster it goes, the fainter it is.
+@overflow(wrap)
+fn SpaceSheet.grain_at(mut s: SpaceSheet, x0: f32, y0: f32, x1: f32, y1: f32, size: f32, light: f32) {
+    let w = s.w
+    let h = s.h
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let far = std.f32.abs(dx) + std.f32.abs(dy)
+    let r = if size < 0.8 { 0.8 } else { size }
+    let a = if size < 0.8 { light * size * size * 1.5625 } else { light }
+    if a < 0.002 { return }
+    if far > r * 0.8 {
+        // A streak that ends in the middle of a pixel is stretched to a whole one.
+        let b = a * (r + 2.0) / (r + 2.0 + far * 0.35)
+        let k = if far < 2.0 { 2.0 / far } else { 1.0 }
+        space_line(mut s.px.items.slice_mut(0, w * h), s.grain.view_of(), w, h, x0, y0, x0 + dx * k, y0 + dy * k, r, r * 0.6, b, b * 0.5, 0.0)
+        return
+    }
+    if r <= 1.5 {
+        // A dot over four pixels.
+        let fx = x0 - 0.5
+        let fy = y0 - 0.5
+        if !(fx >= 0.0 && fy >= 0.0 && fx < (w - 1).to_f32() && fy < (h - 1).to_f32()) { return }
+        let ix = fx.to_u64()
+        let iy = fy.to_u64()
+        let ax = fx - ix.to_f32()
+        let ay = fy - iy.to_f32()
+        let at = iy * w + ix
+        let l = a * r * r
+        s.px[at] = s.px[at] + l * (1.0 - ax) * (1.0 - ay)
+        s.px[at + 1] = s.px[at + 1] + l * ax * (1.0 - ay)
+        s.px[at + w] = s.px[at + w] + l * (1.0 - ax) * ay
+        s.px[at + w + 1] = s.px[at + w + 1] + l * ax * ay
+        return
+    }
+    s.spot(x0, y0, r, a * 1.4)
+}

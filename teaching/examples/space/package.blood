@@ -1,0 +1,9 @@
+/// A torus of lines and a black hole. `space render OUT.mp4`.
+Package {
+    name: "space"
+    entry: "space.main"
+    deps: [
+        Dep { name: "blotion", allow_ffi: true }
+        Dep { name: "teaching", allow_ffi: true }
+    ]
+}
