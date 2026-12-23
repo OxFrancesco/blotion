@@ -100,7 +100,7 @@ Colour is kept at half resolution both ways, as in the finished H.264 file. Thin
 | `animation-utils`: `makeTransform`, `interpolateStyles` | Ported | `Matrix`. There are no style strings to interpolate |
 | `gif` | Ported | GIFs play through `Frame.video` |
 | `animated-emoji` | Partly | `Setter.emoji` draws still emoji from a font. Animated ones are videos you download |
-| `lottie` | Planned | Needs its own player |
+| `lottie`: `<Lottie>`, `getLottieMetadata` | Partly | `Lottie.load` or `Lottie.parse`, `Frame.lottie`, `Lottie.metadata`. Its own player, scored against lottie-web by `bench/lottie`. `playbackRate`, `direction` and `loop` are in `Lottie.play` and pick the frames Remotion picks. Remotion shows one of the file's frames on every frame of the video, whatever its frame rate: pass `frame / fps` of the Lottie for that. `assetsPath` is `Lottie.assets`, and text needs its font from `Lottie.font` unless the file holds the letters. For a changing speed, work out the seconds yourself. Not there: expressions other than a plain `loopOut()`, offset paths, perspective, slots and layer styles |
 | `three`, `rive`, `skia`, `gsap`, `maps`, `mac-cursors` | No | JavaScript and WebGL libraries. Render 3D elsewhere, such as in Blender, and bring in the frames as video |
 
 ## Text, captions and sound

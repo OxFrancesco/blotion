@@ -8,7 +8,8 @@ struct LotPen { w: f64, h: f64, inside: Place, measure: bool, loose: bool, seen:
 
 /// Lays the animation over the box `to`, as large as fits with its shape kept, `seconds` after its start.
 /// It runs at the speed the file asks for. Remotion shows one of the file's frames on every frame of the video instead: for that, pass `frame / l.metadata().fps`.
-pub fn Frame.lottie(mut f: Frame, l: Lottie, seconds: f64, to: Place, look: Look) {
+pub fn Frame.lottie(mut f: Frame, l: Lottie, seconds: f64, to: Place, how: Look) {
+    let look = how
     let t = l.frame_at(seconds)
     if f.noted(l.key, [t, to.x, to.y, to.w, to.h, if l.mergePaths { 1.0 } else { 0.0 }]) { let _ = f.noted(5, look_notes(look)); return }
     if to.w <= 0.0 || to.h <= 0.0 || look.opacity <= 0.0 { return }
@@ -29,6 +30,8 @@ pub fn Frame.lottie(mut f: Frame, l: Lottie, seconds: f64, to: Place, look: Look
     let p = LotPen { w: w.to_f64(), h: h.to_f64(), inside: box, measure: false, loose: false, seen: .None, stroke: svg.stroke_scratch_new() }
     l.comp(mut g, mut p, 0, t, Matrix { a: box.w / l.w, e: box.h / l.h, c: box.x, f: box.y })
     f.take_back(mut g)
+    // Round corners belong to the animation, not to the even box around it.
+    if plain && look.radius > 0.0 && look.inside is .None { look = Look { inside: .Some(at), ..look } }
     f.lay_frame(g, if plain { Place { x: x0, y: y0, w: w.to_f64(), h: h.to_f64() } } else { Place { x: at.x, y: at.y, w: w.to_f64() / zoom, h: h.to_f64() / zoom } }, look)
     f.keep(move g)
 }
@@ -77,7 +80,6 @@ fn Lottie.spot(l: Lottie, c: u64, i: u64, t: f64) -> Matrix {
     let deep: u64 = 0
     while up is .Some(k) { if deep > 200 { break }; m = m.then(l.comps[c].layers[k].mover.at(t)); up = l.comps[c].layers[k].parent; deep += 1 }
     let o = Matrix {}
-    let solid = 1.0f64
     for x in l.comps[c].layers[i].fx { if x.kind == 35 { o = o.then(x.moved(t)) } }
     o.then(m.flat())
 }
@@ -99,6 +101,8 @@ fn Lottie.layer(l: Lottie, mut f: Frame, mut p: LotPen, c: u64, i: u64, t: f64, 
     let reach = if filters > 0 { y.reach(t, lot_scale(m)) } else { 0.0 }
     p.start(true)
     l.content(mut f, mut p, y, t, m, 1.0)
+    // A brush along the masks can go where the layer itself doesn't.
+    for x in y.fx { if x.kind == 22 { for k in y.masks { let d = svg.path_buf_new(16); k.form.at(t).trace(m, mut d); let b = svg.path_bbox(d); if b.valid { p.saw(Place { x: b.min_x, y: b.min_y, w: b.max_x - b.min_x, h: b.max_y - b.min_y }) } } } }
     let .Some(z) = p.room(reach) else { return }
     let g = Frame.glass(z.w.to_u64(), z.h.to_u64())
     let was = p.enter(z)
@@ -445,8 +449,18 @@ fn LotPen.veil(p: LotPen, d: svg.PathBuf, even: bool) -> Option<Stamp> {
     // Masks are at least four pixels each way.
     x0 = std.num.max(std.num.min(x0, x1 - 4.0), 0.0)
     y0 = std.num.max(std.num.min(y0, y1 - 4.0), 0.0)
-    .Some(cover(d, even, x0, y0, std.num.max((x1 - x0).to_u64(), 4), std.num.max((y1 - y0).to_u64(), 4)))
+    let w = std.num.max((x1 - x0).to_u64(), 4)
+    let h = std.num.max((y1 - y0).to_u64(), 4)
+    let c = svg.canvas_try_new(w, h) catch { _ => return .None }
+    let s = svg.raster_scratch_new(w, h)
+    svg.raster_fill_solid(mut c, d, svg.tf_translate(0.0 - x0, 0.0 - y0), if even { .EvenOdd } else { .NonZero }, 0xFFFFFFFF, mut s)
+    let m: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
+    lot_alpha(c.pixels.view_of(), mut m.items.slice_mut(0, w * h))
+    let half = halve_side(m.view_of(), w, h)
+    .Some(Stamp { w, h, mask: move m, half: move half, key: 0, x: x0, y: y0 })
 }
+@overflow(wrap)
+fn lot_alpha(s: [u8], mut d: [u8]) requires s.len == d.len * 4 { for i in 0..d.len { d[i] = s[i * 4 + 3] } }
 
 /// The mask of a line along a path, drawn in the path's own space and moved by `m`.
 fn LotPen.line(mut p: LotPen, d: svg.PathBuf, m: Matrix, w: f64, cap: svg.LineCap, join: svg.LineJoin, miter: f64) -> Option<Stamp> {
