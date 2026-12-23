@@ -26,9 +26,39 @@ fn Lottie.filter(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, t: f64, m:
             // One colour stays itself however it's mixed. More than one have to mix as light, as browsers do in filters.
             if y.kind is .Solid || y.kind is .Shape && y.drawing.styles.len() == 1 && y.drawing.styles[0].grad is .None { g.lot_blur(if way == 3.0 { 0.0 } else { s }, if way == 2.0 { 0.0 } else { s }) }
             else { g.lot_blur_light(if way == 3.0 { 0.0 } else { s }, if way == 2.0 { 0.0 } else { s }) }
-        } else if x.kind == 25 { l.drop_shadow(mut g, mut p, y, x, t, m) }
+        } else if x.kind == 22 { l.stroke_masks(mut g, mut p, y, x, t, m) }
+        else if x.kind == 25 { l.drop_shadow(mut g, mut p, y, x, t, m) }
         else if x.kind == 20 || x.kind == 21 || x.kind == 23 || x.kind == 24 { g.lot_tint(x, t) }
     }
+}
+
+/// The stroke effect: a brush that follows the layer's masks, over the layer (1), instead of it (2), or to show it (3).
+fn Lottie.stroke_masks(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, x: LotFx, t: f64, m: Matrix) {
+    let how = x.at(10, t)
+    let from = std.num.min(x.at(7, t), x.at(8, t)) / 100.0
+    let to = std.num.max(x.at(7, t), x.at(8, t)) / 100.0
+    let gap = x.at(4, t) * 2.0 * x.at(9, t) / 100.0
+    let o = svg.path_buf_new(32)
+    for i in 0..y.masks.len() {
+        if x.at(1, t) != 1.0 && i.to_f64() != x.at(0, t) - 1.0 { continue }
+        let q = y.masks[i].form.at(t)
+        if !q.closed { continue }
+        let d = svg.path_buf_new(16)
+        q.trace(Matrix {}, mut d)
+        let r = Path { d: move d }
+        if from > 0.0 || to < 1.0 { let n = r.length(); let long = std.f64.floor(n * (to - from) / (1.0 + gap)) * (1.0 + gap); r = r.part(n * from, n * from + long) }
+        for c in (if gap > 0.0 { lot_dash(r.d, [1.0, gap], 1.0) } else { r.d }).cmds { o.cmds.push(c) }
+    }
+    let s = p.line(o, m, x.at(4, t) * 2.0, .Round, .Miter, 4.0)
+    let solid = unit(x.at(6, t))
+    if how == 3.0 {
+        let a: Vec<u8> = Vec.filled<u8>(g.w * g.h, 0u8)
+        if s is .Some(c) { lot_veil(mut a, g.w, c, (solid * 255.0 + 0.5).to_u32(), 'a') }
+        g.keep_under(a.view_of())
+        return
+    }
+    if how == 2.0 { g.wipe() }
+    if s is .Some(c) { g.stamp(c, 0.0, 0.0, ink(lot_ink(x.rgb(3, t))), Look { opacity: solid }) }
 }
 
 /// Blurs across and down by different amounts.

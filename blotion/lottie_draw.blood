@@ -66,7 +66,7 @@ fn lot_box(m: Matrix, b: Place) -> svg.PathBuf {
 
 fn Lottie.comp(l: Lottie, mut f: Frame, mut p: LotPen, c: u64, t: f64, m: Matrix) {
     let i = l.comps[c].layers.len()
-    while i > 0 { i -= 1; if !l.comps[c].layers[i].source { l.layer(mut f, mut p, c, i, t, m) } }
+    while i > 0 { i -= 1; if !l.comps[c].layers[i].source { l.layer(mut f, mut p, c, i, t, m, false) } }
 }
 
 /// A layer's transform with its parents', in the composition.
@@ -81,9 +81,10 @@ fn Lottie.spot(l: Lottie, c: u64, i: u64, t: f64) -> Matrix {
     o.then(m.flat())
 }
 
-fn Lottie.layer(l: Lottie, mut f: Frame, mut p: LotPen, c: u64, i: u64, t: f64, base: Matrix) {
+/// `matte` layers show through another one, so they count even when hidden.
+fn Lottie.layer(l: Lottie, mut f: Frame, mut p: LotPen, c: u64, i: u64, t: f64, base: Matrix, matte: bool) {
     let y = l.comps[c].layers[i]
-    if y.hidden || t < y.from || t >= y.to || y.kind is .Null | .Other { return }
+    if y.hidden && !matte || t < y.from || t >= y.to || y.kind is .Null | .Other { return }
     let solid = y.opacity.one(t) / 100.0
     for x in y.fx { if x.kind == 35 { solid *= x.at(8, t) / 100.0 } }
     if solid <= 0.0 { return }
@@ -91,8 +92,8 @@ fn Lottie.layer(l: Lottie, mut f: Frame, mut p: LotPen, c: u64, i: u64, t: f64, 
     let m = l.spot(c, i, t).then(base)
     if p.measure { l.content(mut f, mut p, y, t, m, 1.0); return }
     let filters: u64 = 0
-    for x in y.fx { if x.kind != 35 { filters += 1 } }
-    let plain = y.blend is .Normal && y.matte_by is .None && y.masks.len() == 0 && filters == 0
+    for x in y.fx { if x.kind != 35 && x.kind != 28 { filters += 1 } }
+    let plain = y.blend is .Normal && y.matte_by is .None && y.shown_by is .None && y.masks.len() == 0 && filters == 0
     if plain && (solid >= 1.0 || y.single()) { l.content(mut f, mut p, y, t, m, solid); return }
     let g = f.open()
     let was = p.inside
@@ -101,8 +102,13 @@ fn Lottie.layer(l: Lottie, mut f: Frame, mut p: LotPen, c: u64, i: u64, t: f64, 
     l.content(mut g, mut p, y, t, m, 1.0)
     p.inside = was
     if filters > 0 { l.filter(mut g, mut p, y, t, m) }
+    let soft = false
+    for x in y.masks { if x.soft { soft = true } }
     if y.masks.len() > 0 { l.mask_layer(mut g, mut p, y, c, t, m, base) }
-    if y.matte_by is .Some(k) { l.matte(mut g, mut p, c, k, y.matte, t, base) }
+    let mask_by = y.matte_by is .Some(_) && y.matte < 4 || y.shown_by is .Some(_)
+    if (soft || mask_by) && y.spills() { l.crop(mut g, mut p, y, t, m, base, soft, mask_by) }
+    if y.matte_by is .Some(k) { l.matte(mut g, mut p, c, k, y.matte, t, base, false) }
+    if y.shown_by is .Some(k) { l.matte(mut g, mut p, c, k, 1, t, base, true) }
     f.shut(move g, Look { opacity: solid, blend: y.blend, inside: .Some(was) })
 }
 
@@ -113,6 +119,26 @@ fn Frame.shut(mut f: Frame, move g: Frame, look: Look) {
     f.keep(move g)
 }
 fn Frame.drop_group(mut f: Frame, move g: Frame) { f.take_back(mut g); f.keep(move g) }
+
+/// Whether the layer can draw outside the box around its outlines.
+fn LotLayer.spills(y: LotLayer) -> bool {
+    if y.kind is .Comp | .Text { return true }
+    for s in y.drawing.styles { if s.line { return true } }
+    false
+}
+
+/// Browsers cut whatever has an SVG mask to the box around its outlines and a tenth more, however wide its lines are.
+fn Lottie.crop(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, t: f64, m: Matrix, base: Matrix, soft: bool, matte: bool) {
+    p.measure = true
+    p.seen = .None
+    l.content(mut g, mut p, y, t, Matrix {}, 1.0)
+    p.measure = false
+    let .Some(b) = p.seen else { return }
+    if soft { p.cut(mut g, lot_box(m, lot_tenth(b))) }
+    if matte { if base.back() is .Some(k) { p.cut(mut g, lot_box(base, lot_tenth(lot_around(m.then(k), b)))) } }
+}
+fn lot_tenth(b: Place) -> Place { Place { x: b.x - b.w * 0.1, y: b.y - b.h * 0.1, w: b.w * 1.2, h: b.h * 1.2 } }
+fn LotPen.cut(p: LotPen, mut g: Frame, d: svg.PathBuf) { if p.veil(d, false) is .Some(c) { g.mask(c, 0.0, 0.0) } else { g.wipe() } }
 
 /// Whether the layer is one thing, so making it fainter needs no group.
 fn LotLayer.single(y: LotLayer) -> bool { y.kind is .Solid | .Picture || y.kind is .Shape && y.drawing.styles.len() == 1 }
@@ -160,11 +186,11 @@ fn Lottie.inner(l: Lottie, mut f: Frame, mut p: LotPen, y: LotLayer, t: f64, m: 
 }
 
 /// Keeps what another layer covers, by its transparency (1, 2) or its lightness (3, 4). Even kinds are the other way round.
-fn Lottie.matte(l: Lottie, mut g: Frame, mut p: LotPen, c: u64, k: u64, how: u64, t: f64, base: Matrix) {
+fn Lottie.matte(l: Lottie, mut g: Frame, mut p: LotPen, c: u64, k: u64, how: u64, t: f64, base: Matrix, hidden: bool) {
     // lottie-web draws the whole layer for a kind it doesn't know, and it doesn't know the last one.
     if how < 1 || how > 3 { return }
     let h = g.open()
-    l.layer(mut h, mut p, c, k, t, base)
+    l.layer(mut h, mut p, c, k, t, base, hidden)
     let n = g.w * g.h
     if how == 1 { g.keep_under(h.alpha.view_of()) }
     else {

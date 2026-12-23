@@ -5,8 +5,8 @@ namespace blotion
 //
 // Drawn: shape layers with every kind of outline, fill, line, dash and gradient, trim paths, rounded corners, pucker and bloat, zig-zag
 // and repeaters, solids, pictures, text, precomps with time remapping, nulls, parents, masks, track mattes, blend modes, and the effects
-// fill, tint, tritone, levels, drop shadow, Gaussian blur and transform.
-// Skipped without a word: expressions, sound, cameras and perspective, offset paths, the stroke effect, layer styles, other effects,
+// fill, tint, tritone, levels, drop shadow, stroke, set matte, Gaussian blur and transform.
+// Skipped without a word: expressions, sound, cameras and perspective, offset paths, layer styles, other effects,
 // slots, and text for which there's neither a letter shape in the file nor a font from `Lottie.font`.
 
 /// How a Lottie plays. Remotion's options, with its names and defaults. For a speed that changes, work out the seconds you pass yourself.
@@ -37,14 +37,15 @@ struct LotPic { id: str, w: f64, h: f64, file: str, pic: Option<Pic> }
 @derive(Copy, Eq)
 enum LotKind { Comp, Solid, Picture, Null, Shape, Text, Other }
 
-struct LotMask { mode: u8, inv: bool, form: LotForm, opacity: LotTrack, grow: LotTrack }
+/// `soft` masks are more than a plain cut-out: see-through, inverted, grown or taken away.
+struct LotMask { mode: u8, inv: bool, soft: bool, form: LotForm, opacity: LotTrack, grow: LotTrack }
 /// An effect. `room` is how far around the layer's shapes it reaches, in parts of their box: x, y, width and height.
 struct LotFx { kind: u64, v: Vec<LotTrack>, room: [f64; 4] }
 
 struct LotLayer {
     kind: LotKind, ind: f64, parent: Option<u64>, from: f64, to: f64, start: f64, stretch: f64, mover: LotMover, opacity: LotTrack, hidden: bool, source: bool, blend: Blend
     w: f64, h: f64, rgb: u32, asset: Option<u64>, remap: Option<LotTrack>
-    drawing: LotDrawing, text: Option<LotText>, masks: Vec<LotMask>, matte: u64, matte_by: Option<u64>, fx: Vec<LotFx>
+    drawing: LotDrawing, text: Option<LotText>, masks: Vec<LotMask>, matte: u64, matte_by: Option<u64>, shown_by: Option<u64>, fx: Vec<LotFx>
 }
 
 // ---- reading
@@ -182,6 +183,7 @@ fn Lottie.read_layers(l: Lottie, v: std.json.Value, age: u64) -> Vec<LotLayer> {
     for i in 0..o.len() {
         let .Some(x) = v.at_view(i) else { continue }
         if x.get_view("parent") is .Some(p) { o[i].parent = lot_by_ind(o, lot_one(p, -1.0)) }
+        for k in 0..o[i].fx.len() { if o[i].fx[k].kind == 28 { o[i].shown_by = lot_by_ind(o, o[i].fx[k].at(0, 0.0)) } }
         if o[i].matte > 0 { o[i].matte_by = if x.get_view("tp") is .Some(p) { lot_by_ind(o, lot_one(p, -1.0)) } else if i > 0 { .Some(i - 1) } else { .None } }
     }
     o
@@ -194,7 +196,7 @@ fn Lottie.read_layer(l: Lottie, x: std.json.Value, age: u64) -> LotLayer {
     let ty = lot_num(x, "ty", 99.0).to_u64()
     let kind: LotKind = if ty == 0 { .Comp } else if ty == 1 { .Solid } else if ty == 2 { .Picture } else if ty == 3 { .Null } else if ty == 4 { .Shape } else if ty == 5 { .Text } else { .Other }
     let stretch = lot_num(x, "sr", 1.0)
-    let y = LotLayer { kind, ind: lot_num(x, "ind", -2.0), parent: .None, from: lot_num(x, "ip", 0.0), to: lot_num(x, "op", 0.0), start: lot_num(x, "st", 0.0), stretch: if stretch == 0.0 { 1.0 } else { stretch }, mover: LotMover.read(ks, lot_num(x, "ao", 0.0) != 0.0), opacity: lot_track(ks, "o", [100.0]), hidden: lot_num(x, "hd", 0.0) != 0.0, source: lot_num(x, "td", 0.0) != 0.0, blend: lot_blend(lot_num(x, "bm", 0.0)), w: lot_num(x, if kind is .Solid { "sw" } else { "w" }, 0.0), h: lot_num(x, if kind is .Solid { "sh" } else { "h" }, 0.0), rgb: 0, asset: .None, remap: .None, drawing: LotDrawing.new(), text: .None, masks: [], matte: lot_num(x, "tt", 0.0).to_u64(), matte_by: .None, fx: lot_fxs(x) }
+    let y = LotLayer { kind, ind: lot_num(x, "ind", -2.0), parent: .None, from: lot_num(x, "ip", 0.0), to: lot_num(x, "op", 0.0), start: lot_num(x, "st", 0.0), stretch: if stretch == 0.0 { 1.0 } else { stretch }, mover: LotMover.read(ks, lot_num(x, "ao", 0.0) != 0.0), opacity: lot_track(ks, "o", [100.0]), hidden: lot_num(x, "hd", 0.0) != 0.0, source: lot_num(x, "td", 0.0) != 0.0, blend: lot_blend(lot_num(x, "bm", 0.0)), w: lot_num(x, if kind is .Solid { "sw" } else { "w" }, 0.0), h: lot_num(x, if kind is .Solid { "sh" } else { "h" }, 0.0), rgb: 0, asset: .None, remap: .None, drawing: LotDrawing.new(), text: .None, masks: [], matte: lot_num(x, "tt", 0.0).to_u64(), matte_by: .None, shown_by: .None, fx: lot_fxs(x) }
     let id = lot_id(x, "refId")
     if kind is .Comp { for i in 1..l.comps.len() { if l.comps[i].id == id { y.asset = .Some(i) } }; if x.get_view("tm") is .Some(m) { y.remap = .Some(LotTrack.read(m, [0.0])) } }
     if kind is .Picture { for i in 0..l.pics.len() { if l.pics[i].id == id { y.asset = .Some(i) } } }
@@ -208,7 +210,11 @@ fn lot_css(s: str) -> u32 { let p = css(s); (p.r * 255.0 + 0.5).to_u32() << 16 |
 
 fn lot_mask(q: std.json.Value, old: bool) -> LotMask {
     let m = std.bytes.of_str(lot_text(q, "mode"))
-    LotMask { mode: if m.len() > 0 { m[0] } else { 'n' }, inv: lot_num(q, "inv", 0.0) != 0.0, form: LotForm.read(q, "pt", if old { .Some(lot_num(q, "cl", 1.0) != 0.0) } else { .None }), opacity: lot_track(q, "o", [100.0]), grow: lot_track(q, "x", [0.0]) }
+    let mode: u8 = if m.len() > 0 { m[0] } else { 'n' }
+    let inv = lot_num(q, "inv", 0.0) != 0.0
+    let o = lot_track(q, "o", [100.0])
+    let x = lot_track(q, "x", [0.0])
+    LotMask { mode, inv, soft: mode != 'a' && mode != 'n' || inv || o.moves() || o.one(0.0) != 100.0 || mode != 'n' && (x.moves() || x.one(0.0) != 0.0), form: LotForm.read(q, "pt", if old { .Some(lot_num(q, "cl", 1.0) != 0.0) } else { .None }), opacity: move o, grow: move x }
 }
 
 fn lot_fxs(x: std.json.Value) -> Vec<LotFx> {
@@ -217,7 +223,7 @@ fn lot_fxs(x: std.json.Value) -> Vec<LotFx> {
     for i in 0..e.len() {
         let .Some(q) = e.at_view(i) else { continue }
         let kind = lot_num(q, "ty", 0.0).to_u64()
-        if !(kind == 20 || kind == 21 || kind == 23 || kind == 24 || kind == 25 || kind == 29 || kind == 35) { continue }
+        if !(kind == 20 || kind == 21 || kind == 22 || kind == 28 || kind == 23 || kind == 24 || kind == 25 || kind == 29 || kind == 35) { continue }
         let f = LotFx { kind, v: [], room: [0.0, 0.0, 1.0, 1.0] }
         if q.get_view("fs") is .Some(r) { f.room = [lot_part(r, "x", 0.0), lot_part(r, "y", 0.0), lot_part(r, "width", 1.0), lot_part(r, "height", 1.0)] }
         if q.get_view("ef") is .Some(p) { for k in 0..p.len() { if p.at_view(k) is .Some(y) { f.v.push(lot_track(y, "v", [0.0, 0.0, 0.0, 0.0])) } } }
