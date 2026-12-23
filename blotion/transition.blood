@@ -5,7 +5,7 @@ pub enum From { Left, TopLeft, Top, TopRight, Right, BottomRight, Bottom, Bottom
 
 /// How a scene comes in over the one before. `@remotion/transitions`.
 @derive(Copy)
-pub enum Transition { None, Fade, Slide(From), Wipe(From), Flip(From), ClockWipe, Iris, Cube(From), Dissolve, Crosswarp, Ripple, LinearBlur, ZoomBlur, ZoomInOut, PushCut, BlurSlide(From), Swap }
+pub enum Transition { None, Fade, Slide(From), Wipe(From), Flip(From), ClockWipe, Iris, Cube(From), Dissolve, Crosswarp, Ripple, LinearBlur, ZoomBlur, ZoomInOut, PushCut, BlurSlide(From), Swap, CrossZoom, DreamyZoom, BookFlip, FilmBurn }
 
 /// The way things move when they come from there.
 fn step_of(d: From) -> (f64, f64) {
@@ -16,7 +16,7 @@ fn from_tag(d: From) -> f64 { let (x, y) = step_of(d); x * 3.0 + y }
 fn Transition.tag(t: Transition) -> (f64, f64) {
     match t {
         .None => (0.0, 0.0), .Fade => (1.0, 0.0), .Slide(d) => (2.0, from_tag(d)), .Wipe(d) => (3.0, from_tag(d)), .Flip(d) => (4.0, from_tag(d)), .ClockWipe => (5.0, 0.0), .Iris => (6.0, 0.0), .Cube(d) => (7.0, from_tag(d)),
-        .Dissolve => (8.0, 0.0), .Crosswarp => (9.0, 0.0), .Ripple => (10.0, 0.0), .LinearBlur => (11.0, 0.0), .ZoomBlur => (12.0, 0.0), .ZoomInOut => (13.0, 0.0), .PushCut => (14.0, 0.0), .BlurSlide(d) => (15.0, from_tag(d)), .Swap => (16.0, 0.0),
+        .Dissolve => (8.0, 0.0), .Crosswarp => (9.0, 0.0), .Ripple => (10.0, 0.0), .LinearBlur => (11.0, 0.0), .ZoomBlur => (12.0, 0.0), .ZoomInOut => (13.0, 0.0), .PushCut => (14.0, 0.0), .BlurSlide(d) => (15.0, from_tag(d)), .Swap => (16.0, 0.0), .CrossZoom => (17.0, 0.0), .DreamyZoom => (18.0, 0.0), .BookFlip => (19.0, 0.0), .FilmBurn => (20.0, 0.0),
     }
 }
 
@@ -100,6 +100,41 @@ pub fn Frame.transition(mut f: Frame, move next: Frame, how: Transition, p: f64)
             e.develop(mut f)
             f.keep(move both)
         }
+        .CrossZoom => {
+            // Rushes in on the old scene and lands on the new one.
+            let old = f.take_copy()
+            let e = f.expose()
+            let z = 1.0 + 3.0 * hill
+            for i in 0..8u64 {
+                let k = 1.0 + (z - 1.0) * (0.75 + 0.25 * i.to_f64() / 7.0)
+                f.lay_frame(old, all.zoom(k, 0.5, 0.5), Look {})
+                f.lay_frame(next, all.zoom(k, 0.5, 0.5), Look { opacity: unit((p - 0.4) / 0.2) })
+                e.add(f)
+            }
+            e.develop(mut f)
+            f.keep(move old)
+        }
+        .DreamyZoom => {
+            let old = f.take_copy()
+            f.clear(ink(0))
+            let q = if p < 0.5 { p * 2.0 } else { 2.0 - p * 2.0 }
+            let k = Look { matrix: .Some(Matrix {}.scale(1.0 + 0.2 * q, 1.0 + 0.2 * q).turn(if p < 0.5 { 6.0 * q } else { -6.0 * q }).around(w / 2.0, h / 2.0)) }
+            f.lay_frame(old, all, k)
+            f.lay_frame(next, all, Look { opacity: unit(p * 2.0 - 0.5), matrix: k.matrix })
+            f.keep(move old)
+        }
+        .BookFlip => {
+            // The right page lifts, turns over the middle and lands on the left with the new scene on its back.
+            let old = f.take_copy()
+            let right = Place { x: w / 2.0, y: 0.0, w: w / 2.0, h }
+            let left = Place { x: 0.0, y: 0.0, w: w / 2.0, h }
+            f.lay_frame(next, all, Look { inside: .Some(right) })
+            let turn = if p < 0.5 { 0.0 - p * 180.0 } else { 180.0 - p * 180.0 }
+            let m = Matrix {}.tilt(0.0, turn, w * 2.0).around(w / 2.0, h / 2.0)
+            if p < 0.5 { f.lay_frame(old, all, Look { inside: .Some(right), matrix: .Some(m) }) } else { f.lay_frame(next, all, Look { inside: .Some(left), matrix: .Some(m) }) }
+            f.keep(move old)
+        }
+        .FilmBurn => { f.lay_frame(next, all, Look { opacity: unit((p - 0.35) / 0.3) }); f.light_leak(unit(p), 5, 0.0) }
         _ => f.shuffle(next, how, p)
     }
     f.drop_layer(move next)

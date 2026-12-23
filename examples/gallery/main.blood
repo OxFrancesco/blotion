@@ -8,7 +8,7 @@ const PAGE: u64 = 60
 
 struct Kit { type: blotion.Setter, font: u64, emoji: blotion.Pic, clip: str, titles: Vec<blotion.Stamp>, sunset: blotion.Pic, word: blotion.Pic, glow: blotion.Stamp, card: blotion.Stamp, edge: blotion.Stamp, solid: blotion.Stamp }
 
-const NAMES: [str; 8] = ["Shapes", "Lines that draw themselves", "Gradients and glow", "Blend modes", "Filters", "Turned and tilted", "Text", "Motion blur"]
+const NAMES: [str; 9] = ["Shapes", "Lines that draw themselves", "Gradients and glow", "Blend modes", "Filters", "Turned and tilted", "Text", "Motion blur", "Effects"]
 
 fn ink(rgb: u32) -> blotion.Ink { blotion.ink(rgb) }
 
@@ -63,8 +63,11 @@ fn filters(mut f: blotion.Frame, k: Kit, t: f64) needs { blotion.Native } fails 
     let all: Vec<blotion.Tone> = [blotion.Tone {}, blotion.Tone {}.grayscale(1.0), blotion.Tone {}.sepia(1.0), blotion.Tone {}.invert(1.0), blotion.Tone {}.hue(120.0), blotion.Tone {}.saturate(3.0), blotion.Tone {}.contrast(1.8), blotion.Tone {}.brightness(0.5)]
     for i in 0..all.len() {
         let b = blotion.place(100 + (i % 4) * 280, 190 + (i / 4) * 240, 240, 200)
-        f.video(k.clip, t / FPS.to_f64(), b.fit(16, 9, true), blotion.Look { inside: .Some(b), radius: 18.0 })?
-        f.tone(all[i], .Some(b))
+        // Each on its own layer, so the filter follows the round corners.
+        let g = f.open()
+        g.video(k.clip, t / FPS.to_f64(), b.fit(16, 9, true), blotion.Look { inside: .Some(b), radius: 18.0 })?
+        g.tone(all[i], .Some(b))
+        f.close(move g, blotion.Look {})
     }
 }
 
@@ -109,6 +112,30 @@ fn moving(mut f: blotion.Frame, t: f64) {
     e.develop(mut f)
 }
 
+/// Every effect on a small frame of its own, then laid side by side.
+fn effects(mut f: blotion.Frame, k: Kit, t: f64) needs { blotion.Native } fails { blotion.Refused } {
+    for i in 0..12u64 {
+        let g = f.open_solid()
+        g.picture(k.sunset, blotion.place(0, 0, W, H), blotion.Look {})
+        g.picture(k.emoji, blotion.place(440, 160, 400, 400), blotion.Look {})
+        match i {
+            0 => g.pixelate(40)
+            1 => g.aberration(18.0)
+            2 => g.vignette(0.9, 0.3)
+            3 => g.halftone(22.0, 0x111214, 0xeeeff1)
+            4 => g.scanlines(6, 0.5)
+            5 => g.duotone(0x2b1055, 0xffd27a)
+            6 => g.sway(0.03, 3.0, t / 30.0)
+            7 => g.barrel(0.8)
+            8 => g.churn(0.06, 0.25, t / 40.0, 4)
+            9 => g.fade_focus(0.3, 1.0, 40.0)
+            10 => g.glow(40.0, 0.9)
+            _ => { g.lut(blotion.curve { x => std.f64.floor(x * 4.0) / 4.0 + 0.1 }, 1.0); g.grain(0.1, t.to_u64()) }
+        }
+        f.close(move g, blotion.Look { matrix: .Some(blotion.Matrix {}.scale(0.21, 0.21).move_by(70.0 + (i % 4).to_f64() * 290.0, 170.0 + (i / 4).to_f64() * 175.0)) })
+    }
+}
+
 fn draw(mut f: blotion.Frame, k: Kit, page: u64, t: u64) needs { blotion.Native } fails { blotion.Refused } {
     let q = t.to_f64()
     f.clear(ink(0x111214))
@@ -120,7 +147,8 @@ fn draw(mut f: blotion.Frame, k: Kit, page: u64, t: u64) needs { blotion.Native 
         4 => filters(mut f, k, q)?
         5 => turned(mut f, k, q)?
         6 => text(mut f, k, q)?
-        _ => moving(mut f, q)
+        7 => moving(mut f, q)
+        _ => effects(mut f, k, q)?
     }
     f.stamp(k.titles[page], 60.0, 50.0, ink(0xffffff), blotion.Look {})
 }
@@ -147,7 +175,7 @@ fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
         solid: type.set("Outlined", edged, 120.0, 0.0)?,
         type: move type,
     }
-    let ways: Vec<blotion.Transition> = [.Fade, .Slide(.Right), .Cube(.Left), .Iris, .Crosswarp, .Flip(.Left), .Wipe(.TopLeft)]
+    let ways: Vec<blotion.Transition> = [.Fade, .Slide(.Right), .Cube(.Left), .Iris, .Crosswarp, .Flip(.Left), .Wipe(.TopLeft), .BookFlip]
     let show = blotion.Series.new(FPS)
     for i in 0..NAMES.len() { if i > 0 { show.transition(ways[i - 1], blotion.even_timing(12)) }; show.scene(PAGE) }
     let j = c.start(blotion.Video { w: W, h: H, fps: FPS, frames: show.frames(), name: "gallery" })?

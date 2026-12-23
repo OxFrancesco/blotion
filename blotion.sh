@@ -5,11 +5,19 @@
 #   blotion.sh studio titles.main -- FONT.ttf        (rebuilds when a .blood file changes)
 #   blotion.sh render titles.main out.gif -- FONT.ttf
 #   blotion.sh benchmark titles.main --runs 3 -- FONT.ttf
+#   blotion.sh font "Inter" 600 inter-600.ttf       (from Google Fonts)
 # Everything after ENTRY goes to the program, which can also be run by itself once it's built, from out/bin.
 set -euo pipefail
 die() { echo "blotion: $*" >&2; exit 1; }
-[ $# -ge 2 ] || { sed -n '2,8p' "$0" | cut -c3-; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,9p' "$0" | cut -c3-; exit 2; }
 verb=$1; entry=$2; shift 2
+if [ "$verb" = font ]; then
+  weight=${1:-400}; out=${2:-$entry-$weight.ttf}
+  # A client that names no browser is given plain TrueType, one file for each weight.
+  url=$(curl -fsSL -A blotion --get --data-urlencode "family=$entry:wght@$weight" https://fonts.googleapis.com/css2 | grep -oE 'https://[^)]*\.ttf' | head -1) || true
+  [ -n "$url" ] || die "Google Fonts has no $entry in weight $weight"
+  curl -fsSL "$url" -o "$out"; echo "$out"; exit
+fi
 root=$(cd "$(dirname "$0")" && pwd); bin=$root/out/bin/$entry; mkdir -p "$root/out/bin"
 build() { (cd "$root" && blood build "$entry" -o "$bin.new" >&2) && mv -f "$bin.new" "$bin"; }
 build || die "$entry doesn't build"
