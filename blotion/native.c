@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,20 +50,40 @@ static char *text_of(const uint8_t *s, size_t n) {
   return t;
 }
 
-// Asked before a file is opened, when a program sets it: 0 keeps the file shut. The React player does, because there scripts say what to open.
-int (*blot_gate)(const char *path, int font);
-static int barred(const char *p, int font) {
-  if (!blot_gate || blot_gate(p, font)) return 0;
+// Asked before a file is opened, when a program sets it: 0 keeps the file shut, and `real` gets the path that was looked at, with no links left
+// in it. The React player sets it, because there scripts say what to open.
+int (*blot_gate)(const char *path, int font, char *real);
+// The path to open for `p`, or null. Whoever opens a file opens what comes from here and never the words it was asked with: those may mean one
+// file to the check and another to the library that reads it.
+static char *checked(const char *p, int font) {
+  char real[PATH_MAX];
+  if (!blot_gate) return strdup(p);
+  if (blot_gate(p, font, real)) return strdup(real);
   snprintf(why, sizeof why, "the project may not open %.300s", p);
-  return 1;
+  return NULL;
 }
-int32_t blot_may_open(const uint8_t *path, size_t n) { char *p = text_of(path, n); int r = !barred(p, 0); free(p); return r; }
+static char *checked_text(const uint8_t *path, size_t n, int font) { char *p = text_of(path, n), *r = checked(p, font); free(p); return r; }
+// The same for Blood: how long the path is, or -1.
+int64_t blot_may_open(const uint8_t *path, size_t n, uint8_t *out, size_t room) {
+  char *r = checked_text(path, n, 0); if (!r) return -1;
+  size_t k = strlen(r); if (k > room) { free(r); FAIL("a path is too long"); }
+  memcpy(out, r, k); free(r);
+  return k;
+}
 
+// ffmpeg opens the one file it was given. Some formats look for others beside it, or take a % in a name for a number.
+static int only_this(AVFormatContext *f, AVIOContext **b, const char *url, int flags, AVDictionary **more) {
+  if (!f->url || strcmp(url, f->url) || (flags & AVIO_FLAG_WRITE)) return AVERROR(EACCES);
+  AVDictionary *o = NULL; av_dict_set(&o, "protocol_whitelist", "file", 0);
+  int e = avio_open2(b, url, flags, &f->interrupt_callback, &o);
+  av_dict_free(&o);
+  return e;
+}
 // Opens a file with ffmpeg. Formats that are lists of other files or addresses stay out, and so do scripts: a file from somewhere else could
-// otherwise name any file here. An address, such as https://…, is ffmpeg's own business.
+// otherwise name any file here. A web address is ffmpeg's own business, but only in programs that open what they like.
 int blot_open_media(AVFormatContext **f, const char *p) {
   static char *ok;
-  if (*p != '/' && strstr(p, "://")) return avformat_open_input(f, p, NULL, NULL);
+  if (!blot_gate && (!strncmp(p, "http://", 7) || !strncmp(p, "https://", 8))) return avformat_open_input(f, p, NULL, NULL);
   if (!ok) {
     static const char *const lists[] = {"hls", "dash", "concat", "concatf", "webm_dash_manifest", "imf", "sdp", "rtsp", "rtp", "sap", "avisynth", "vapoursynth", "lavfi", "tty", "bin", "xbin", "mlv"};
     char *b = NULL; size_t n = 0; FILE *o = open_memstream(&b, &n); void *at = NULL; const AVInputFormat *d;
@@ -76,6 +97,10 @@ int blot_open_media(AVFormatContext **f, const char *p) {
   }
   AVDictionary *o = NULL;
   av_dict_set(&o, "format_whitelist", ok, 0); av_dict_set(&o, "protocol_whitelist", "file", 0);
+  if (blot_gate) {
+    if (*p != '/' || !(*f = avformat_alloc_context())) { av_dict_free(&o); return AVERROR(EACCES); }
+    (*f)->io_open = only_this; av_dict_set(&o, "pattern_type", "none", 0);
+  }
   int e = avformat_open_input(f, p, NULL, &o);
   av_dict_free(&o);
   return e;
@@ -173,11 +198,10 @@ static void video_free(Video *v) {
 }
 
 int64_t blot_video_open(const uint8_t *path, size_t n, int32_t threads) {
-  char *p = text_of(path, n);
+  char *p = checked_text(path, n, 0); if (!p) return -1;
   Video *v = calloc(1, sizeof *v);
   const AVCodec *dec = NULL;
   int e, bad;
-  if (barred(p, 0)) { free(p); video_free(v); return -1; }
   if ((v->anim = anim_open(p, &bad)) || bad) {
     free(p);
     if (bad) { video_free(v); return -1; }
@@ -726,11 +750,11 @@ static int sink_all(AVFilterContext *sink, AVFrame *o, Sound *out) {
 
 // Reads sound from `from` for `len` seconds (all of it when below zero) as stereo floats at `rate`, through ffmpeg's `filter` when it isn't empty.
 int64_t blot_audio_open(const uint8_t *path, size_t n, const uint8_t *filter, size_t fn, double from, double len, int32_t rate) {
-  char *p = text_of(path, n), *fl = text_of(filter, fn);
+  char *p = checked_text(path, n, 0); if (!p) return -1;
+  char *fl = text_of(filter, fn);
   AVFormatContext *f = NULL;
   const AVCodec *d = NULL;
   int e, st;
-  if (barred(p, 0)) return -1;
   if ((e = blot_open_media(&f, p)) < 0 || (e = avformat_find_stream_info(f, NULL)) < 0) FAIL("cannot open sound %.300s: %s", p, av_err2str(e));
   if ((st = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, &d, 0)) < 0) { avformat_close_input(&f); FAIL("%.300s has no sound", p); }
   for (unsigned i = 0; i < f->nb_streams; i++) if ((int)i != st) f->streams[i]->discard = AVDISCARD_ALL;
@@ -798,8 +822,7 @@ typedef struct { FT_Face face; hb_font_t *hb; double size, weight, optical, slan
 
 int64_t blot_font_open(const uint8_t *path, size_t n) {
   if (!ft && FT_Init_FreeType(&ft)) FAIL("FreeType would not start");
-  char *p = text_of(path, n);
-  if (barred(p, 1)) return -1;
+  char *p = checked_text(path, n, 1); if (!p) return -1;
   Face *f = calloc(1, sizeof *f);
   if (FT_New_Face(ft, p, 0, &f->face)) FAIL("cannot open font %.300s", p);
   free(p);

@@ -156,8 +156,14 @@ fn Web.kept_as(w: Web, name: str) -> str { if w.inside.len() == 0 || !w.rings.co
 /// A picture that `load` has read.
 fn Web.pic(w: Web, src: str) -> Option<view Pic> { w.pics.get_view(w.kept_as(w.named(src))) }
 
-/// Whether a file may be opened. The React player says no to what lies outside a project.
-fn allowed(path: str) needs { Native } fails { Refused } { let p = std.bytes.of_str(path); if Native.may_open(p.view_of()) == 0 { fail refused() } }
+/// The path to open for this one, if it may be opened. The React player says no to what lies outside a project, and follows links first.
+fn allowed(path: str) -> str needs { Native } fails { Refused } {
+    let p = std.bytes.of_str(path)
+    let o: Vec<u8> = Vec.filled<u8>(4096, 0u8)
+    let n = Native.may_open(p.view_of(), mut o.items.slice_mut(0, 4096))
+    if n < 0 { fail refused() }
+    std.text.from_utf8_lossy(o.view_of()[0..n.to_u64()])
+}
 
 /// Reads a picture, once, and gives its size. A drawing that moves is drawn again for every moment. One that's inside itself has no size and isn't drawn.
 fn Web.load(mut w: Web, src: str) -> (f64, f64) needs { Native, std.sys.Fs } fails { Refused } {
@@ -175,7 +181,7 @@ fn Web.load(mut w: Web, src: str) -> (f64, f64) needs { Native, std.sys.Fs } fai
             let bytes = data_of(name)?
             let i = image.decode(bytes.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "a picture written into the page as data: can't be read" } }
             w.pics.insert(name.clone(), Pic.of_rgba(i.w.to_u64(), i.h.to_u64(), i.pixels.view_of()))
-        } else { let at = w.path_of(src); allowed(at)?; let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(name.clone(), p); if name.contains("/px-") { w.fleeting = true } }
+        } else { let at = allowed(w.path_of(src))?; let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(name.clone(), p); if name.contains("/px-") { w.fleeting = true } }
     } else if w.nested.lookup(key) is .Some(c) { w.cut = std.num.min(w.cut, c) }
     if w.spots.lookup("size $name") is .Some(s) { return (s.0, s.1) }
     if w.pics.get_view(key) is .Some(p) { (p.w.to_f64(), p.h.to_f64()) } else { (0.0, 0.0) }
@@ -186,7 +192,7 @@ fn svg_at(b: [u8], i: u64) -> bool { i + 4 <= b.len() && b[i] == '.' && (b[i + 1
 /// The text of a drawing, by the name `named` gave it.
 fn Web.drawing(w: Web, name: str) -> str needs { Native, std.sys.Fs } fails { Refused } {
     let at = if name.starts_with("/") || w.root == "" { name.clone() } else { "${w.root}/$name" }
-    if !name.starts_with("data:") { allowed(at)? }
+    if !name.starts_with("data:") { at = allowed(at)? }
     let bytes = if name.starts_with("data:") { data_of(name)? } else { std.sys.Fs.read(at) catch { _ => fail Refused { why: "cannot read picture $at" } } }
     std.text.from_utf8_lossy(bytes.view_of())
 }

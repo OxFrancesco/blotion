@@ -96,9 +96,8 @@ static int place_of(const char *r) {
   }
   return found;
 }
-// Links are followed first: what counts is the file they lead to.
-static bool may_read(const char *p) {
-  char r[PATH_MAX];
+// Links are followed first: what counts is the file they lead to. `r` gets that file's path, and only that is opened.
+static bool may_read(const char *p, char *r) {
   if (!realpath(p, r)) return false;
   int w = place_of(r);
   if (w == FINE) return true;
@@ -113,17 +112,17 @@ static bool may_read(const char *p) {
   return false;
 }
 // Fonts of this computer are fine too. fc-list is only asked when a font comes from nowhere else.
-static bool may_font(const char *p) {
-  static char *all; char r[PATH_MAX]; size_t n;
+static bool may_font(const char *p, char *r) {
+  static char *all; size_t n;
   if (realpath(p, r) && place_of(r) == FINE) return true;
   if (!all) { char *a[] = {"fc-list", "-f", "\n%{file}\n", NULL}; all = run(a, &n); if (!all) all = strdup(""); }
   char *q = NULL; if (asprintf(&q, "\n%s\n", p) < 0) return false;
   bool ok = strstr(all, q) != NULL; free(q);
-  return ok || may_read(p);
+  return ok ? realpath(p, r) != NULL : may_read(p, r);
 }
-extern int (*blot_gate)(const char *path, int font);
+extern int (*blot_gate)(const char *path, int font, char *real);
 int blot_open_media(AVFormatContext **f, const char *p);
-static int gate(const char *p, int font) { return font ? may_font(p) : may_read(p); }
+static int gate(const char *p, int font, char *r) { return font ? may_font(p, r) : may_read(p, r); }
 // Blood names them before any script runs. `what`: 0 a folder or file to read, 1 the cache, 2 the public folder.
 // From the first one on, Blotion itself opens nothing else either: scripts write the page that it paints.
 void rjs_allow(uint32_t what, const uint8_t *path, size_t n) {
@@ -158,17 +157,18 @@ static uint8_t *slurp(const char *p, size_t *n) {
 }
 static void *free_ab(JSRuntime *r, void *o, void *p, size_t n) { if (n) return realloc(p, n); free(p); return NULL; }
 
-FN(js_read_text) { ARG_STR(p, 0); size_t n; uint8_t *b = may_read(p) ? slurp(p, &n) : NULL; JSValue v = b ? JS_NewStringLen(ctx, (char *)b, n) : JS_NULL; free(b); JS_FreeCString(ctx, p); return v; }
-FN(js_read_bytes) { ARG_STR(p, 0); size_t n; uint8_t *b = may_read(p) ? slurp(p, &n) : NULL; JS_FreeCString(ctx, p); return b ? JS_NewArrayBuffer(ctx, b, n, 0, free_ab, NULL, false) : JS_NULL; }
-FN(js_exists) { ARG_STR(p, 0); struct stat s; int r = !may_read(p) || stat(p, &s); JS_FreeCString(ctx, p); return JS_NewInt32(ctx, r ? 0 : S_ISDIR(s.st_mode) ? 2 : 1); }
+FN(js_read_text) { ARG_STR(p, 0); char r[PATH_MAX]; size_t n; uint8_t *b = may_read(p, r) ? slurp(r, &n) : NULL; JSValue v = b ? JS_NewStringLen(ctx, (char *)b, n) : JS_NULL; free(b); JS_FreeCString(ctx, p); return v; }
+FN(js_read_bytes) { ARG_STR(p, 0); char r[PATH_MAX]; size_t n; uint8_t *b = may_read(p, r) ? slurp(r, &n) : NULL; JS_FreeCString(ctx, p); return b ? JS_NewArrayBuffer(ctx, b, n, 0, free_ab, NULL, false) : JS_NULL; }
+FN(js_exists) { ARG_STR(p, 0); char r[PATH_MAX]; struct stat s; int no = !may_read(p, r) || stat(r, &s); JS_FreeCString(ctx, p); return JS_NewInt32(ctx, no ? 0 : S_ISDIR(s.st_mode) ? 2 : 1); }
 
+// The memory of a buffer or a view of one, or null. No call into a script may come between this and its use: it could take the memory away.
 static const uint8_t *bytes_of(JSContext *ctx, JSValueConst v, size_t *n) {
-  size_t off, len, el, whole;
-  JSValue ab = JS_GetTypedArrayBuffer(ctx, v, &off, &len, &el);
-  if (JS_IsException(ab)) { JS_FreeValue(ctx, JS_GetException(ctx)); return JS_GetArrayBuffer(ctx, n, v); }
-  uint8_t *p = JS_GetArrayBuffer(ctx, &whole, ab);
-  JS_FreeValue(ctx, ab);
-  *n = len;
+  size_t off = 0, len, el, whole; uint8_t *p = NULL;
+  *n = 0;
+  if (JS_IsArrayBuffer(v)) { p = JS_GetArrayBuffer(ctx, &len, v); }
+  else if (JS_GetTypedArrayType(v) >= 0) { JSValue ab = JS_GetTypedArrayBuffer(ctx, v, &off, &len, &el); if (!JS_IsException(ab)) p = JS_GetArrayBuffer(ctx, &whole, ab); JS_FreeValue(ctx, ab); }
+  if (JS_HasException(ctx)) { JS_FreeValue(ctx, JS_GetException(ctx)); return NULL; }
+  if (p) *n = len;
   return p ? p + off : NULL;
 }
 
@@ -245,8 +245,8 @@ FN(js_font_match) {
 FN(js_link) {
   ARG_STR(to, 0); const char *p = JS_ToCString(ctx, argv[1]); if (!p) { JS_FreeCString(ctx, to); return JS_EXCEPTION; }
   char t[PATH_MAX]; snprintf(t, sizeof t, "%s.%d", p, getpid());
-  bool ok = cached(p, "link-") && may_read(to);
-  if (ok) { unlink(t); ok = !symlink(to, t) && !rename(t, p); }
+  char r[PATH_MAX]; bool ok = cached(p, "link-") && may_read(to, r);
+  if (ok) { unlink(t); ok = !symlink(r, t) && !rename(t, p); }
   JS_FreeCString(ctx, to); JS_FreeCString(ctx, p);
   return JS_NewBool(ctx, ok);
 }
@@ -258,7 +258,7 @@ FN(js_files) {
   while (f && (e = fts_read(f))) {
     if (e->fts_level && *e->fts_name == '.') { fts_set(f, e, FTS_SKIP); continue; }
     if (e->fts_info == FTS_SL && realpath(e->fts_path, r) && place_of(r) == FINE) fts_set(f, e, FTS_FOLLOW);
-    else if (e->fts_info == FTS_F) fprintf(o, "%s\t%lld\t%lld.%09ld\n", e->fts_path + skip, (long long)e->fts_statp->st_size, (long long)e->fts_statp->st_mtim.tv_sec, e->fts_statp->st_mtim.tv_nsec);
+    else if (e->fts_level && e->fts_info == FTS_F && e->fts_pathlen > skip) fprintf(o, "%s\t%lld\t%lld.%09ld\n", e->fts_path + skip, (long long)e->fts_statp->st_size, (long long)e->fts_statp->st_mtim.tv_sec, e->fts_statp->st_mtim.tv_nsec);
   }
   if (f) fts_close(f);
   fclose(o); JSValue v = JS_NewStringLen(ctx, b, n); free(b);
@@ -278,8 +278,10 @@ FN(js_tidy) {
 // Straight RGBA as a QOI file (https://qoiformat.org, a public domain format). `flip` when the first row is the lowest, as OpenGL has it.
 FN(js_write_qoi) {
   ARG_STR(p, 0);
-  size_t n; const uint8_t *px = bytes_of(ctx, argv[1], &n); int32_t w, h;
+  size_t n; int32_t w = 0, h = 0;
   JS_ToInt32(ctx, &w, argv[2]); JS_ToInt32(ctx, &h, argv[3]); int flip = argc > 4 && JS_ToBool(ctx, argv[4]); int32_t how = 0; if (argc > 5) JS_ToInt32(ctx, &how, argv[5]);
+  if (JS_HasException(ctx)) { JS_FreeCString(ctx, p); return JS_EXCEPTION; }
+  const uint8_t *px = bytes_of(ctx, argv[1], &n);
   if (!cached(p, "px-")) { JS_FreeCString(ctx, p); return JS_FALSE; }
   if (!px || w < 1 || h < 1 || (size_t)w * h * 4 > n) { JS_FreeCString(ctx, p); return JS_ThrowRangeError(ctx, "not enough pixels"); }
   int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip, int how);
@@ -353,8 +355,7 @@ int32_t blot_covers(int64_t h, uint32_t c);
 
 static JSValue fail_native(JSContext *ctx) { char b[513]; b[blot_why((uint8_t *)b, 512)] = 0; return JS_ThrowInternalError(ctx, "%s", b); }
 
-static JSValue outside_of(JSContext *ctx, const char *p) { JSValue v = JS_ThrowInternalError(ctx, "the project may not open %s", p); JS_FreeCString(ctx, p); return v; }
-FN(js_font) { ARG_STR(p, 0); if (!may_font(p)) return outside_of(ctx, p); int64_t h = blot_font_open((const uint8_t *)p, strlen(p)); JS_FreeCString(ctx, p); return h < 0 ? fail_native(ctx) : JS_NewInt64(ctx, h); }
+FN(js_font) { ARG_STR(p, 0); int64_t h = blot_font_open((const uint8_t *)p, strlen(p)); JS_FreeCString(ctx, p); return h < 0 ? fail_native(ctx) : JS_NewInt64(ctx, h); }
 FN(js_covers) { int64_t h; uint32_t c; JS_ToInt64(ctx, &h, argv[0]); JS_ToUint32(ctx, &c, argv[1]); return JS_NewBool(ctx, blot_covers(h, c) != 0); }
 FN(js_font_box) {
   int64_t h; double s, w, o[8] = {0};
@@ -378,7 +379,7 @@ FN(js_text_width) {
 }
 // A sound as stereo floats at 48000 a second.
 FN(js_sound) {
-  ARG_STR(p, 0); if (!may_read(p)) return outside_of(ctx, p);
+  ARG_STR(p, 0);
   int32_t rate = 48000; if (argc > 1) JS_ToInt32(ctx, &rate, argv[1]);
   int64_t h = blot_audio_open((const uint8_t *)p, strlen(p), (const uint8_t *)"", 0, 0, -1, rate);
   JS_FreeCString(ctx, p);
@@ -389,9 +390,9 @@ FN(js_sound) {
 }
 // What's in a media file, without decoding it.
 FN(js_probe) {
-  ARG_STR(p, 0); if (!may_read(p)) { JS_FreeCString(ctx, p); return JS_NULL; }
+  ARG_STR(p, 0); char r[PATH_MAX]; if (!may_read(p, r)) { JS_FreeCString(ctx, p); return JS_NULL; }
   AVFormatContext *f = NULL;
-  int e = blot_open_media(&f, p);
+  int e = blot_open_media(&f, r);
   JS_FreeCString(ctx, p);
   if (e < 0 || avformat_find_stream_info(f, NULL) < 0) { avformat_close_input(&f); return JS_NULL; }
   JSValue o = JS_NewObject(ctx);
@@ -440,9 +441,9 @@ static int reel_step(Reel *r) {
   }
 }
 FN(js_pixels) {
-  ARG_STR(p, 0); if (!may_read(p)) { JS_FreeCString(ctx, p); return JS_NULL; }
+  ARG_STR(p, 0); char real[PATH_MAX]; if (!may_read(p, real)) { JS_FreeCString(ctx, p); return JS_NULL; }
   double at = 0; if (argc > 1) JS_ToFloat64(ctx, &at, argv[1]);
-  Reel *r = reel_open(p); JS_FreeCString(ctx, p);
+  Reel *r = reel_open(real); JS_FreeCString(ctx, p);
   if (!r) return JS_NULL;
   // Backwards, or far ahead: from the keyframe before it.
   double t = r->now ? reel_time(r, r->now) : -1;

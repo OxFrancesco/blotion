@@ -146,19 +146,22 @@ pub fn Lottie.load_with(path: str, assetsPath: str) -> Lottie needs { std.sys.Fs
 pub fn Lottie.assets(mut l: Lottie, assetsPath: str) needs { std.sys.Fs } fails { Refused } {
     for i in 0..l.pics.len() {
         if l.pics[i].file == "" { continue }
-        let path = l.picture_at(i, assetsPath)
-        let b = std.sys.Fs.read(path) catch { _ => fail Refused { why: "cannot read picture $path" } }
-        let m = image.decode(b.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "$path is not a picture Blotion can read" } }
-        l.pics[i].take(m)
-        l.key = std.hash.wyhash(b.view_of(), l.key)
+        let all = l.names_of(i, assetsPath)
+        let path = if all.len() > 1 && !there(all[0]) && there(all[1]) { all[1].clone() } else { all[0].clone() }
+        l.picture_from(i, path)?
     }
 }
-/// Where picture `i` is.
-fn Lottie.picture_at(l: Lottie, i: u64, assetsPath: str) -> str needs { std.sys.Fs } {
+/// Where picture `i` may be: where the file says, or straight in the folder.
+fn Lottie.names_of(l: Lottie, i: u64, assetsPath: str) -> Vec<str> {
     let own = l.pics[i].file.clone()
-    let path = if own.starts_with("/") { own.clone() } else { std.path.join(assetsPath, own) }
-    if !there(path) { let short = std.path.join(assetsPath, std.path.file_name(own) catch { _ => own.clone() }); if there(short) { path = short } }
-    path
+    if own.starts_with("/") { return [own.clone(), std.path.join(assetsPath, std.path.file_name(own) catch { _ => own.clone() })] }
+    [std.path.join(assetsPath, own), std.path.join(assetsPath, std.path.file_name(own) catch { _ => own.clone() })]
+}
+fn Lottie.picture_from(mut l: Lottie, i: u64, path: str) needs { std.sys.Fs } fails { Refused } {
+    let b = std.sys.Fs.read(path) catch { _ => fail Refused { why: "cannot read picture $path" } }
+    let m = image.decode(b.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "$path is not a picture Blotion can read" } }
+    l.pics[i].take(m)
+    l.key = std.hash.wyhash(b.view_of(), l.key)
 }
 fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
 

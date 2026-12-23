@@ -98,22 +98,19 @@ static JSValue js_current(JSContext *ctx, JSValueConst self, int argc, JSValueCo
   return JS_NewBool(ctx, make_current(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, (EGLContext)(intptr_t)c));
 }
 
-// Memory behind a buffer or a view of one, and nothing for what's neither.
-static intptr_t pointer(JSContext *ctx, JSValueConst v) {
-  if (!JS_IsObject(v)) return 0;
-  size_t off, len, el, whole;
-  if (JS_IsArrayBuffer(v)) return (intptr_t)JS_GetArrayBuffer(ctx, &whole, v);
-  JSValue ab = JS_GetTypedArrayBuffer(ctx, v, &off, &len, &el);
-  if (JS_IsException(ab)) {
-    // A DataView.
-    JS_FreeValue(ctx, JS_GetException(ctx));
-    JSValue b = JS_GetPropertyStr(ctx, v, "buffer"), o = JS_GetPropertyStr(ctx, v, "byteOffset"); int64_t at = 0; JS_ToInt64(ctx, &at, o);
-    uint8_t *p = JS_GetArrayBuffer(ctx, &whole, b); JS_FreeValue(ctx, b); JS_FreeValue(ctx, o);
-    return p ? (intptr_t)(p + at) : 0;
+// Memory behind a buffer or a view of one. False for what's neither. What only looks like a DataView can't lead outside its buffer.
+static bool pointer(JSContext *ctx, JSValueConst v, int64_t *to) {
+  size_t off = 0, len, el, whole; uint8_t *p = NULL; bool is = true;
+  if (JS_IsArrayBuffer(v)) p = JS_GetArrayBuffer(ctx, &whole, v);
+  else if (JS_GetTypedArrayType(v) >= 0) { JSValue ab = JS_GetTypedArrayBuffer(ctx, v, &off, &len, &el); if (!JS_IsException(ab)) p = JS_GetArrayBuffer(ctx, &whole, ab); JS_FreeValue(ctx, ab); }
+  else {
+    JSValue b = JS_GetPropertyStr(ctx, v, "buffer"), o = JS_GetPropertyStr(ctx, v, "byteOffset"); int64_t at = -1;
+    is = JS_IsArrayBuffer(b) && !JS_ToInt64(ctx, &at, o);
+    if (is) { p = JS_GetArrayBuffer(ctx, &whole, b); is = at >= 0 && (size_t)at <= whole; off = at; }
+    JS_FreeValue(ctx, b); JS_FreeValue(ctx, o);
   }
-  uint8_t *p = JS_GetArrayBuffer(ctx, &whole, ab);
-  JS_FreeValue(ctx, ab);
-  return p ? (intptr_t)(p + off) : 0;
+  *to = is && p ? (intptr_t)(p + off) : 0;
+  return is;
 }
 
 // One GL function, by what its arguments are: i a whole number, f a float, o an object's number, p memory, s a name.
@@ -121,27 +118,32 @@ static intptr_t pointer(JSContext *ctx, JSValueConst v) {
 static JSValue js_gl(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv, int magic) {
   Call *c = &calls[magic];
   int64_t n[14] = {0}; float f[8] = {0}; int ni = 0, nf = 0; const char *s = NULL;
-  bool ok = true;
+  bool ok = true; int memory[14], slot[14], many = 0;
+  // Numbers and names first. Reading them can run the script's own code, and that could take away memory whose place is already known.
   for (int i = 0; c->sig[i]; i++) {
     JSValueConst v = i < argc ? argv[i] : JS_UNDEFINED;
     switch (c->sig[i]) {
+      case 'p': case 'e': case 'a': case 't': case 'r': {
+        int64_t k = 0; if (c->sig[i] != 'p' && !JS_IsObject(v) && !JS_IsNull(v) && !JS_IsUndefined(v)) JS_ToInt64(ctx, &k, v);
+        memory[many] = i; slot[many++] = ni; n[ni++] = k; break;
+      }
       case 'f': { double d = 0; JS_ToFloat64(ctx, &d, v); f[nf++] = d; break; }
       case 'o': { int64_t k = 0; if (JS_IsObject(v)) { JSValue q = JS_GetPropertyStr(ctx, v, "id"); JS_ToInt64(ctx, &k, q); JS_FreeValue(ctx, q); } n[ni++] = k; break; }
-      case 'p': n[ni++] = pointer(ctx, v); break;
-      case 'e': case 'a': case 't': case 'r': {
-        static void (*ask)(GLenum, GLint *);
-        if (!ask) ask = proc("glGetIntegerv");
-        GLint has = 0; int64_t k = 0;
-        ask(c->sig[i] == 'e' ? 0x8895 : c->sig[i] == 'a' ? 0x8894 : c->sig[i] == 't' ? 0x88ef : 0x88ed, &has);
-        // Memory only when no buffer is bound, a number only when one is. Pictures may be empty.
-        if (JS_IsObject(v)) { k = pointer(ctx, v); if (has || !k) ok = false; }
-        else { if (!JS_IsNull(v) && !JS_IsUndefined(v)) JS_ToInt64(ctx, &k, v); if (!has && (k || c->sig[i] != 't')) ok = false; }
-        n[ni++] = k; break;
-      }
       case 's': n[ni++] = (intptr_t)(s = JS_ToCString(ctx, v)); break;
       default: { int64_t k = 0; if (!JS_IsUndefined(v) && !JS_IsNull(v)) JS_ToInt64(ctx, &k, v); n[ni++] = k; }
     }
   }
+  for (int i = 0; i < many; i++) {
+    JSValueConst v = memory[i] < argc ? argv[memory[i]] : JS_UNDEFINED; char kind = c->sig[memory[i]]; int64_t *k = &n[slot[i]];
+    if (JS_IsObject(v) && !pointer(ctx, v, k)) ok = false;
+    if (kind == 'p') continue;
+    static void (*ask)(GLenum, GLint *);
+    if (!ask) ask = (void (*)(GLenum, GLint *))proc("glGetIntegerv");
+    GLint has = 0; ask(kind == 'e' ? 0x8895 : kind == 'a' ? 0x8894 : kind == 't' ? 0x88ef : 0x88ed, &has);
+    // Memory only when no buffer is bound, a number only when one is. Pictures may be empty.
+    if (JS_IsObject(v) ? has || (kind == 'r' && !*k) : !has && (*k || kind != 't')) ok = false;
+  }
+  if (JS_HasException(ctx)) { if (s) JS_FreeCString(ctx, s); return JS_EXCEPTION; }
   // As in a browser, a call that makes no sense does nothing.
   if (!ok) { if (s) JS_FreeCString(ctx, s); return JS_UNDEFINED; }
   int64_t r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, float, float, float, float, float, float, float, float, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))c->f)(n[0], n[1], n[2], n[3], n[4], n[5], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], n[6], n[7], n[8], n[9], n[10], n[11]);

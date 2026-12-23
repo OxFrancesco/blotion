@@ -141,11 +141,11 @@ Render only projects you trust. Bundling runs the project's own build tools, suc
 
 During rendering, the project's JavaScript has no API to start a program. Its limits:
 
-- It reads the project's folder, the public folder, its own cache, this computer's fonts, and pictures, sounds, videos and fonts that it imports from elsewhere. The same goes for everything the page shows. It follows symlinks only to files it could read anyway. It blocks hidden files and hidden folders such as `.env` and `.git/`, though `bundle.mjs` bakes `REMOTION_*` variables from `.env` and your shell environment into the bundle. `BLOTION_READ=/data/footage:/data/fonts` allows extra folders.
+- It reads the project's folder, the public folder, its own cache, this computer's fonts, and pictures, sounds, videos, fonts, Lottie files and 3D models that it imports from elsewhere. The same goes for everything the page shows. It follows symlinks only to files it could read anyway. It blocks hidden files and hidden folders such as `.env` and `.git/`, though `bundle.mjs` bakes `REMOTION_*` variables from `.env` and your shell environment into the bundle. `BLOTION_READ=/data/footage:/data/fonts` allows extra folders.
 - It writes only inside its cache folder, `out/react/PROJECT/cache`.
 - It can fetch any HTTP or HTTPS address on the web or your local network, so it can send out anything it reads.
 
-This is not a sandbox. The player runs as your user, and WebGL calls reach Mesa without browser bounds checks. An import can name any picture, sound, video or font on your disk. For untrusted code, render inside a container or machine with no private files and no access to your local network.
+This is not a sandbox. The player runs as your user, and WebGL calls reach Mesa without browser bounds checks. An import can name any file of those kinds on your disk. For untrusted code, render inside a container or machine with no private files and no access to your local network.
 
 Remotion has a [licence](https://www.remotion.dev/license) of its own. If your project's packages include Remotion, its terms are between you and Remotion, also when you render with Blotion.
 
@@ -184,7 +184,7 @@ What's left is mostly H.264. In the footage and mixed videos, 86 to 92 % of the 
 
 ## Tests
 
-`blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550. `react/test/run.sh` checks the JavaScript half the same way, in its own engine: 230 checks and a few scenes. It ends with `react/test/holes.sh`, where a project tries to reach what isn't its own in 24 ways.
+`blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550. `react/test/run.sh` checks the JavaScript half the same way, in its own engine: 236 checks and a few scenes. It ends with `react/test/holes.sh`, where a project tries to reach what isn't its own in 30 ways.
 
 [`bench/react`](bench/react/stills.mjs) draws moments of whole React projects with Remotion and with Blotion and scores them. `lab` holds a small scene for each library and feature.
 

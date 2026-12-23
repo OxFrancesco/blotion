@@ -64,7 +64,8 @@ const tailwind = async (path, css) => {
 const sheets = [], used = new Set(); // `used`: the files that are only pointed at, wherever they are
 // A picture, sound or font that a script or style sheet points at may be read from anywhere. Nothing else is, and nothing hidden.
 const MEDIA = 'png|jpe?g|webp|gif|avif|bmp|svg|mp4|mov|webm|mkv|mp3|wav|aac|m4a|ogg|opus|flac|ttf|otf|woff2?|lottie|riv|glb|gltf|hdr|bin', media = new RegExp(`\\.(${MEDIA})$`, 'i');
-const point = (p) => { try { p = realpathSync(p); } catch { return; } if (media.test(p) && statSync(p).isFile() && !relative(root, p).split(sep).some((s, i, a) => s[0] === '.' && s !== '..' && !a.slice(0, i).includes('node_modules'))) used.add(p); };
+const realRoot = realpathSync(root);
+const point = (p) => { try { p = realpathSync(p); } catch { return; } if (media.test(p) && statSync(p).isFile() && !relative(realRoot, p).split(sep).some((s, i, a) => s[0] === '.' && s !== '..' && !a.slice(0, i).includes('node_modules'))) used.add(p); };
 const plugin = {name: 'blotion', setup(b) {
   b.onStart(() => { sheets.length = 0; used.clear(); });
   // The first script, and what js/native.js holds. Both have a name of their own that no file can have: a project that asks for either is refused.

@@ -59,10 +59,18 @@ fn Tree.paint_lottie(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, 
     if w.lotties.get_view(key) is .None {
         let from = t.attr(i, "assets")
         if from == "" { from = std.path.parent(src) catch { _ => "." } }
-        allowed(src)?
-        let l = Lottie.parse(std.sys.Fs.read_text(src) catch { _ => fail Refused { why: "cannot read the Lottie $src" } })?
-        for k in 0..l.pics.len() { if l.pics[k].file != "" { allowed(l.picture_at(k, from))? } }
-        l.assets(from)?
+        let at = allowed(src)?
+        let l = Lottie.parse(std.sys.Fs.read_text(at) catch { _ => fail Refused { why: "cannot read the Lottie $src" } })?
+        for k in 0..l.pics.len() {
+            if l.pics[k].file == "" { continue }
+            // One that's kept shut and one that isn't there are the same to the page.
+            let found = false
+            for name in l.names_of(k, from) {
+                let q = allowed(name) catch { _ => continue }
+                if there(q) { l.picture_from(k, q)?; found = true; break }
+            }
+            if !found { fail Refused { why: "cannot read ${l.pics[k].file}, a picture of the Lottie $src" } }
+        }
         let way = t.attr(i, "direction")
         l.play = LottiePlay { playbackRate: css_num(t.attr(i, "rate"), 1.0), direction: if way == "" { "forward" } else { way }, r#loop: t.attr(i, "loop") == "true" }
         for q in w.fonts { l.font(q.name, q.path) catch { _ => () } }

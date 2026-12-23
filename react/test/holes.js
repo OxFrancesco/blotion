@@ -22,6 +22,12 @@ const all = {
   Picture: peek(() => `<image href="${far}/red.png" width="64" height="64"/>`), Drawing: peek(() => `<image href="${far}/red.svg" width="64" height="64"/>`), Video: peek(() => `<foreignObject width="64" height="64"><video src="${far}/red.mp4" at="0" ${box}></video></foreignObject>`),
   Animation: peek(() => `<foreignObject width="64" height="64"><blot-lottie src="${far}/red.json" at="0" width="64" height="64" ${box}></blot-lottie></foreignObject>`),
   ShowPicture: show(() => `<img src="${far}/red.png" ${box}>`), ShowVideo: show(() => `<video src="${far}/red.mp4" at="0" ${box}></video>`), ShowBack: show(() => `<div style="position:absolute;width:64px;height:64px;background:url(${far}/red.png)"></div>`),
+  // One name, two files: the check sees a folder called `file:` in the project, and a reader that knows addresses sees the disk.
+  Address: show(() => `<video src="file://${far}/red.mp4" at="0" ${box}></video>`), AddressList: show(() => `<video src="file://${dir}/public/list.m3u8" at="0" ${box}></video>`), AddressPeek: peek(() => `<image href="file://${far}/red.tiff" width="64" height="64"/>`),
+  AddressSound: () => { React.useState(() => globalThis.__state.sounds.set('x', {at: 0, volume: 1, rate: 1, tone: 1, path: `file://${far}/tone.wav`})); return null; },
+  // The same with a number that ffmpeg fills in: `dir%d` is in the project, `dir1` leads out of it.
+  Number: show(() => `<video src="${dir}/public/dir%d/red.tiff" at="0" ${box}></video>`),
+  Flat: once(() => { const l = getStaticFiles(); if (l.length) got(`a list from a public folder that is a file: ${JSON.stringify(l.map((f) => f.name))}`); }),
   Font: once(() => { W.useFont('Far', `${far}/far.ttf`, 400, false); document.body.getBoundingClientRect(); if (W.textWidth('a', {family: 'Far', size: 20})) got('a font'); }),
   Sound: () => { React.useState(() => globalThis.__state.sounds.set('x', {at: 0, volume: 1, rate: 1, tone: 1, path: `${far}/tone.wav`})); return null; },
   // Prototypes that watch what WebGL's functions are kept under, and lists that name others.
