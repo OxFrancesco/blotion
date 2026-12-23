@@ -79,3 +79,164 @@ test "svg transforms and dashes" {
     assert std.f64.abs(d.length() - 40.0) < 0.001
     assert svg_name("strokeWidth") == "stroke-width" && svg_name("viewBox") == "viewBox"
 }
+
+fn root_said(src: str, i: u64) -> str { let t = page(src); let o = ""; for q in t.nodes[i].kids { o = "$o${t.nodes[q].tag} " }; o }
+fn color_near(s: str, r: f32, g: f32, b: f32) -> bool { let c = (css_color(s, Px { a: 1.0 }) ?? Px {}).whole(); std.f32.abs(c.r - r) < 0.006 && std.f32.abs(c.g - g) < 0.006 && std.f32.abs(c.b - b) < 0.006 }
+
+test "sums, limits and functions" {
+    let k = Units { em: 20.0, rem: 16.0, vw: 640.0, vh: 360.0 }
+    assert css_len("min(300px, 50%)", k).of(400.0) == 200.0 && css_len("min(300px, 50%)", k).of(1000.0) == 300.0
+    assert css_len("clamp(100px, 50%, 200px)", k).of(100.0) == 100.0 && css_len("clamp(100px, 50%, 200px)", k).of(300.0) == 150.0
+    assert css_len("calc(100% - (40px + 10%) * 2)", k).of(100.0) == 0.0
+    assert css_len("calc(1px * 3 * 40)", k).px == 120.0 && css_len("round(up, 133px, 50px)", k).px == 150.0
+    assert std.f64.abs(css_len("calc(200px * cos(60deg))", k).px - 100.0) < 0.0001
+    assert css_num("calc(1 / 4)", 0.0) == 0.25 && css_angle("0.5turn") == 180.0 && css_angle("calc(45deg * 2)") == 90.0
+    assert css_time("250ms") is .Some(v) && v == 0.25
+}
+
+test "colours in every notation" {
+    assert color_near("#f80", 1.0, 0.533, 0.0) && color_near("rgb(255 99 71)", 1.0, 0.388, 0.278) && color_near("hsl(200 80% 50%)", 0.1, 0.633, 0.9)
+    assert color_near("oklch(62.796% .25768 29.234)", 1.0, 0.0, 0.0) && color_near("lab(54.29 80.8 69.89)", 1.0, 0.0, 0.0) && color_near("hwb(120 0% 0%)", 0.0, 1.0, 0.0)
+    assert color_near("color-mix(in srgb, red, blue)", 0.5, 0.0, 0.5) && color_near("rgb(from #336699 b g r)", 0.6, 0.4, 0.2) && color_near("color(srgb 1 .5 0)", 1.0, 0.5, 0.0)
+    assert css_color("rgb(0 0 0 / 50%)", Px {}) is .Some(c) && std.f32.abs(c.a - 0.5) < 0.001
+    assert css_color("color-mix(in oklab, #000 40%, transparent)", Px {}) is .Some(m) && std.f32.abs(m.a - 0.4) < 0.001
+    assert css_color("madeup", Px {}) is .None && css_color("#12", Px {}) is .None
+}
+
+test "selectors find their elements" {
+    let css = ""
+    let d = Dom.read("<div class='a b' data-k='one two'><p>1</p><p id='x'>2</p><i></i><p class='w-1/2 p-[3px]'>3</p></div>", mut css)
+    let fits = "div > p, .a.b p, p + p, p ~ i, #x, [data-k~=two] p, p:nth-child(2n), p:not(.c), div:has(i) p, :is(p, i):first-child, p:last-of-type, i:empty, .w-1\\/2, .p-\\[3px\\]"
+    let want: [u64; 14] = [3, 3, 1, 1, 1, 3, 2, 3, 3, 1, 1, 1, 1, 1]
+    let n: u64 = 0
+    for one in css_split(fits, ',') {
+        let count: u64 = 0
+        // Commas inside brackets don't split.
+        let p = picks_of(one)
+        for i in 1..d.marks.len() { if d.marks[i].tag != "#text" && d.fits_any(i, p, i) { count += 1 } }
+        assert count == want[n]
+        n += 1
+    }
+    assert picks_of("#a .b > c:hover")[0].weight == (1 << 16) + (2 << 8) + 1
+    assert picks_of(":where(#a) b")[0].weight == 1 && picks_of(":is(#a, b)")[0].weight == 1 << 16
+}
+
+test "the cascade: weight, order, layers, important, variables" {
+    let t = page("<style>@layer low, high; @layer high { p { width: 1px } } @layer low { p { width: 2px; height: 3px !important } } p { height: 4px } .c { --s: 7px; padding: var(--s) var(--no, 9px) } p.c { top: 5px } p { top: 6px } @media (max-width: 100px) { p { width: 50px } } @supports (display: grid) { p { left: 8px } }</style><p class='c' style='bottom: 1px'>x</p>")
+    let s = t.nodes[1].style
+    assert s.width.px == 1.0 && s.height.px == 3.0 && s.top.px == 5.0 && s.left.px == 8.0 && s.bottom.px == 1.0
+    assert s.padding[0].px == 7.0 && s.padding[1].px == 9.0
+    let u = page("<style>.box { & p { width: 3px } &.on { width: 9px } > i { width: 4px } }</style><div class='box on'><p></p><i></i></div>")
+    assert u.nodes[1].style.width.px == 9.0 && u.nodes[2].style.width.px == 3.0 && u.nodes[3].style.width.px == 4.0
+}
+
+test "text before and after, counters and markers" {
+    assert root_said("<style>div::before{content:'a'} div::after{content:none}</style><div>b</div>", 1) == "#before #text "
+    let t = page("<style>ol{counter-reset:s} li{counter-increment:s} li::before{content:counter(s, upper-roman) '.'}</style><ol><li></li><li></li></ol>")
+    let seen = ""
+    for n in t.nodes { if n.tag == "#text" { seen = "$seen${n.text} " }; if n.tag == "#marker" { seen = "$seen(${n.text}) " } }
+    assert seen == "(1. ) I. (2. ) II. "
+    assert list_number(27, "lower-alpha") == "aa" && list_number(1994, "upper-roman") == "MCMXCIV"
+}
+
+test "keyframes at a moment" {
+    let css = ""
+    let d = Dom.read("<style>@keyframes m { from { width: 0px; opacity: 0 } to { width: 100px } } p { opacity: 1; animation: m 2s linear 1s both } i { animation: m 1s linear infinite alternate; }</style><p></p><i></i>", mut css)
+    let k = Units { em: 16.0, rem: 16.0, vw: 640.0, vh: 360.0 }
+    let t = Tree.of(move d, Cast { base: Rules.read(BROWSER, k), rules: Rules.read(css, k), scopes: [Scope { up: 0, list: [] }], k, time: 1.5 }, 640.0, 360.0)
+    assert t.nodes[1].style.width.px == 25.0 && std.f64.abs(t.nodes[1].style.opacity - 0.25) < 0.0001
+    assert t.nodes[2].style.width.px == 50.0
+    assert css_ease("steps(4, end)", 0.6) == 0.5 && css_ease("linear(0, 0.2 50%, 1)", 0.5) == 0.2
+    assert between_css("transform", "none", "translateX(10px) rotate(90deg)", 0.5, k) == "translateX(5.0px) rotate(45.0deg)"
+    assert between_css("width", "10%", "20px", 0.25, k).contains("calc(")
+}
+
+test "grids by line, by area and by themselves" {
+    provide { Native, std.sys.SystemFs } {
+        let t = laid("<div style='display:grid;width:400px;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:10px'><i style='grid-column:2/4;height:10px'></i><i></i><i></i></div>")
+        assert t.nodes[2].x == 102.5 && t.nodes[2].w == 195.0 && t.nodes[3].x == 307.5 && t.nodes[4].x == 0.0 && t.nodes[4].y == 20.0
+        let a = laid("<div style='display:grid;width:300px;height:100px;grid-template:\"h h\" 20px \"s m\" 1fr / 100px 1fr'><i style='grid-area:m'></i><i style='grid-area:h'></i></div>")
+        assert a.nodes[2].x == 100.0 && a.nodes[2].y == 20.0 && a.nodes[2].h == 80.0 && a.nodes[3].w == 300.0
+        let d = laid("<div style='display:grid;width:300px;grid-template-columns:repeat(3,1fr);grid-auto-flow:dense'><i style='grid-column:span 2'></i><i style='grid-column:span 2'></i><i></i></div>")
+        assert d.nodes[4].x == 200.0 && d.nodes[4].y == 0.0
+        let c = laid("<div style='display:grid;width:300px;grid-template-columns:50px;justify-content:center;justify-items:end'><i style='width:20px;height:5px'></i></div>")
+        assert c.nodes[2].x == 155.0
+    }
+}
+
+test "tables, floats, columns and shapes" {
+    provide { Native, std.sys.SystemFs } {
+        let t = laid("<table style='width:300px;border-spacing:0'><tr><td style='width:100px;padding:0'></td><td style='padding:0'></td></tr><tr><td colspan='2' style='height:20px;padding:0'></td></tr></table>")
+        let cells: Vec<u64> = [i for i in 0..t.nodes.len() if t.nodes[i].tag == "td"]
+        assert t.nodes[cells[0]].w == 100.0 && t.nodes[cells[1]].w == 200.0 && t.nodes[cells[2]].w == 300.0
+        let f = laid("<i style='float:left;width:50px;height:40px'></i><i style='float:right;width:60px;height:20px'></i><p style='clear:both;margin:0;height:5px'></p>")
+        assert f.nodes[1].x == 0.0 && f.nodes[2].x == 580.0 && f.nodes[3].y == 40.0
+        let r = laid("<div style='width:160px;aspect-ratio:16/9'></div><div style='display:flex'><i style='height:50px;aspect-ratio:2'></i></div>")
+        assert r.nodes[1].h == 90.0 && r.nodes[3].w == 100.0
+        let m = laid("<div style='min-height:100px;display:flex;align-items:center'><i style='height:20px;width:5px'></i></div>")
+        assert m.nodes[2].y == 40.0
+        let x = laid("<div dir='rtl' style='display:flex;width:300px'><i style='width:50px'></i><i style='width:60px'></i></div>")
+        assert x.nodes[2].x == 250.0 && x.nodes[3].x == 190.0
+    }
+}
+
+test "lines that run both ways" {
+    let l = bidi_levels([0x5D0, 0x5D1, 32, '1', '2', 32, 'a', 'b'], 0)
+    assert l[0] == 1 && l[1] == 1 && l[2] == 1 && l[3] == 2 && l[4] == 2 && l[5] == 0 && l[6] == 0
+    let r = bidi_levels(['a', '(', 0x5D0, ')', '.'], 1)
+    assert r[0] == 2 && r[1] == 1 && r[2] == 1 && r[3] == 1 && r[4] == 1
+    // What's isolated doesn't pull its neighbours along.
+    let i = bidi_levels(['a', 32, 0x2067, 0x5D0, '1', 0x2069, 32, '3'], 0)
+    assert i[3] == 1 && i[4] == 2 && i[6] == 0 && i[7] == 0
+}
+
+test "where words break" {
+    let p = break_spots("state-of-the-art", false, 0)
+    assert p.len() == 4 && p[0].0 == "state-"
+    assert break_spots("soft\u{ad}ware", false, 0)[0].1 && break_spots("a-1", false, 0).len() == 1
+    assert break_spots("日本語、です", false, 0).len() == 5 && break_spots("한국어", true, 0).len() == 1
+}
+
+test "stacking contexts take their layers in order" {
+    provide { Native, std.sys.SystemFs } {
+        let t = laid("<div><p style='position:relative;z-index:2'></p><p style='position:absolute;z-index:-1'></p><p>text</p><p style='opacity:.5'></p><div style='position:relative'><i style='position:absolute;z-index:1'></i></div></div>")
+        let order = ""
+        for o in t.ops_of(0, 0.0, 0.0, 0).0 { if o.what > 1 || o.what == 0 && o.node > 0 { order = "$order${o.node} " } }
+        assert order == "3 1 4 6 7 8 2 "
+        assert t.is_context(2) && !t.is_context(7) && t.is_lifted(7)
+    }
+}
+
+test "planes in space are cut where they cross" {
+    let o: Vec<Plane> = []
+    let up = plane_at(0.0)
+    up.node = 1
+    up.pts = [[5.0, 0.0, -5.0], [5.0, 10.0, -5.0], [5.0, 10.0, 5.0], [5.0, 0.0, 5.0]]
+    sort_planes([plane_at(0.0), move up], mut o)
+    assert o.len() == 3 && o[0].node == 1 && o[1].node == 0 && o[2].node == 1 && o[2].cut
+    assert is_turned_away(solid_step(.TurnY(130.0), 0.0, 0.0)) && !is_turned_away(solid_step(.TurnY(30.0), 0.0, 0.0)) && !is_turned_away(solid_step(.Scale(-1.0, 1.0), 0.0, 0.0))
+}
+fn plane_at(z: f64) -> Plane { Plane { node: 0, x: 0.0, y: 0.0, m: solid_one(), own: false, pts: [[0.0, 0.0, z], [10.0, 0.0, z], [10.0, 10.0, z], [0.0, 10.0, z]], cut: false } }
+
+test "moving drawings, and numbers inside of paths" {
+    assert nums_mix("M0 0 L10,20", "M10 0 L30,40", 0.5) == "M 5 0L 20, 30" || Path.parse(nums_mix("M0 0 L10,20", "M10 0 L30,40", 0.5)).bounds().x == 5.0
+    let m = Tag { tag: "animate", attrs: [("keyTimes", "0;.25;1"), ("values", "0;1;2")], kids: [], text: "" }
+    let (a, b, e) = svg_step(m, 0.625, 3)
+    assert a == 1 && b == 2 && e == 0.5
+    assert svg_time("1:30") == 90.0 && svg_time("2min") == 120.0 && svg_time("300ms") == 0.3
+}
+
+test "a page follows the frame's clock and the sheets it's given" {
+    provide { Native, std.sys.SystemFs } {
+        let w = Web.new()
+        w.style("@keyframes go { to { width: 100px } } .m { width: 0px; height: 5px; animation: go 1s linear both } .late { --blotion-start: .5s }")
+        let f = Frame.new(640, 360)
+        f.now = 0.5
+        let t = w.grow(f, "<div class='m'></div><div class='late'><div class='m'></div></div>", 640.0, 360.0)
+        assert std.f64.abs(t.nodes[1].style.width.px - 50.0) < 0.001 && t.nodes[3].style.width.px == 0.0
+        w.done(mut t)
+        w.time = .Some(0.75)
+        let u = w.grow(f, "<div class='m'></div><div class='late'><div class='m'></div></div>", 640.0, 360.0)
+        assert u.nodes[1].style.width.px == 75.0 && std.f64.abs(u.nodes[3].style.width.px - 25.0) < 0.001
+    }
+}

@@ -1,0 +1,6 @@
+/// A page with a style sheet, CSS animations and a drawing that draws itself. `motion render motion.mp4 -- FONT.ttf`.
+Package {
+    name: "motion"
+    entry: "motion.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

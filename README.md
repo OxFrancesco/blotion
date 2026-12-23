@@ -4,7 +4,7 @@ A port of [Remotion](https://www.remotion.dev) to [Blood](https://github.com/ano
 
 > Unofficial. Blotion isn't affiliated with or endorsed by Remotion, and contains none of its code. It doesn't run Remotion projects: you write the video in Blood. Blood is pre-alpha, and Blotion is pinned to version 0.0.19.
 
-It lays out HTML and CSS by itself, and has springs and easings, footage, sound, captions, transitions, shapes and paths, SVG, Lottie, gradients, blur, masks, blend modes, 3D tilts, motion blur, Remotion's effects and a live preview. **[PORTING.md](PORTING.md) lists Remotion's whole API** and says for each part whether it's ported, planned or not possible without a browser.
+It lays out HTML, CSS and SVG by itself, style sheets, Tailwind and CSS animations included, and has springs and easings, footage, sound, captions, transitions, shapes and paths, SVG, Lottie, gradients, blur, masks, blend modes, 3D tilts, motion blur, Remotion's effects and a live preview. **[PORTING.md](PORTING.md) lists Remotion's whole API** and says for each part whether it's ported, planned or not possible without a browser.
 
 ## Speed
 
@@ -39,6 +39,8 @@ You need Debian 13 on x86-64. Setup takes under a minute.
 | [`footage`](examples/footage/main.blood) | A clip, zoomed and cut to a round frame, with its sound |
 | [`overlay`](examples/overlay/main.blood) | A see-through name tag that takes props |
 | [`gallery`](examples/gallery/main.blood) | One page for each kind of thing it draws |
+| [`motion`](examples/motion/main.blood) | A page that moves by its own CSS: keyframes, variables, a turning gradient, a line that draws itself |
+| [`looks`](examples/looks/main.blood) | Twelve colour looks on a picture drawn by code |
 | [`bench/mix`](bench/mix/main.blood) | Blurred backdrops, transitions, captions and a volume curve, with [the same scene in Remotion](bench/remotion/src/index.jsx) |
 | [`bench/page`](bench/page/main.blood) | A dashboard written as HTML and CSS, with the same page in Remotion |
 | [`bench/lottie`](bench/lottie/match.sh) | Small Lottie files for every feature the player has, scored against lottie-web |
@@ -84,9 +86,24 @@ while j.next(mut f)? is .Some(n) {
 | `<Lottie>` | `Lottie.load`, then `Frame.lottie` |
 | Elements and styles | `Frame.html`, or functions: `Setter.set` and `Frame.stamp` for text, `Look` for opacity, corners, clipping, transform and blend mode |
 | `<svg>` | `Frame.svg`, or inside `Frame.html` |
+| `className` with Tailwind | `Web.style` with the CSS Tailwind makes, then `Frame.html` |
+| `@remotion/luts` | `look("golden-hour")`, then `Frame.lut` |
 | `effects={[halftone()]}` | `f.sheet()`, `s.effect("halftone", options)`, `f.lay_sheet(s)` |
 | A wrapper with its own opacity or filter | A `<div>`, or `Frame.open`, draw, `Frame.close` |
 | `npx remotion render`, `still`, `studio` | `./blotion.sh render`, `still`, `studio` |
+
+## Looks
+
+Twelve colour looks come with it, each with a strength from 0 to 1. On every tile the left part is the picture as it was.
+
+![Twelve looks on the same drawn landscape](docs/looks.jpg)
+
+```rust
+let warm = blotion.look("golden-hour")?
+while j.next(mut f)? is .Some(n) { f.video("clip.mp4", n.to_f64() / 30.0, all, blotion.Look {})?; f.lut(warm, 0.7) }
+```
+
+The names are `warm-film`, `cold-night`, `bleach`, `faded-print`, `teal-and-orange`, `soft-pastel`, `hard-mono`, `old-sepia`, `golden-hour`, `moonlight`, `cross-processed` and `neon`. `Lut.parse` reads `.cube` files you have a licence for.
 
 Run a built program without arguments to see every option. `./blotion.sh font "Inter" 600` downloads a font from Google Fonts.
 
@@ -104,8 +121,8 @@ What's left is mostly H.264. In the footage and mixed videos, 86 to 92 % of the 
 
 `blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550.
 
-[`bench/match`](bench/match/match.sh) draws 372 effects, transitions and HTML pages with both and scores how alike they are. 306 reach 0.98, where 1 is identical. Most of the others are noise textures whose specks fall in other places. [What's ported](PORTING.md) has the scores for each group.
+[`bench/match`](bench/match/match.sh) draws 472 effects, transitions and HTML pages with both and scores how alike they are. 406 reach 0.98, where 1 is identical. Most of the others are noise textures whose specks fall in other places. [What's ported](PORTING.md) has the scores for each group.
 
 ## Licence
 
-MIT. `setup.sh` downloads Blood and its `svg`, `xml`, `color`, `image` and `noise` packages, which are MIT too and aren't included here. Programs you build use your system's ffmpeg, which on Debian includes parts under the GPL, such as x264. That matters if you hand out the built program, not for the videos you make.
+MIT. `setup.sh` downloads Blood and its `svg`, `xml`, `color`, `image` and `noise` packages, which are MIT too and aren't included here. The test pages in `bench/match/cases/tailwind.json` hold style sheets made by Tailwind CSS, also MIT. Programs you build use your system's ffmpeg, which on Debian includes parts under the GPL, such as x264. That matters if you hand out the built program, not for the videos you make.

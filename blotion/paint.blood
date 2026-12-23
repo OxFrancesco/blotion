@@ -27,10 +27,14 @@ fn gradient(w: u64, h: u64, s: [Stop], f: (f64, f64) -> f64) -> Pic requires w >
         for q in 0..3u64 { lut.push(if c[3] > 0.0 { (c[q] / c[3] + 0.5).to_u8() } else { 0 }) }
         lut.push((c[3] * 255.0 + 0.5).to_u8())
     }
+    // Before the first stop its own colour shows, even when another one starts at the same place.
+    for q in 0..3u64 { lut.push(((s[0].rgb >> ((2 - q) * 8).to_u32()) & 255).to_u8()) }
+    lut.push((s[0].alpha * 255.0 + 0.5).to_u8())
     let o: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
     for y in 0..h {
         for x in 0..w {
-            let k = (unit(f(x.to_f64() + 0.5, y.to_f64() + 0.5)) * 1024.0 + 0.5).to_u64() * 4
+            let at = f(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let k = if at < 0.0 { 4100 } else { (unit(at) * 1024.0 + 0.5).to_u64() * 4 }
             for q in 0..4u64 { o.push(lut[k + q]) }
         }
     }

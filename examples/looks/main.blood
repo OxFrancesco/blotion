@@ -1,0 +1,56 @@
+namespace looks
+
+// A sheet of all twelve looks. Each tile shows the picture as it is on the left and graded on the right.
+
+const SCENE: str = """
+<svg width="480" height="300" viewBox="0 0 480 300"><defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3f7fc4"/><stop offset=".6" stop-color="#a9cde6"/><stop offset="1" stop-color="#f6dfc0"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fb4c4"/><stop offset="1" stop-color="#1f5a72"/></linearGradient>
+<linearGradient id="hill" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8fae5a"/><stop offset="1" stop-color="#2f5a34"/></linearGradient>
+<radialGradient id="sun"><stop offset="0" stop-color="#fffbe6"/><stop offset=".25" stop-color="#ffe9a8" stop-opacity=".9"/><stop offset="1" stop-color="#ffd98a" stop-opacity="0"/></radialGradient>
+<linearGradient id="grey"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient></defs>
+<rect width="480" height="190" fill="url(#sky)"/><circle cx="350" cy="78" r="90" fill="url(#sun)"/>
+<g fill="#fff" opacity=".75"><ellipse cx="92" cy="58" rx="46" ry="11"/><ellipse cx="124" cy="50" rx="30" ry="12"/><ellipse cx="236" cy="34" rx="34" ry="7"/></g>
+<path d="M0 150 L70 96 L120 132 L190 78 L262 140 L330 112 L420 150 L480 128 V200 H0Z" fill="#6d7f97"/><path d="M190 78 L214 98 L196 104 L182 98 L170 95Z M70 96 L88 109 L72 113 L58 106Z" fill="#eef3f7"/>
+<rect y="178" width="480" height="60" fill="url(#sea)"/><g stroke="#e8f4f4" stroke-width="1.5" opacity=".5"><path d="M280 190h60M300 200h90M260 212h70M330 222h110"/></g>
+<path d="M0 176 C90 150 190 176 270 210 S420 236 480 226 V262 H0Z" fill="url(#hill)"/>
+<path d="M92 176h58v34h-58z" fill="#e9dcc6"/><path d="M84 178l37-28 37 28z" fill="#b5452f"/><path d="M114 190h14v20h-14z" fill="#5a3a26"/><path d="M98 186h11v10H98zM133 186h11v10h-11z" fill="#f4c65a"/>
+<path d="M196 214c-3-20-2-32 0-44h5c2 14 3 26 1 44z" fill="#5b4028"/><circle cx="198" cy="160" r="22" fill="#3c7a3a"/><circle cx="184" cy="170" r="15" fill="#4c8c42"/><circle cx="213" cy="170" r="15" fill="#2f6a33"/>
+<g><circle cx="30" cy="238" r="4" fill="#d6336c"/><circle cx="48" cy="246" r="4" fill="#f08c00"/><circle cx="66" cy="236" r="4" fill="#d6336c"/><circle cx="250" cy="236" r="4" fill="#f5d33f"/><circle cx="270" cy="246" r="4" fill="#ae3ec9"/><circle cx="232" cy="248" r="4" fill="#e03131"/></g>
+<g><rect y="262" width="48" height="38" fill="#f6d7c3"/><rect x="48" y="262" width="48" height="38" fill="#e5b492"/><rect x="96" y="262" width="48" height="38" fill="#c98e65"/><rect x="144" y="262" width="48" height="38" fill="#9c6240"/><rect x="192" y="262" width="48" height="38" fill="#5e3826"/><rect x="240" y="262" width="240" height="38" fill="url(#grey)"/></g>
+<rect y="262" width="0" height="38" fill="#000"/></svg>
+"""
+
+fn title(s: str) -> str { let o = s.replace("-", " "); "${std.text.upper("${o[0..1]}")}${o[1..o.len()]}" }
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    if c.args.len() == 0 { fail blotion.Refused { why: "usage: looks still 0 looks.jpg -- FONT.ttf" } }
+    let font = c.args[0].clone()
+    let all: Vec<blotion.Lut> = []
+    for n in blotion.LOOKS { all.push(blotion.look(n)?) }
+    let j = c.start(blotion.Video { w: 1520, h: 1384, fps: 30, frames: 1 })?
+    let f = j.frame()
+    let web = blotion.Web.new()
+    web.font("Text", font, 0.0)?
+    while j.next(mut f)? is .Some(_) {
+        f.clear(blotion.ink(0x15171c))
+        for i in 0..12u64 {
+            let x = 20 + i % 3 * 500
+            let y = 20 + i / 3 * 340
+            let whole = blotion.place(x, y, 480, 300)
+            f.svg(mut web, SCENE, whole)?
+            // The right three quarters go through the look on a layer of their own.
+            let g = f.open()
+            g.svg(mut web, SCENE, whole)?
+            g.lut(all[i], 1.0)
+            f.close(move g, blotion.Look { inside: .Some(blotion.place(x + 120, y, 360, 300)) })
+            f.rect(blotion.place(x + 119, y, 2, 300), blotion.ink(0xffffff), blotion.Look { opacity: 0.8 })
+            f.html_in(mut web, "<div style='font:600 17px Text;color:#e8eaef;line-height:26px'>${title(blotion.LOOKS[i])}</div>", blotion.place(x, y + 304, 480, 30))?
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } { try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } } }
+}

@@ -17,6 +17,7 @@ fn Frame.open_sized(mut f: Frame, w: u64, h: u64, glass: bool) -> Frame {
     if !found { if f.plan { g.w = w; g.h = h; if glass { g.alpha = [0u8] } } else { g = if glass { Frame.glass(w, h) } else { Frame.new(w, h) } } }
     g.plan = f.plan
     g.lean = f.lean
+    g.now = f.now
     g.turn = f.turn
     g.mark = 0
     // Decoders belong to whoever is drawing.
