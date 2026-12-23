@@ -1,6 +1,43 @@
 namespace blotion
 
 // Effects that draw a pattern, a texture or light over the picture, or in place of it.
+//
+// Remotion measures patterns from the middle of the picture with y going up, so the first stripe starts at the middle.
+
+/// The edge of a round dot, softened over a pixel and a half. `d` is how far inside it is.
+fn dot_edge(d: f32) -> f32 { smoothstep(-0.75, 0.75, d) }
+fn wrap(x: f32, n: f32) -> f32 { x - std.f32.floor(x / n) * n }
+/// How far `x` is from the nearest multiple of `n`.
+fn off_line(x: f32, n: f32) -> f32 { std.f32.abs(x - std.f32.floor(x / n + 0.5) * n) }
+/// Which of `n` colours comes at place `i`, going round and round.
+fn cycle(i: f32, n: u64) -> u64 { let m = n.to_f32(); std.num.min(wrap(i, m).to_u64(), n - 1) }
+
+/// Lays `how`'s colour over each pixel. It gets the place from the middle with y going up, turned by `angle` degrees.
+/// With `mask`, nothing is drawn where the picture is clear.
+fn Sheet.pattern(mut s: Sheet, angle: f64, mask: bool, how: (f32, f32) -> Px) {
+    let (sn, cs) = std.f64.sin_cos(angle * PI / 180.0)
+    let n = sn.to_f32()
+    let c = cs.to_f32()
+    let w = s.w.to_f32() / 2.0
+    let h = s.h.to_f32() / 2.0
+    s.shade { _, x, y, p => {
+        let dx = x - w
+        let up = h - y
+        let q = how(dx * c - up * n, up * c + dx * n)
+        p.under(if mask { q.scale(p.a) } else { q })
+    } }
+}
+
+/// The colour `t` along a row of stripes: `thick` of colour, then `gap` of nothing.
+fn striped(c: Vec<Px>, t: f32, thick: f32, gap: f32) -> Px {
+    let one = thick + gap
+    let i = std.f32.floor(t / one)
+    if t - i * one >= thick { Px {} } else { c[cycle(i, c.len())] }
+}
+
+const PALE: [str; 2] = ["#dff4ff", "#7cc6ff"]
+fn pale() -> Vec<str> { ["#dff4ff", "#7cc6ff"] }
+fn paints(v: Vec<str>) -> Vec<Px> { [css(q) for q in v] }
 
 /// `halftone`: dots, squares or lines whose size follows how dark the picture is.
 pub struct Halftone { pub shape: str = "circle", pub dotSize: f64 = 20.0, pub dotSpacing: Option<f64> = .None, pub rotation: f64 = 0.0, pub offsetX: f64 = 0.0, pub offsetY: f64 = 0.0, pub sampling: str = "bilinear", pub colorMode: str = "solid", pub dotColor: str = "red", pub invert: bool = false }
@@ -21,28 +58,324 @@ pub fn Sheet.halftone(mut s: Sheet, o: Halftone) {
         // The grid turns about the middle.
         let dx = x - w / 2.0 - ox
         let dy = y - h / 2.0 - oy
-        let gx = (dx * cs + dy * sn) / gap
-        let gy = (dy * cs - dx * sn) / gap
+        let gx = (dx * cs - dy * sn) / gap
+        let gy = (dy * cs + dx * sn) / gap
         let cx = std.f32.floor(gx + 0.5)
         let cy = std.f32.floor(gy + 0.5)
-        let px = (cx * cs - cy * sn) * gap + w / 2.0 + ox
-        let py = (cx * sn + cy * cs) * gap + h / 2.0 + oy
-        let c = if o.sampling == "nearest" { from.get(px.to_i64(), py.to_i64()) } else { from.at(px / w, py / h) }
+        let px = (cx * cs + cy * sn) * gap + w / 2.0 + ox
+        let py = (cy * cs - cx * sn) * gap + h / 2.0 + oy
+        let c = if o.sampling == "nearest" { from.get(std.f32.floor(px).to_i64(), std.f32.floor(py).to_i64()) } else { from.at(px / w, py / h) }
         let l = c.whole().luma()
         let k = if o.invert { 1.0 - c.a + c.a * l } else { c.a * (1.0 - l) }
         let r = size / 2.0 * sat(k)
         let ax = std.f32.abs(gx - cx) * gap
         let ay = std.f32.abs(gy - cy) * gap
-        let d = if o.shape == "circle" { std.f32.hypot(ax, ay) } else if o.shape == "square" { std.num.max(ax, ay) } else { ay }
-        (if o.colorMode == "source" { c } else { ink }).scale(sat(r - d + 0.5))
+        let hit = if o.shape == "circle" { dot_edge(r - std.f32.hypot(ax, ay)) } else if (if o.shape == "square" { std.f32.max(ax, ay) } else { ay }) <= r { 1.0 } else { 0.0 }
+        (if o.colorMode == "source" { c } else { ink }).scale(hit)
     } }
 }
 
+/// `checkerboard`: squares of colour.
+pub struct Checkerboard { pub colors: Vec<str> = pale(), pub cellSize: f64 = 80.0, pub gap: f64 = 0.0, pub angle: f64 = 0.0, pub offsetX: f64 = 0.0, pub offsetY: f64 = 0.0, pub maskToSourceAlpha: bool = false }
+pub fn Sheet.checkerboard(mut s: Sheet, o: Checkerboard) {
+    if s.noted("checkerboard", "${listed(o.colors)} ${o.cellSize} ${o.gap} ${o.angle} ${o.offsetX} ${o.offsetY} ${o.maskToSourceAlpha}") { return }
+    let c = paints(o.colors)
+    let cell = o.cellSize.to_f32()
+    let one = cell + o.gap.to_f32()
+    let ox = o.offsetX.to_f32()
+    let oy = o.offsetY.to_f32()
+    s.pattern(o.angle, o.maskToSourceAlpha) { x, y => {
+        let i = std.f32.floor((x + ox) / one)
+        let j = std.f32.floor((y + oy) / one)
+        if x + ox - i * one >= cell || y + oy - j * one >= cell { Px {} } else { c[cycle(i + j, c.len())] }
+    } }
+}
+
+/// `lines`: stripes of colour.
+pub struct Lines { pub colors: Vec<str> = pale(), pub direction: str = "horizontal", pub thickness: f64 = 40.0, pub gap: f64 = 0.0, pub angle: f64 = 0.0, pub offset: f64 = 0.0, pub maskToSourceAlpha: bool = false }
+pub fn Sheet.lines(mut s: Sheet, o: Lines) {
+    if s.noted("lines", "${listed(o.colors)} ${o.direction} ${o.thickness} ${o.gap} ${o.angle} ${o.offset} ${o.maskToSourceAlpha}") { return }
+    let c = paints(o.colors)
+    let thick = o.thickness.to_f32()
+    let gap = o.gap.to_f32()
+    let off = o.offset.to_f32()
+    let tall = o.direction == "vertical"
+    s.pattern(o.angle, o.maskToSourceAlpha) { x, y => striped(c, (if tall { x } else { y }) + off, thick, gap) }
+}
+
+/// `waves`: stripes that bend like a sine.
+pub struct Waves { pub colors: Vec<str> = pale(), pub direction: str = "horizontal", pub thickness: f64 = 40.0, pub gap: f64 = 0.0, pub angle: f64 = 0.0, pub offset: f64 = 0.0, pub amplitude: f64 = 24.0, pub wavelength: f64 = 160.0, pub phase: f64 = 0.0, pub maskToSourceAlpha: bool = false }
+pub fn Sheet.waves(mut s: Sheet, o: Waves) {
+    if s.noted("waves", "${listed(o.colors)} ${o.direction} ${o.thickness} ${o.gap} ${o.angle} ${o.offset} ${o.amplitude} ${o.wavelength} ${o.phase} ${o.maskToSourceAlpha}") { return }
+    let c = paints(o.colors)
+    let thick = o.thickness.to_f32()
+    let gap = o.gap.to_f32()
+    let off = o.offset.to_f32()
+    let far = o.amplitude.to_f32()
+    let k = (2.0 * PI / o.wavelength).to_f32()
+    let phase = (o.phase * PI / 180.0).to_f32()
+    let tall = o.direction == "vertical"
+    s.pattern(o.angle, o.maskToSourceAlpha) { x, y => {
+        let (a, b) = if tall { (x, y) } else { (y, x) }
+        striped(c, a + std.f32.sin(b * k + phase) * far + off, thick, gap)
+    } }
+}
+
+/// `zigzag`: stripes that bend to and fro in straight pieces.
+pub struct Zigzag { pub colors: Vec<str> = pale(), pub direction: str = "horizontal", pub thickness: f64 = 40.0, pub gap: f64 = 0.0, pub angle: f64 = 0.0, pub offset: f64 = 0.0, pub amplitude: f64 = 40.0, pub wavelength: f64 = 160.0, pub maskToSourceAlpha: bool = false }
+pub fn Sheet.zigzag(mut s: Sheet, o: Zigzag) {
+    if s.noted("zigzag", "${listed(o.colors)} ${o.direction} ${o.thickness} ${o.gap} ${o.angle} ${o.offset} ${o.amplitude} ${o.wavelength} ${o.maskToSourceAlpha}") { return }
+    let c = paints(o.colors)
+    let thick = o.thickness.to_f32()
+    let gap = o.gap.to_f32()
+    let off = o.offset.to_f32()
+    let far = o.amplitude.to_f32()
+    let wide = o.wavelength.to_f32()
+    let tall = o.direction == "vertical"
+    s.pattern(o.angle, o.maskToSourceAlpha) { x, y => {
+        let (a, b) = if tall { (x, y) } else { (y, x) }
+        striped(c, a + (1.0 - 4.0 * std.f32.abs(fract(b / wide) - 0.5)) * far + off, thick, gap)
+    } }
+}
+
+/// `rings`: circles inside each other. `center` runs from 0 to 1.
+pub struct Rings { pub colors: Vec<str> = pale(), pub center: [f64; 2] = [0.5, 0.5], pub thickness: f64 = 40.0, pub gap: f64 = 0.0, pub offset: f64 = 0.0, pub maskToSourceAlpha: bool = false }
+pub fn Sheet.rings(mut s: Sheet, o: Rings) {
+    if s.noted("rings", "${listed(o.colors)} ${o.center[0]} ${o.center[1]} ${o.thickness} ${o.gap} ${o.offset} ${o.maskToSourceAlpha}") { return }
+    let c = paints(o.colors)
+    let thick = o.thickness.to_f32()
+    let gap = o.gap.to_f32()
+    let off = o.offset.to_f32()
+    let cx = (o.center[0] - 0.5).to_f32() * s.w.to_f32()
+    let cy = (0.5 - o.center[1]).to_f32() * s.h.to_f32()
+    s.pattern(0.0, o.maskToSourceAlpha) { x, y => striped(c, std.f32.hypot(x - cx, y - cy) + off, thick, gap) }
+}
+
+/// `starburst`: rays from a point, in place of the picture. It has no see-through colours.
+pub struct Starburst { pub rays: f64 = 12.0, pub colors: Vec<str> = pale(), pub rotation: f64 = 0.0, pub smoothness: f64 = 0.0, pub origin: [f64; 2] = [0.5, 0.5] }
+pub fn Sheet.starburst(mut s: Sheet, o: Starburst) {
+    if s.noted("starburst", "${o.rays} ${listed(o.colors)} ${o.rotation} ${o.smoothness} ${o.origin[0]} ${o.origin[1]}") { return }
+    let c: Vec<Px> = [css(q).whole() for q in o.colors]
+    let n = o.rays.to_f32()
+    let soft = o.smoothness.to_f32() / 2.0
+    let turn = (o.rotation / 360.0).to_f32()
+    let cx = o.origin[0].to_f32() * s.w.to_f32()
+    let cy = o.origin[1].to_f32() * s.h.to_f32()
+    s.shade { _, x, y, _ => {
+        let t = fract(std.f32.atan2(cy - y, x - cx) * 0.15915494 + 0.5 + turn) * n
+        let i = std.f32.floor(t)
+        let f = t - i
+        let last = c[cycle(i - 1.0, c.len())]
+        // With hard edges every ray takes the colour before its own. Each soft edge reaches the neighbour's colour in full.
+        let q = if soft <= 0.0 { last } else { last.mix(c[cycle(i, c.len())], smoothstep(0.0, soft, f)).mix(c[cycle(i + 1.0, c.len())], smoothstep(1.0 - soft, 1.0, f)) }
+        Px { r: q.r, g: q.g, b: q.b, a: 1.0 }
+    } }
+}
+
+/// `linearGradient`: a gradient in place of the picture. Points run from 0 to 1.
+pub struct LinearGradient { pub start: [f64; 2] = [0.0, 0.5], pub end: [f64; 2] = [1.0, 0.5], pub startColor: str = "#000000", pub endColor: str = "#ffffff" }
+pub fn Sheet.linear_gradient(mut s: Sheet, o: LinearGradient) {
+    if s.noted("linear-gradient", "${o.start[0]} ${o.start[1]} ${o.end[0]} ${o.end[1]} ${o.startColor} ${o.endColor}") { return }
+    s.gradient_fill(o.start, o.end, css(o.startColor).whole(), css(o.endColor).whole(), false)
+}
+
+/// `repeatingLinearGradient`: the same gradient over and over.
+pub struct RepeatingLinearGradient { pub start: [f64; 2] = [0.5, 0.0], pub end: [f64; 2] = [0.5, 0.12], pub startColor: str = "#e49a35", pub endColor: str = "#361b0c" }
+pub fn Sheet.repeating_linear_gradient(mut s: Sheet, o: RepeatingLinearGradient) {
+    if s.noted("repeating-linear-gradient", "${o.start[0]} ${o.start[1]} ${o.end[0]} ${o.end[1]} ${o.startColor} ${o.endColor}") { return }
+    s.gradient_fill(o.start, o.end, css(o.startColor).whole(), css(o.endColor).whole(), true)
+}
+
+fn Sheet.gradient_fill(mut s: Sheet, a: [f64; 2], b: [f64; 2], from: Px, to: Px, again: bool) {
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { _, x, y, _ => { let t = along(a, b, x / w, y / h); from.mix(to, if again { fract(t) } else { sat(t) }).times_alpha() } }
+}
+
+/// `dotGrid`: shows the picture through round dots, or with `invert` around them.
+pub struct DotGrid { pub dotSize: f64 = 16.0, pub gridSize: f64 = 20.0, pub invert: bool = false }
+pub fn Sheet.dot_grid(mut s: Sheet, o: DotGrid) {
+    if s.noted("dot-grid", "${o.dotSize} ${o.gridSize} ${o.invert}") { return }
+    let r = o.dotSize.to_f32() / 2.0
+    let g = o.gridSize.to_f32()
+    let w = s.w.to_f32() / 2.0
+    let h = s.h.to_f32() / 2.0
+    s.shade { _, x, y, p => {
+        let k = if r <= 0.0 { 0.0 } else { dot_edge(r - std.f32.hypot(off_line(x - w, g), off_line(y - h, g))) }
+        p.scale(if o.invert { 1.0 - k } else { k })
+    } }
+}
+
+/// `halftoneLinearGradient`: a grid of dots that grow from one point to another.
+pub struct HalftoneLinearGradient { pub firstStopDotSize: f64 = 0.0, pub secondStopDotSize: f64 = 40.0, pub firstStopPosition: [f64; 2] = [0.0, 0.5], pub secondStopPosition: [f64; 2] = [1.0, 0.5], pub gridSize: f64 = 24.0, pub colorMode: str = "solid", pub dotColor: str = "black", pub maskToSourceAlpha: bool = false }
+pub fn Sheet.halftone_linear_gradient(mut s: Sheet, o: HalftoneLinearGradient) {
+    if s.noted("halftone-linear-gradient", "${o.firstStopDotSize} ${o.secondStopDotSize} ${o.firstStopPosition[0]} ${o.firstStopPosition[1]} ${o.secondStopPosition[0]} ${o.secondStopPosition[1]} ${o.gridSize} ${o.colorMode} ${o.dotColor} ${o.maskToSourceAlpha}") { return }
+    let a = o.firstStopDotSize.to_f32() / 2.0
+    let b = o.secondStopDotSize.to_f32() / 2.0
+    let g = o.gridSize.to_f32()
+    let ink = css(o.dotColor)
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { from, x, y, p => {
+        let cx = std.f32.floor((x - w / 2.0) / g + 0.5) * g + w / 2.0
+        let cy = std.f32.floor((y - h / 2.0) / g + 0.5) * g + h / 2.0
+        let r = a + (b - a) * sat(along(o.firstStopPosition, o.secondStopPosition, cx / w, cy / h))
+        let k = if r <= 0.0 { 0.0 } else { dot_edge(r - std.f32.hypot(x - cx, y - cy)) }
+        if o.colorMode == "source" { from.at(cx / w, cy / h).scale(k) } else { p.under(ink.scale(if o.maskToSourceAlpha { k * p.a } else { k })) }
+    } }
+}
+
+/// `scanlines`: the lines of an old screen. The lines get lighter and the rest darker, so the picture stays as bright.
+pub struct Scanlines { pub amount: f64 = 0.15, pub spacing: f64 = 4.0, pub thickness: f64 = 1.0, pub offset: f64 = 0.0, pub premultiply: bool = false }
+pub fn Sheet.scanlines(mut s: Sheet, o: Scanlines) {
+    if s.noted("scanlines", "${o.amount} ${o.spacing} ${o.thickness} ${o.offset} ${o.premultiply}") { return }
+    let k = o.amount.to_f32()
+    let gap = o.spacing.to_f32()
+    let thick = std.f32.min(o.thickness.to_f32(), gap)
+    let off = o.offset.to_f32()
+    let h = s.h.to_f32()
+    s.shade { _, _, y, p => {
+        if p.a <= 0.0 { return Px {} }
+        let line = 1.0 - smoothstep(thick / 2.0, thick / 2.0 + 1.0, off_line(h - y + off, gap))
+        let d = (line - thick / gap) * k
+        p.whole().each { v => sat(v + (if o.premultiply { d * v } else { d })) }.times_alpha()
+    } }
+}
+
+/// `gridlines`: a grid, flat or tilted into the picture.
+pub struct Gridlines { pub gridSize: f64 = 64.0, pub lineWidth: f64 = 2.0, pub lineColor: str = "#ffffff", pub backgroundColor: str = "transparent", pub rotation: f64 = 0.0, pub rotationX: f64 = 0.0, pub rotationY: f64 = 0.0, pub perspective: f64 = 0.0, pub offsetX: f64 = 0.0, pub offsetY: f64 = 0.0, pub maskToSourceAlpha: bool = false }
+pub fn Sheet.gridlines(mut s: Sheet, o: Gridlines) {
+    if s.noted("gridlines", "${o.gridSize} ${o.lineWidth} ${o.lineColor} ${o.backgroundColor} ${o.rotation} ${o.rotationX} ${o.rotationY} ${o.perspective} ${o.offsetX} ${o.offsetY} ${o.maskToSourceAlpha}") { return }
+    let g = o.gridSize.to_f32()
+    let half = o.lineWidth.to_f32() / 2.0
+    let line = css(o.lineColor)
+    let back = css(o.backgroundColor)
+    let ox = o.offsetX.to_f32()
+    let oy = o.offsetY.to_f32()
+    let t = Tilted.of(o.rotation, o.rotationX, o.rotationY, o.perspective)
+    s.pattern(0.0, o.maskToSourceAlpha) { x, y => {
+        let (u, v, near) = t.at(x, y)
+        if !near { return Px {} }
+        // Widths are in pixels of the picture, so the grid's own units are measured across one of them.
+        let (ur, vr, _) = t.at(x + 1.0, y)
+        let (uu, vu, _) = t.at(x, y + 1.0)
+        let du = std.f32.max(std.f32.abs(ur - u) + std.f32.abs(uu - u), 0.000001)
+        let dv = std.f32.max(std.f32.abs(vr - v) + std.f32.abs(vu - v), 0.000001)
+        let d = std.f32.min(off_line(u + ox, g) / du, off_line(v + oy, g) / dv)
+        let k = if half <= 0.0 { 0.0 } else { 1.0 - smoothstep(half - 1.0, half + 1.0, d) }
+        back.under(line.scale(k))
+    } }
+}
+
+/// A flat plane turned in space and seen from `far` pixels away, or from for ever away when it's 0.
+@derive(Copy)
+struct Tilted { u: [f32; 3], v: [f32; 3], far: f32 }
+fn Tilted.of(z: f64, x: f64, y: f64, far: f64) -> Tilted {
+    let (sz, cz) = std.f64.sin_cos(z * PI / 180.0)
+    let (sx, cx) = std.f64.sin_cos(x * PI / 180.0)
+    let (sy, cy) = std.f64.sin_cos(y * PI / 180.0)
+    // The plane turns in itself, then about x, then about y.
+    let across = [cy, 0.0f64, -sy]
+    let up = [sx * sy, cx, sx * cy]
+    let u: [f32; 3] = [0.0, 0.0, 0.0]
+    let v: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { u[i] = (across[i] * cz - up[i] * sz).to_f32(); v[i] = (across[i] * sz + up[i] * cz).to_f32() }
+    Tilted { u, v, far: far.to_f32() }
+}
+/// Where on the plane a place in the picture is, and whether the plane can be seen there.
+fn Tilted.at(t: Tilted, x: f32, y: f32) -> (f32, f32, bool) {
+    let kx = if t.far > 0.0 { x / t.far } else { 0.0 }
+    let ky = if t.far > 0.0 { y / t.far } else { 0.0 }
+    let a = t.u[0] + kx * t.u[2]
+    let b = t.v[0] + kx * t.v[2]
+    let c = t.u[1] + ky * t.u[2]
+    let d = t.v[1] + ky * t.v[2]
+    let q = a * d - b * c
+    if std.f32.abs(q) < 0.000001 { return (0.0, 0.0, false) }
+    let u = (x * d - b * y) / q
+    let v = (a * y - c * x) / q
+    (u, v, t.far <= 0.0 || u * t.u[2] + v * t.v[2] < t.far)
+}
+
+/// `shine`: a band of light that sweeps across what isn't clear.
+pub struct Shine { pub progress: f64 = 0.5, pub angle: f64 = 30.0, pub haloSigma: f64 = 200.0, pub coreSigma: f64 = 65.0, pub haloIntensity: f64 = 0.3, pub coreIntensity: f64 = 0.4 }
+pub fn Sheet.shine(mut s: Sheet, o: Shine) {
+    if s.noted("shine", "${o.progress} ${o.angle} ${o.haloSigma} ${o.coreSigma} ${o.haloIntensity} ${o.coreIntensity}") { return }
+    let (sn, cs) = std.f64.sin_cos(o.angle * PI / 180.0)
+    let w = s.w.to_f64()
+    let h = s.h.to_f64()
+    let far = std.f64.abs(w * cs) + std.f64.abs(h * sn) + 6.0 * std.f64.max(o.haloSigma, o.coreSigma)
+    let at = ((o.progress - 0.5) * far).to_f32()
+    let n = sn.to_f32()
+    let c = cs.to_f32()
+    let halo = o.haloSigma.to_f32()
+    let core = o.coreSigma.to_f32()
+    let hk = o.haloIntensity.to_f32()
+    let ck = o.coreIntensity.to_f32()
+    let mx = s.w.to_f32() / 2.0
+    let my = s.h.to_f32() / 2.0
+    s.shade { _, x, y, p => {
+        let d = (x - mx) * c + (my - y) * n - at
+        let k = sat(std.f32.exp(-(d * d) / (halo * halo)) * hk + std.f32.exp(-(d * d) / (core * core)) * ck)
+        Px { r: p.r + (p.a - p.r) * k, g: p.g + (p.a - p.g) * k, b: p.b + (p.a - p.b) * k, a: p.a }
+    } }
+}
+
+/// `tvSignalOff`: the colour bars of a television test card.
+pub struct TvSignalOff { pub amount: f64 = 1.0 }
+pub fn Sheet.tv_signal_off(mut s: Sheet, o: TvSignalOff) {
+    if s.noted("tv-signal-off", "${o.amount}") { return }
+    let k = o.amount.to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { _, x, y, p => p.mix(test_card(x / w, y / h).scale(p.a), k) }
+}
+fn test_card(u: f32, v: f32) -> Px {
+    let g: f32 = 0.74
+    if v < 0.12 { let l = if u < 0.58 { std.f32.floor(u * 12.0) / 11.0 } else { 0.0 }; return Px { r: l, g: l, b: l, a: 1.0 } }
+    if v < 0.24 { let l = 1.0 - smoothstep(0.58, 1.0, u); return Px { r: l, g: l, b: l, a: 1.0 } }
+    let i = std.num.min((u * 7.0).to_u64(), 6)
+    let bars: [[f32; 3]; 7] = [[g, g, g], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    // The thin row holds every other bar, back to front, with black between.
+    if v < 0.36 { if i % 2 == 1 { return Px { a: 1.0 } }; let c = bars[6 - i]; return Px { r: c[0], g: c[1], b: c[2], a: 1.0 } }
+    let c = bars[i]
+    Px { r: c[0], g: c[1], b: c[2], a: 1.0 }
+}
+
 fn Sheet.pattern_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    let mask = o.on("maskToSourceAlpha", false)
+    let colors = o.texts("colors", PALE)
+    let angle = o.num("angle", 0.0)
+    let gap = o.num("gap", 0.0)
+    let thickness = o.num("thickness", 40.0)
+    let offset = o.num("offset", 0.0)
+    let direction = o.text("direction", "horizontal")
+    let ox = o.num("offsetX", 0.0)
+    let oy = o.num("offsetY", 0.0)
     if name == "halftone" {
         let d = Halftone {}
-        s.halftone(Halftone { shape: o.text("shape", d.shape), dotSize: o.num("dotSize", d.dotSize), dotSpacing: if o.has("dotSpacing") { .Some(o.num("dotSpacing", 20.0)) } else { .None }, rotation: o.num("rotation", 0.0), offsetX: o.num("offsetX", 0.0), offsetY: o.num("offsetY", 0.0), sampling: o.text("sampling", d.sampling), colorMode: o.text("colorMode", d.colorMode), dotColor: o.text("dotColor", d.dotColor), invert: o.on("invert", false) })
+        s.halftone(Halftone { shape: o.text("shape", d.shape), dotSize: o.num("dotSize", d.dotSize), dotSpacing: if o.has("dotSpacing") { .Some(o.num("dotSpacing", 20.0)) } else { .None }, rotation: o.num("rotation", 0.0), offsetX: ox, offsetY: oy, sampling: o.text("sampling", d.sampling), colorMode: o.text("colorMode", d.colorMode), dotColor: o.text("dotColor", d.dotColor), invert: o.on("invert", false) })
     }
+    else if name == "checkerboard" { s.checkerboard(Checkerboard { colors, cellSize: o.num("cellSize", 80.0), gap, angle, offsetX: ox, offsetY: oy, maskToSourceAlpha: mask }) }
+    else if name == "lines" { s.lines(Lines { colors, direction, thickness, gap, angle, offset, maskToSourceAlpha: mask }) }
+    else if name == "waves" { s.waves(Waves { colors, direction, thickness, gap, angle, offset, amplitude: o.num("amplitude", 24.0), wavelength: o.num("wavelength", 160.0), phase: o.num("phase", 0.0), maskToSourceAlpha: mask }) }
+    else if name == "zigzag" { s.zigzag(Zigzag { colors, direction, thickness, gap, angle, offset, amplitude: o.num("amplitude", 40.0), wavelength: o.num("wavelength", 160.0), maskToSourceAlpha: mask }) }
+    else if name == "rings" { s.rings(Rings { colors, center: o.pair("center", [0.5, 0.5]), thickness, gap, offset, maskToSourceAlpha: mask }) }
+    else if name == "starburst" { s.starburst(Starburst { rays: o.num("rays", 12.0), colors, rotation: o.num("rotation", 0.0), smoothness: o.num("smoothness", 0.0), origin: o.pair("origin", [0.5, 0.5]) }) }
+    else if name == "linear-gradient" { let d = LinearGradient {}; s.linear_gradient(LinearGradient { start: o.pair("start", d.start), end: o.pair("end", d.end), startColor: o.text("startColor", d.startColor), endColor: o.text("endColor", d.endColor) }) }
+    else if name == "repeating-linear-gradient" { let d = RepeatingLinearGradient {}; s.repeating_linear_gradient(RepeatingLinearGradient { start: o.pair("start", d.start), end: o.pair("end", d.end), startColor: o.text("startColor", d.startColor), endColor: o.text("endColor", d.endColor) }) }
+    else if name == "dot-grid" { s.dot_grid(DotGrid { dotSize: o.num("dotSize", 16.0), gridSize: o.num("gridSize", 20.0), invert: o.on("invert", false) }) }
+    else if name == "halftone-linear-gradient" {
+        let d = HalftoneLinearGradient {}
+        s.halftone_linear_gradient(HalftoneLinearGradient { firstStopDotSize: o.num("firstStopDotSize", d.firstStopDotSize), secondStopDotSize: o.num("secondStopDotSize", d.secondStopDotSize), firstStopPosition: o.pair("firstStopPosition", d.firstStopPosition), secondStopPosition: o.pair("secondStopPosition", d.secondStopPosition), gridSize: o.num("gridSize", d.gridSize), colorMode: o.text("colorMode", d.colorMode), dotColor: o.text("dotColor", d.dotColor), maskToSourceAlpha: mask })
+    }
+    else if name == "scanlines" { s.scanlines(Scanlines { amount: o.num("amount", 0.15), spacing: o.num("spacing", 4.0), thickness: o.num("thickness", 1.0), offset, premultiply: o.on("premultiply", false) }) }
+    else if name == "gridlines" {
+        let d = Gridlines {}
+        s.gridlines(Gridlines { gridSize: o.num("gridSize", d.gridSize), lineWidth: o.num("lineWidth", d.lineWidth), lineColor: o.text("lineColor", d.lineColor), backgroundColor: o.text("backgroundColor", d.backgroundColor), rotation: o.num("rotation", 0.0), rotationX: o.num("rotationX", 0.0), rotationY: o.num("rotationY", 0.0), perspective: o.num("perspective", 0.0), offsetX: ox, offsetY: oy, maskToSourceAlpha: mask })
+    }
+    else if name == "shine" { let d = Shine {}; s.shine(Shine { progress: o.num("progress", d.progress), angle: o.num("angle", d.angle), haloSigma: o.num("haloSigma", d.haloSigma), coreSigma: o.num("coreSigma", d.coreSigma), haloIntensity: o.num("haloIntensity", d.haloIntensity), coreIntensity: o.num("coreIntensity", d.coreIntensity) }) }
+    else if name == "tv-signal-off" { s.tv_signal_off(TvSignalOff { amount: o.num("amount", 1.0) }) }
     else { return false }
     true
 }

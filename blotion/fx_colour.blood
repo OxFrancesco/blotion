@@ -312,7 +312,7 @@ pub fn Sheet.color_correction(mut s: Sheet, o: ColorCorrection) {
     s.regrade { p => {
         let q = Px { r: to_light(p.r) * k.r * e, g: to_light(p.g) * k.g * e, b: to_light(p.b) * k.b * e, a: p.a }
         let t = q.shadows_highlights(shadows, highlights).each { v => from_light(v) }
-        let u = t.ends(blacks, whites).each { v => sat((v - pivot) * contrast + pivot) }
+        let u = t.ends(blacks, whites).capped().each { v => sat((v - pivot) * contrast + pivot) }
         u.saturated(saturation).capped().vibrant(vibrance)
     } }
 }
