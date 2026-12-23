@@ -166,12 +166,5 @@ pub fn Spring.at(k: Spring, frame: f64, fps: f64) -> f64 {
     k.raw(t / fps)
 }
 
-/// The same number from 0 to 1 for the same words, always. Remotion's `random`, with its own numbers.
-pub fn random(seed: str) -> f64 {
-    let b = std.bytes.of_str(seed)
-    let h = std.hash.wyhash(b.view_of(), 0x5EED)
-    (std.hash.wymix(h, 0x9E37_79B9_7F4A_7C15) >> 11).to_f64() / 9007199254740992.0
-}
-
-/// Smooth noise from -1 to 1. Remotion's `noise2D` and `noise3D`; leave `z` at 0 for two.
+/// Smooth noise from -1 to 1, quick and with a number for a seed. `Noise2D` and its relatives give Remotion's own numbers.
 pub fn wander(seed: u32, x: f64, y: f64, z: f64) -> f64 { noise.Noise { seed }.simplex3(x.to_f32(), y.to_f32(), z.to_f32()).value.to_f64() }

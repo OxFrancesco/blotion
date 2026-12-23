@@ -1,0 +1,17 @@
+namespace blotion
+
+// Expected values were recorded from Remotion 4.0.550.
+
+test "random gives Remotion's numbers" {
+    assert near(random("a"), 0.5655837582889944, 1.0e-15) && near(random("hello"), 0.41293257870711386, 1.0e-15) && near(random(""), 0.26642920868471265, 1.0e-15)
+    assert near(random_of(0.0), 0.26642920868471265, 1.0e-15) && near(random_of(1.0), 0.07301638228818774, 1.0e-15) && near(random_of(0.5), 0.030728988582268357, 1.0e-15) && near(random_of(123.0), 0.2749394790735096, 1.0e-15)
+}
+
+test "noise gives Remotion's numbers" {
+    let n = Noise2D.new("seed")
+    assert near(n.at(0.3, 0.7), -0.216702436, 1.0e-8) && near(n.at(12.5, -3.25), 0.844883256, 1.0e-8) && near(n.at(100.1, 55.5), -0.197260383, 1.0e-8)
+    let q = Noise3D.new("seed")
+    assert near(q.at(0.3, 0.7, 1.9), -0.075768641, 1.0e-8) && near(q.at(-4.2, 10.7, 3.3), -0.395234418, 1.0e-8)
+    let h = Noise4D.new("seed")
+    assert near(h.at(0.3, 0.7, 1.9, 2.2), -0.136898147, 1.0e-8)
+}
