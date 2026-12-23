@@ -251,7 +251,7 @@ static int enc_flush(Enc *e) {
 
 // Opens an encoder whose packets go to `part`, to be joined by `blot_join`. `opts` is ffmpeg's own `key=value:key=value`.
 int64_t blot_enc_open(const uint8_t *part, size_t pn, const uint8_t *codec, size_t cn, const uint8_t *pix, size_t xn, const uint8_t *opts, size_t on,
-                      int32_t w, int32_t h, int32_t fps, int32_t threads, int32_t alpha) {
+                      int32_t w, int32_t h, int32_t fps, int32_t every, int32_t threads, int32_t alpha) {
   char *path = text_of(part, pn), *name = text_of(codec, cn), *pf = text_of(pix, xn), *o = text_of(opts, on);
   Enc *e = calloc(1, sizeof *e);
   const AVCodec *k = avcodec_find_encoder_by_name(name);
@@ -259,7 +259,7 @@ int64_t blot_enc_open(const uint8_t *part, size_t pn, const uint8_t *codec, size
   e->w = w; e->h = h; e->alpha = alpha;
   e->c = avcodec_alloc_context3(k);
   e->c->width = w; e->c->height = h;
-  e->c->time_base = (AVRational){1, fps}; e->c->framerate = (AVRational){fps, 1};
+  e->c->time_base = (AVRational){every, fps}; e->c->framerate = (AVRational){fps, every};
   e->c->pix_fmt = av_get_pix_fmt(pf);
   if (e->c->pix_fmt == AV_PIX_FMT_NONE) FAIL("unknown pixel format %.60s", pf);
   int rgb = (av_pix_fmt_desc_get(e->c->pix_fmt)->flags & AV_PIX_FMT_FLAG_RGB) != 0;
@@ -288,7 +288,7 @@ int64_t blot_enc_open(const uint8_t *part, size_t pn, const uint8_t *codec, size
   }
   if (!(e->out = fopen(path, "wb"))) FAIL("cannot write %.300s: %s", path, strerror(errno));
   setvbuf(e->out, NULL, _IOFBF, 1 << 20);
-  int64_t m[10] = {k->id, w, h, e->c->pix_fmt, e->c->profile, e->c->level, e->c->extradata_size, fps, e->c->codec_tag, e->c->bits_per_coded_sample};
+  int64_t m[11] = {k->id, w, h, e->c->pix_fmt, e->c->profile, e->c->level, e->c->extradata_size, fps, e->c->codec_tag, e->c->bits_per_coded_sample, every};
   fwrite(m, sizeof m, 1, e->out);
   if (e->c->extradata_size) fwrite(e->c->extradata, 1, e->c->extradata_size, e->out);
   free(path); free(name); free(pf); free(o);
@@ -344,7 +344,8 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
   AVFrame *af = NULL;
   size_t at = 0;
   int64_t shift = 0, seen = 0, vend = 0;
-  int fps = 1;
+  double fps = 1;
+  AVRational tick = {1, 1};
   if (*list) vs = avformat_new_stream(f, NULL);
   if (samples) {
     const AVCodec *k = avcodec_find_encoder_by_name(ac);
@@ -368,7 +369,7 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
   char *save = NULL, *one = *list ? strtok_r(list, "\n", &save) : NULL;
   do {
     FILE *in = NULL;
-    int64_t m[10];
+    int64_t m[11];
     if (one) {
       if (!(in = fopen(one, "rb")) || fread(m, sizeof m, 1, in) != 1) FAIL("a part of the video is missing: %.300s", one);
       setvbuf(in, NULL, _IOFBF, 1 << 20);
@@ -383,8 +384,9 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
         int rgb = (av_pix_fmt_desc_get(m[3])->flags & AV_PIX_FMT_FLAG_RGB) != 0;
         c->color_space = rgb ? AVCOL_SPC_RGB : AVCOL_SPC_BT709; c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_BT709; c->color_range = rgb ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         c->extradata = x; c->extradata_size = m[6];
-        fps = m[7];
-        vs->time_base = (AVRational){1, fps}; vs->avg_frame_rate = vs->r_frame_rate = (AVRational){fps, 1};
+        tick = (AVRational){(int)m[10], (int)m[7]};
+        fps = av_q2d(av_inv_q(tick));
+        vs->time_base = tick; vs->avg_frame_rate = vs->r_frame_rate = av_inv_q(tick);
         if (strchr(av_get_pix_fmt_name(m[3]), 'a') && (c->codec_id == AV_CODEC_ID_VP9 || c->codec_id == AV_CODEC_ID_VP8)) av_dict_set(&vs->metadata, "alpha_mode", "1", 0);
       } else av_free(x);
     }
@@ -436,7 +438,7 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
       if (q[4]) { uint8_t *x = av_packet_new_side_data(p, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, q[4]); if (!x || fread(x, 1, q[4], in) != (size_t)q[4]) FAIL("a part of the video is cut short"); }
       p->pts = q[0]; p->dts = q[1]; p->flags = q[2]; p->duration = 1; p->stream_index = vs->index;
       if (q[0] + 1 > vend) vend = q[0] + 1;
-      av_packet_rescale_ts(p, (AVRational){1, fps}, vs->time_base);
+      av_packet_rescale_ts(p, tick, vs->time_base);
       if ((e = av_interleaved_write_frame(f, p)) < 0) FAIL("cannot write the video: %s", av_err2str(e));
       seen++;
     }
@@ -773,6 +775,13 @@ void blot_unlink(const uint8_t *path, size_t n) { char *p = text_of(path, n); if
 #include <netinet/in.h>
 #include <sys/socket.h>
 static int door = -1, caller = -1;
+
+// Sixteen random letters, so only who started the preview can open it.
+int32_t blot_secret(uint8_t *out, size_t n) {
+  if (getentropy(out, n > 256 ? 256 : n)) FAIL("no random numbers: %s", strerror(errno));
+  for (size_t i = 0; i < n; i++) out[i] = "abcdefghijklmnopqrstuvwxyz234567"[out[i] & 31];
+  return 0;
+}
 
 int32_t blot_serve(uint32_t port) {
   signal(SIGPIPE, SIG_IGN);

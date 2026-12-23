@@ -59,7 +59,7 @@ fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 fn sample(path: str) needs { Native } fails { Refused } {
     let part = "$path.part"
     let f = Frame.new(64, 64)
-    let e = Native.enc_open(bytes(part).view_of(), bytes("libx264").view_of(), bytes("yuv420p").view_of(), bytes("crf=4:preset=veryfast:g=30").view_of(), 64, 64, 30, 1, 0)
+    let e = Native.enc_open(bytes(part).view_of(), bytes("libx264").view_of(), bytes("yuv420p").view_of(), bytes("crf=4:preset=veryfast:g=30").view_of(), 64, 64, 30, 1, 1, 0)
     if e < 0 { fail refused() }
     for n in 0..90u64 {
         f.clear(Ink { y: (30 + n * 2).to_u8(), u: 128, v: 128 })

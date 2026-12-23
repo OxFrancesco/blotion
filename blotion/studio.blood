@@ -11,14 +11,14 @@ footer{display:flex;gap:14px;align-items:center;padding:12px 16px;background:#1a
 const c=document.querySelector('canvas'),x=c.getContext('2d'),b=document.querySelector('button'),r=document.querySelector('input'),o=document.querySelector('output');
 let v,at=0,busy=0,next=null,play=0,t0=0,f0=0,a=null;
 const label=()=>{r.value=at;o.textContent=at+' / '+(v.frames-1)+'   '+(at/v.fps).toFixed(2)+' s';location.replace('#'+at)};
-async function show(n){n=Math.max(0,Math.min(v.frames-1,n));at=n;label();if(busy){next=n;return}busy=1;try{const p=await createImageBitmap(await(await fetch('/frame/'+n)).blob());c.width=p.width;c.height=p.height;x.drawImage(p,0,0)}catch{}busy=0;if(next!==null){const m=next;next=null;show(m)}}
+async function show(n){n=Math.max(0,Math.min(v.frames-1,n));at=n;label();if(busy){next=n;return}busy=1;try{const p=await createImageBitmap(await(await fetch('frame/'+n)).blob());c.width=p.width;c.height=p.height;x.drawImage(p,0,0)}catch{}busy=0;if(next!==null){const m=next;next=null;show(m)}}
 function stop(){play=0;b.textContent='Play';a&&a.pause()}
 function go(){play=1;b.textContent='Pause';if(at>=v.frames-1)at=0;t0=performance.now();f0=at;if(a){a.currentTime=at/v.fps;a.play()}tick()}
 function tick(){if(!play)return;const n=a&&!a.ended?Math.floor(a.currentTime*v.fps):f0+Math.floor((performance.now()-t0)/1000*v.fps);if(n>=v.frames-1){show(v.frames-1);return stop()}if(n!==at&&!busy)show(n);requestAnimationFrame(tick)}
 b.onclick=()=>play?stop():go();r.oninput=()=>{stop();show(+r.value)};
 onkeydown=e=>{if(e.code==='Space'){e.preventDefault();play?stop():go()}const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d){e.preventDefault();stop();show(at+d*(e.shiftKey?v.fps:1))}if(e.key==='Home')show(0);if(e.key==='End')show(v.frames-1)};
-async function look(){try{const n=await(await fetch('/info')).json();if(v&&n.born!==v.born)location.reload();return n}catch{}}
-(async()=>{v=await look();r.max=v.frames-1;document.title=v.name;show(+location.hash.slice(1)||0);if(v.sound)a=new Audio(URL.createObjectURL(await(await fetch('/sound.wav')).blob()));setInterval(look,1000)})();
+async function look(){try{const n=await(await fetch('info')).json();if(v&&n.born!==v.born)location.reload();return n}catch{}}
+(async()=>{v=await look();r.max=v.frames-1;document.title=v.name;show(+location.hash.slice(1)||0);if(v.sound)a=new Audio(URL.createObjectURL(await(await fetch('sound.wav')).blob()));setInterval(look,1000)})();
 </script>"#
 
 fn Job.serve(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio } fails { Refused } {
@@ -30,8 +30,13 @@ fn Job.serve(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.St
         j.desk.sound = if j.cli.muted { [] } else { wav(mix_sounds(j.sounds, j.cli.audio, j.count(), 1, j.video.fps.to_f64())?) }
         j.desk.ready = true
         f.plan = false
+        if j.cli.key == "" {
+            let s: Vec<u8> = Vec.filled<u8>(16, 0u8)
+            if Native.secret(mut s.items.slice_mut(0, 16)) < 0 { fail refused() }
+            j.cli.key = std.text.from_utf8_lossy(s.view_of())
+        }
         if Native.serve(j.cli.port.to_u32()) < 0 { fail refused() }
-        std.sys.Stdio.write_out("Preview at http://localhost:${j.cli.port}\n") catch { _ => () }
+        std.sys.Stdio.write_out("Preview at http://localhost:${j.cli.port}/${j.cli.key}/\n") catch { _ => () }
     }
     if j.desk.asked is .Some(_) {
         let mem: Vec<u8> = Vec.filled<u8>(f.w * f.h * 3 + 65536, 0u8)
@@ -48,7 +53,11 @@ fn Job.serve(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.St
         let b: Vec<u8> = Vec.filled<u8>(512, 0u8)
         let n = Native.request(mut b.items.slice_mut(0, 512))
         if n < 0 { fail refused() }
-        let path = std.text.from_utf8_lossy(b.view_of()[0..n.to_u64()])
+        let asked = std.text.from_utf8_lossy(b.view_of()[0..n.to_u64()])
+        // Other accounts on this computer, and web pages, don't know the key.
+        let own = "/${j.cli.key}"
+        if !asked.starts_with("$own/") { say("", "nothing here"); continue }
+        let path = "${asked[own.len()..asked.len()]}"
         if path == "/" { say("text/html", PAGE); continue }
         if path == "/info" { say("application/json", "{\"name\":\"${j.video.name}\",\"frames\":${j.video.frames},\"fps\":${j.video.fps},\"sound\":${j.desk.sound.len() > 0},\"born\":${Native.me()}}"); continue }
         if path == "/sound.wav" { let m = std.bytes.of_str("audio/wav"); Native.reply(m.view_of(), j.desk.sound.view_of()); continue }

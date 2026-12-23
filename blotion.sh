@@ -37,10 +37,12 @@ case $verb in
   studio)
     stamp() { find "$root" -name '*.blood' -not -path '*/pkg/*' -not -path '*/.blood/*' -printf '%T@ %p\n' | sort | md5sum; }
     pid=; trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null' EXIT; trap 'exit 0' INT TERM
-    "$bin" studio "$@" & pid=$!; seen=$(stamp)
+    # The same key after every rebuild, so the open page finds its way back.
+    key=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    "$bin" studio --key "$key" "$@" & pid=$!; seen=$(stamp)
     while sleep 0.5; do
       now=$(stamp); [ "$now" != "$seen" ] || continue
-      seen=$now; if build; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; "$bin" studio "$@" & pid=$!; fi
+      seen=$now; if build; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; "$bin" studio --key "$key" "$@" & pid=$!; fi
     done ;;
   still|sequence|info) exec "$bin" "$verb" "$@" ;;
   *) die "unknown command $verb" ;;

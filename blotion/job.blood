@@ -47,8 +47,9 @@ pub fn Job.next(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys
     if j.mode is .Work { return j.work(mut f)? }
     if j.mode is .Still {
         if !j.going { j.going = true; f.start_over(); return .Some(j.cli.at) }
-        write_still(f, j.cli.out, if j.cli.kind != "" { j.cli.kind } else { ending(j.cli.out) }, j.cli.quality)?
-        std.sys.Stdio.write_out("${j.cli.out}: frame ${j.cli.at}, ${f.w}x${f.h}\n") catch { _ => () }
+        let kind = if j.cli.kind != "" { j.cli.kind.clone() } else { ending(j.cli.out) }
+        if j.cli.scale == 1.0 { write_still(f, j.cli.out, kind, j.cli.quality)?; j.told(f.w, f.h) }
+        else { j.shrink(f); write_still(j.small[0], j.cli.out, kind, j.cli.quality)?; j.told(j.small[0].w, j.small[0].h) }
         j.mode = .Done
         return .None
     }
@@ -56,9 +57,11 @@ pub fn Job.next(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys
     .None
 }
 
+/// Every frame starts empty: black, or see-through.
 fn Frame.start_over(mut f: Frame) {
     f.turn += 1
-    if f.alpha.len() > 0 { f.wipe() } }
+    if f.px.len() > 8 { f.wipe() }
+}
 
 fn Job.take_notes(mut j: Job, mut f: Frame) {
     j.keys.push(f.mark)
@@ -226,21 +229,30 @@ fn Job.open_encoder(mut j: Job, f: Frame) needs { Native } fails { Refused } {
     let w = even(f.w.to_f64() * j.cli.scale)
     let h = even(f.h.to_f64() * j.cli.scale)
     if j.cli.scale == 1.0 { w = f.w; h = f.h }
-    let e = Native.enc_open(part.view_of(), nb.view_of(), pb.view_of(), ob.view_of(), w.to_i32(), h.to_i32(), j.video.fps.to_i32() / j.cli.every.to_i32(), j.cli.threads.to_i32(), if glass { 1 } else { 0 })
+    let e = Native.enc_open(part.view_of(), nb.view_of(), pb.view_of(), ob.view_of(), w.to_i32(), h.to_i32(), j.video.fps.to_i32(), j.cli.every.to_i32(), j.cli.threads.to_i32(), if glass { 1 } else { 0 })
     if e < 0 { fail refused() }
     j.enc = e
+}
+
+fn Job.told(j: Job, w: u64, h: u64) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${j.cli.out}: frame ${j.cli.at}, ${w}x${h}\n") catch { _ => () } }
+
+/// The frame at the size `--scale` asks for, in `small`.
+fn Job.shrink(mut j: Job, f: Frame) {
+    let w = even(f.w.to_f64() * j.cli.scale)
+    let h = even(f.h.to_f64() * j.cli.scale)
+    let glass = f.alpha.len() > 0
+    if j.small.len() == 0 { j.small.push(if glass { Frame.glass(w, h) } else { Frame.new(w, h) }) }
+    if glass { j.small[0].wipe() }
+    let soft: Vec<u8> = if glass { halve_side(f.alpha.view_of(), f.w, f.h) } else { [] }
+    j.small[0].lay_picture(f.w, f.h, f.px.view_of(), f.alpha.view_of(), soft.view_of(), place(0, 0, w, h), edge_of(place(0, 0, w, h), 0.0), 255)
 }
 
 /// Sends the drawn frame on its way.
 fn Job.put(mut j: Job, mut f: Frame) needs { Native } fails { Refused } {
     if j.cli.scale != 1.0 {
-        let w = even(f.w.to_f64() * j.cli.scale)
-        let h = even(f.h.to_f64() * j.cli.scale)
-        if j.small.len() == 0 { j.small.push(if f.alpha.len() > 0 { Frame.glass(w, h) } else { Frame.new(w, h) }) }
+        j.shrink(f)
         let g = Frame.new(2, 2)
         std.mem.swap(mut g, mut j.small[0])
-        let soft: Vec<u8> = if f.alpha.len() > 0 { g.wipe(); halve_side(f.alpha.view_of(), f.w, f.h) } else { [] }
-        g.lay_picture(f.w, f.h, f.px.view_of(), f.alpha.view_of(), soft.view_of(), place(0, 0, w, h), edge_of(place(0, 0, w, h), 0.0), 255)
         j.put_one(g)?
         std.mem.swap(mut g, mut j.small[0])
     } else { j.put_one(f)? }
