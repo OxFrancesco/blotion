@@ -19,6 +19,7 @@
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
+#include <libswscale/swscale.h>
 
 #include "quickjs/quickjs.h"
 
@@ -131,22 +132,26 @@ FN(js_run) {
 FN(js_write_qoi) {
   ARG_STR(p, 0);
   size_t n; const uint8_t *px = bytes_of(ctx, argv[1], &n); int32_t w, h;
-  JS_ToInt32(ctx, &w, argv[2]); JS_ToInt32(ctx, &h, argv[3]); int flip = JS_ToBool(ctx, argv[4]);
+  JS_ToInt32(ctx, &w, argv[2]); JS_ToInt32(ctx, &h, argv[3]); int flip = argc > 4 && JS_ToBool(ctx, argv[4]); int32_t how = 0; if (argc > 5) JS_ToInt32(ctx, &how, argv[5]);
   if (!px || w < 1 || h < 1 || (size_t)w * h * 4 > n) { JS_FreeCString(ctx, p); return JS_ThrowRangeError(ctx, "not enough pixels"); }
-  int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip);
-  int r = rjs_write_qoi(p, px, w, h, flip);
+  int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip, int how);
+  int r = rjs_write_qoi(p, px, w, h, flip, how);
   JS_FreeCString(ctx, p);
   return JS_NewBool(ctx, r == 0);
 }
-int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip) {
+// `how`: 1 when colours are multiplied by their transparency, 2 when everything is solid.
+int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip, int how) {
   uint8_t *b = malloc((size_t)w * h * 5 + 22), *o = b; uint32_t seen[64] = {0}, last = 0xff000000u; int run = 0;
   memcpy(o, "qoif", 4); o += 4;
   for (int i = 0; i < 4; i++) *o++ = w >> (24 - i * 8);
   for (int i = 0; i < 4; i++) *o++ = h >> (24 - i * 8);
   *o++ = 4; *o++ = 0;
   for (int y = 0; y < h; y++) {
-    const uint8_t *s = px + (size_t)(flip ? h - 1 - y : y) * w * 4;
-    for (int x = 0; x < w; x++, s += 4) {
+    const uint8_t *from = px + (size_t)(flip ? h - 1 - y : y) * w * 4; uint8_t s[4];
+    for (int x = 0; x < w; x++, from += 4) {
+      memcpy(s, from, 4);
+      if (how == 2) s[3] = 255;
+      else if (how == 1 && s[3] < 255) { if (!s[3]) memset(s, 0, 4); else for (int k = 0; k < 3; k++) { int v = (s[k] * 255 + s[3] / 2) / s[3]; s[k] = v > 255 ? 255 : v; } }
       uint32_t c; memcpy(&c, s, 4);
       if (c == last) { if (++run == 62) { *o++ = 0xc0 | 61; run = 0; } continue; }
       if (run) { *o++ = 0xc0 | (run - 1); run = 0; }
@@ -266,6 +271,35 @@ FN(js_probe) {
   return o;
 }
 
+// A picture, or a moment of a video, as straight RGBA. ffmpeg reads the file.
+FN(js_pixels) {
+  ARG_STR(p, 0); double at = 0; if (argc > 1) JS_ToFloat64(ctx, &at, argv[1]);
+  AVFormatContext *f = NULL; AVCodecContext *c = NULL; const AVCodec *d = NULL; AVPacket *k = av_packet_alloc(); AVFrame *v = av_frame_alloc(); JSValue o = JS_NULL; int s = -1, got = 0;
+  if (avformat_open_input(&f, p, NULL, NULL) >= 0 && avformat_find_stream_info(f, NULL) >= 0 && (s = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, &d, 0)) >= 0) {
+    c = avcodec_alloc_context3(d); avcodec_parameters_to_context(c, f->streams[s]->codecpar);
+    double unit = av_q2d(f->streams[s]->time_base), first = f->streams[s]->start_time == AV_NOPTS_VALUE ? 0 : f->streams[s]->start_time * unit;
+    if (avcodec_open2(c, d, NULL) >= 0) {
+      if (at > 0) av_seek_frame(f, s, (int64_t)((at + first) / unit), AVSEEK_FLAG_BACKWARD);
+      for (int end = 0; !end;) {
+        int r = av_read_frame(f, k); if (r >= 0 && k->stream_index != s) { av_packet_unref(k); continue; }
+        avcodec_send_packet(c, r < 0 ? NULL : k); if (r < 0) end = 1; else av_packet_unref(k);
+        AVFrame *n = av_frame_alloc();
+        while (avcodec_receive_frame(c, n) >= 0) { double t = n->best_effort_timestamp == AV_NOPTS_VALUE ? 0 : n->best_effort_timestamp * unit - first; if (got && t > at + 0.001) { end = 1; break; } av_frame_unref(v); av_frame_move_ref(v, n); got = 1; if (at <= 0) { end = 1; break; } }
+        av_frame_free(&n);
+      }
+    }
+  }
+  if (got) {
+    int w = v->width, h = v->height; uint8_t *b = malloc((size_t)w * h * 4), *to[4] = {b}; int line[4] = {w * 4};
+    struct SwsContext *z = sws_getContext(w, h, v->format, w, h, AV_PIX_FMT_RGBA, SWS_BILINEAR | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT, NULL, NULL, NULL);
+    if (z) { const int *in = sws_getCoefficients(v->colorspace == AVCOL_SPC_BT709 || (v->colorspace == AVCOL_SPC_UNSPECIFIED && h >= 720) ? SWS_CS_ITU709 : SWS_CS_ITU601); sws_setColorspaceDetails(z, in, v->color_range == AVCOL_RANGE_JPEG, in, 1, 0, 1 << 16, 1 << 16); sws_scale(z, (const uint8_t *const *)v->data, v->linesize, 0, h, to, line); sws_freeContext(z); }
+    o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "w", JS_NewInt32(ctx, w)); JS_SetPropertyStr(ctx, o, "h", JS_NewInt32(ctx, h)); JS_SetPropertyStr(ctx, o, "px", JS_NewArrayBuffer(ctx, b, (size_t)w * h * 4, 0, free_ab, NULL, false));
+  }
+  JS_FreeCString(ctx, p); av_frame_free(&v); av_packet_free(&k); avcodec_free_context(&c); avformat_close_input(&f);
+  return o;
+}
+
 static int start(void) {
   rt = JS_NewRuntime();
   JS_SetMaxStackSize(rt, STACK - (1u << 20));
@@ -273,9 +307,10 @@ static int start(void) {
   cx = JS_NewContext(rt);
   JSValue g = JS_GetGlobalObject(cx), n = JS_NewObject(cx);
   static const struct { const char *n; JSCFunction *f; int a; } all[] = {
-    {"readText", js_read_text, 1}, {"readBytes", js_read_bytes, 1}, {"writeBytes", js_write_bytes, 2}, {"exists", js_exists, 1}, {"writeQoi", js_write_qoi, 5}, {"run", js_run, 1}, {"log", js_log, 1}, {"now", js_now, 0},
+    {"readText", js_read_text, 1}, {"readBytes", js_read_bytes, 1}, {"writeBytes", js_write_bytes, 2}, {"exists", js_exists, 1}, {"writeQoi", js_write_qoi, 6}, {"pixels", js_pixels, 2}, {"run", js_run, 1}, {"log", js_log, 1}, {"now", js_now, 0},
     {"jobs", js_jobs, 0}, {"evalScript", js_eval, 2}, {"ask", js_ask, 1}, {"font", js_font, 1}, {"covers", js_covers, 2}, {"fontBox", js_font_box, 3}, {"textWidth", js_text_width, 5}, {"sound", js_sound, 2}, {"probe", js_probe, 1}};
   for (size_t i = 0; i < sizeof all / sizeof *all; i++) JS_SetPropertyStr(cx, n, all[i].n, JS_NewCFunction(cx, all[i].f, all[i].n, all[i].a));
+  JS_SetPropertyStr(cx, n, "pid", JS_NewInt32(cx, getpid()));
   rjs_gl_init(cx, n);
   JS_SetPropertyStr(cx, g, "__native", n);
   JS_FreeValue(cx, g);

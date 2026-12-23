@@ -55,7 +55,7 @@ globalThis.__blot = {
   list: (json) => { const {props: input, comp: only} = JSON.parse(json); state.input = input ?? {}; const l = all(); const some = only ? l.filter((c) => c.id === only) : l; if (!some.length) throw new Error(`there is no composition called ${only}, only ${l.map((c) => c.id).join(', ')}`); return JSON.stringify(some.map((c) => { const r = resolve(c); found.set(c.id, {c, r}); return {id: r.id, w: r.width, h: r.height, fps: r.fps, frames: r.durationInFrames}; })); },
   // Puts one up. `w`, `h`, `fps` and `frames` may differ from what the project says.
   open: (json) => {
-    const o = JSON.parse(json), {c, r} = found.get(o.id); globalThis.__blot.worker = o.worker ?? 0; props = r.props;
+    const o = JSON.parse(json), {c, r} = found.get(o.id); globalThis.__blot.worker = o.worker ?? 0; globalThis.__blot.still = !!o.still; props = r.props;
     config = {...r, width: o.w, height: o.h, fps: o.fps, durationInFrames: o.frames}; size(o.w, o.h); comp = c.component ?? React.lazy(c.lazyComponent);
     page.style.cssText = `position:absolute;top:0;left:0;width:${o.w}px;height:${o.h}px`;
     root = createRoot(page, options); globalThis.__web.rebuild();

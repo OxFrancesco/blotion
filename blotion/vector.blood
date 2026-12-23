@@ -234,6 +234,27 @@ fn Web.lay_svg(mut w: Web, mut f: Frame, doc: str, to: Place, brush: Brush, s: S
     for q in d.marks[root].kids { w.lay_mark(mut f, d, q, c, m, b, k, false)? }
 }
 
+/// The box around an element's shapes, before its own transform. `getBBox`, but for text.
+fn Drawing.reach(d: Drawing, i: u64, k: Units) -> Option<Place> {
+    if d.marks[i].path(k) is .Some(p) { return .Some(p.bounds()) }
+    let o: Option<Place> = .None
+    for j in d.marks[i].kids {
+        let tag = d.marks[j].tag
+        if tag == "defs" || tag == "clipPath" || tag == "mask" || tag == "symbol" || tag == "text" { continue }
+        let .Some(q) = d.reach(j, k) else { continue }
+        let s = d.styles(j)
+        let how = style_of(s, "transform")
+        if how != "" {
+            let m = svg_turn(how, k)
+            let origin = style_of(s, "transform-origin")
+            if origin != "" { let u = css_spot(origin, k); let r = if style_of(s, "transform-box") == "fill-box" { q } else { Place { x: 0.0, y: 0.0, w: k.vw, h: k.vh } }; m = m.around(r.x + u[0].of(r.w), r.y + u[1].of(r.h)) }
+            q = lot_around(m, q)
+        }
+        o = .Some(lot_join(o, q))
+    }
+    o
+}
+
 /// Draws one element and what's inside it. `shape` draws it white and whole, to clip with.
 fn Web.lay_mark(mut w: Web, mut f: Frame, d: Drawing, i: u64, over: Coat, turn: Matrix, b: Brush, k: Units, shape: bool) needs { Native, std.sys.Fs } fails { Refused } {
     let tag = d.marks[i].tag.clone()
@@ -251,7 +272,7 @@ fn Web.lay_mark(mut w: Web, mut f: Frame, d: Drawing, i: u64, over: Coat, turn: 
         if origin != "" {
             let q = css_spot(origin, k)
             let r = Place { x: 0.0, y: 0.0, w: k.vw, h: k.vh }
-            if style_of(s, "transform-box") == "fill-box" && path is .Some(p) { r = p.bounds() }
+            if style_of(s, "transform-box") == "fill-box" || style_of(s, "transform-box") == "content-box" { if d.reach(i, k) is .Some(p) { r = p } }
             t = t.around(r.x + q[0].of(r.w), r.y + q[1].of(r.h))
         }
         m = t.then(m)
@@ -296,7 +317,7 @@ fn Web.lay_mark(mut w: Web, mut f: Frame, d: Drawing, i: u64, over: Coat, turn: 
             plain.fill = "black"
             plain.stroke = "none"
             for j in d.marks[q].kids { w.lay_mark(mut t, d, j, plain, m, Brush {}, k, false)? }
-            t.light_as_alpha()
+            if style_of(d.styles(q), "mask-type") != "alpha" { t.light_as_alpha() }
             g.keep_shape(move t)
         }
         f.close(move g, Look { opacity: op * b.opacity, inside: b.clip, radius: b.round })

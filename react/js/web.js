@@ -97,7 +97,7 @@ g.navigator = {userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (K
 
 export const place = {public: '', cache: '', dir: '', ...g.__places};
 const hash = (s) => { let a = 0x811c9dc5, b = 0x1b873593; for (let i = 0; i < s.length; i++) { a = Math.imul(a ^ s.charCodeAt(i), 0x01000193); b = Math.imul(b ^ s.charCodeAt(i), 0x85ebca6b) ^ (b >>> 13); } return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0'); };
-const ENDS = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif', 'image/svg+xml': '.svg', 'image/avif': '.avif', 'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'video/mp4': '.mp4', 'video/webm': '.webm', 'font/woff2': '.woff2', 'font/ttf': '.ttf'};
+const ENDS = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif', 'image/svg+xml': '.svg', 'image/avif': '.avif', 'image/qoi': '.qoi', 'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'video/mp4': '.mp4', 'video/webm': '.webm', 'font/woff2': '.woff2', 'font/ttf': '.ttf'};
 const TYPES = {json: 'application/json', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', txt: 'text/plain', css: 'text/css', html: 'text/html', js: 'text/javascript', csv: 'text/csv', ttf: 'font/ttf', woff2: 'font/woff2'};
 const kept = new Map();
 // The file behind an address, or null when there's none.
@@ -114,7 +114,7 @@ export const fileOf = (u, headers) => {
     if (/^(https?:)?\/\//.test(u)) {
       if (u.startsWith('//')) u = 'https:' + u;
       const end = /\.(\w{2,5})(?:$|[?#])/.exec(u.split('?')[0])?.[1]; p = `${place.cache}/${hash(u + (headers ? JSON.stringify(headers) : ''))}${end ? '.' + end : ''}`;
-      if (!N.exists(p)) { const a = ['curl', '-fsSL', '--max-time', '60', '-o', `${p}.part`]; for (const [k, v] of Object.entries(headers ?? {})) a.push('-H', `${k}: ${v}`); if (N.run([...a, '--', u]) === null || N.run(['mv', '--', `${p}.part`, p]) === null) p = null; }
+      if (!N.exists(p)) { const part = `${p}.${N.pid}.part`, a = ['curl', '-fsSL', '--max-time', '60', '-o', part]; for (const [k, v] of Object.entries(headers ?? {})) a.push('-H', `${k}: ${v}`); if (N.run([...a, '--', u]) === null || N.run(['mv', '--', part, p]) === null) p = null; }
     } else {
       let q = u.replace(/^file:\/\//, '').split('#')[0]; if (!N.exists(q)) q = q.split('?')[0]; const dec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
       for (const t of [q, dec(q), `${place.public}/${q.replace(/^\/+/, '')}`, `${place.public}/${dec(q).replace(/^\/+/, '')}`, `${place.dir}/${q.replace(/^\/+/, '')}`]) if (N.exists(t) === 1) { p = t; break; }
@@ -130,13 +130,23 @@ needsVars.file = (u) => { if (u[0] === '#') return u; const p = fileOf(u); if (!
 const turnedUrls = new Map();
 needsVars.urls = (s) => { let o = turnedUrls.get(s); if (o === undefined) { o = s.replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/g, (m, a, b, c) => { const u = a ?? b ?? c; return u[0] === '#' ? m : `url(${plainPath(needsVars.file(u))})`; }); if (turnedUrls.size > 500) turnedUrls.clear(); turnedUrls.set(s, o); } return o; };
 
+// The simple half of streams: what's put in comes out in order.
+g.ReadableStream = class ReadableStream {
+  constructor(src = {}) { this.q = []; this.w = []; this.done = false; this.src = src; const c = {enqueue: (v) => { const r = this.w.shift(); if (r) r[0]({value: v, done: false}); else this.q.push(v); }, close: () => { this.done = true; for (const r of this.w) r[0]({value: undefined, done: true}); this.w = []; }, error: (e) => { this.bad = e; for (const r of this.w) r[1](e); }, desiredSize: 1}; this.c = c; this.up = Promise.resolve(src.start?.(c)); }
+  getReader() { const s = this; return {read: () => new Promise((ok, no) => { if (s.q.length) return ok({value: s.q.shift(), done: false}); if (s.bad) return no(s.bad); if (s.done) return ok({value: undefined, done: true}); s.w.push([ok, no]); s.up.then(() => s.src.pull?.(s.c)).catch(no); }), releaseLock() {}, cancel: async () => { s.src.cancel?.(); }, closed: Promise.resolve()}; }
+  async *[Symbol.asyncIterator]() { const r = this.getReader(); for (;;) { const {value, done} = await r.read(); if (done) return; yield value; } } async cancel() {} get locked() { return false; } tee() { return [this, this]; }
+  pipeThrough(t) { this.pipeTo(t.writable); return t.readable; } async pipeTo(w) { const o = w.getWriter(); for await (const v of this) await o.write(v); await o.close(); }
+};
+g.WritableStream = class { constructor(s = {}) { this.s = s; } getWriter() { return {write: async (v) => this.s.write?.(v), close: async () => this.s.close?.(), abort: async () => {}, releaseLock() {}, ready: Promise.resolve(), closed: Promise.resolve()}; } };
+g.TransformStream = class { constructor(t = {}) { let c; this.readable = new g.ReadableStream({start: (x) => { c = x; }}); this.writable = new g.WritableStream({write: (v) => (t.transform ? t.transform(v, c) : c.enqueue(v)), close: async () => { await t.flush?.(c); c.close(); }}); } };
+
 class Headers { constructor(o = {}) { this.m = new Map(); for (const [k, v] of o instanceof Headers ? o.m : Array.isArray(o) ? o : Object.entries(o ?? {})) this.set(k, v); } get(k) { return this.m.get(k.toLowerCase()) ?? null; } set(k, v) { this.m.set(k.toLowerCase(), String(v)); } has(k) { return this.m.has(k.toLowerCase()); } append(k, v) { this.set(k, v); } delete(k) { this.m.delete(k.toLowerCase()); } forEach(f) { this.m.forEach((v, k) => f(v, k)); } entries() { return this.m.entries(); } [Symbol.iterator]() { return this.m.entries(); } }
 g.Headers = Headers;
 const bytesOf = (x) => (x instanceof ArrayBuffer ? new Uint8Array(x) : ArrayBuffer.isView(x) ? new Uint8Array(x.buffer, x.byteOffset, x.byteLength) : x instanceof g.Blob ? x._u : new g.TextEncoder().encode(String(x)));
 g.Blob = class Blob { constructor(p = [], o = {}) { const l = p.map(bytesOf), n = l.reduce((a, b) => a + b.length, 0); this._u = new Uint8Array(n); let i = 0; for (const b of l) { this._u.set(b, i); i += b.length; } this.type = o.type ?? ''; } get size() { return this._u.length; } async arrayBuffer() { return this._u.slice().buffer; } async text() { return new g.TextDecoder().decode(this._u); } slice(a, b, type) { return new Blob([this._u.slice(a, b)], {type: type ?? this.type}); } };
 g.File = class extends g.Blob { constructor(p, name, o) { super(p, o); this.name = name; } };
 g.FileReader = class extends EventTarget { _go(f) { Promise.resolve().then(() => { this.result = f(); this.readyState = 2; this.dispatchEvent(new Event('load')); this.dispatchEvent(new Event('loadend')); }); } readAsDataURL(b) { this._go(() => `data:${b.type};base64,${toBase64(b._u)}`); } readAsText(b) { this._go(() => new g.TextDecoder().decode(b._u)); } readAsArrayBuffer(b) { this._go(() => b._u.slice().buffer); } };
-g.Response = class Response { constructor(b, o = {}) { this._u = b == null ? new Uint8Array(0) : bytesOf(b); this.status = o.status ?? 200; this.ok = this.status < 300; this.statusText = o.statusText ?? ''; this.headers = new Headers(o.headers); this.url = o.url ?? ''; this.type = 'basic'; } async arrayBuffer() { return this._u.slice().buffer; } async text() { return new g.TextDecoder().decode(this._u); } async json() { return JSON.parse(await this.text()); } async blob() { return new g.Blob([this._u], {type: this.headers.get('content-type') ?? ''}); } clone() { return new Response(this._u, this); } };
+g.Response = class Response { constructor(b, o = {}) { this._u = b == null ? new Uint8Array(0) : bytesOf(b); this.status = o.status ?? 200; this.ok = this.status < 300; this.statusText = o.statusText ?? ''; this.headers = new Headers(o.headers); this.url = o.url ?? ''; this.type = 'basic'; } get body() { return (this._b ??= new g.ReadableStream({start: (c) => { if (this._u.length) c.enqueue(this._u); c.close(); }})); } get bodyUsed() { return false; } async arrayBuffer() { return this._u.slice().buffer; } async text() { return new g.TextDecoder().decode(this._u); } async json() { return JSON.parse(await this.text()); } async blob() { return new g.Blob([this._u], {type: this.headers.get('content-type') ?? ''}); } clone() { return new Response(this._u, this); } };
 g.Request = class { constructor(u, o = {}) { this.url = String(u.url ?? u); Object.assign(this, o); } };
 g.fetch = async (u, o = {}) => {
   const url = String(u?.url ?? u); if (o.method && !/^(GET|HEAD)$/i.test(o.method)) throw new TypeError(`Blotion only fetches files and pages: ${o.method} ${url}`);
@@ -371,6 +381,21 @@ doc._boxOf = (el, plain) => {
   return plain ? [b[4], b[5], b[6], b[7]] : b.slice(0, 4);
 };
 
+// The pixels of a picture, a video at its moment, or a canvas. A 2D canvas is painted by Blotion for that.
+const pictures = new Map();
+export const pixelsOf = (x) => {
+  if (x.localName === 'canvas') {
+    if (x._gl) { const u = x._gl._pixels(), {w, h} = x._gl, o = new Uint8Array(u.length); for (let y = 0; y < h; y++) o.set(u.subarray(y * w * 4, y * w * 4 + w * 4), (h - 1 - y) * w * 4); return {px: o, w, h}; }
+    const w = x.width, h = x.height, key = x._inside(); if (x._px?.key === key) return x._px; systemFonts(); const more = fonts.slice(told).map(fontLine).join('\n'); told = fonts.length;
+    const r = N.ask(`${w} ${h} draw${more ? `\n${more}` : ''}\n\n<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${key}</svg>`), i = N.pixels(r); if (!i) throw new Error('cannot read a canvas back'); N.run(['rm', '-f', '--', r]);
+    const px = new Uint8Array(i.px); return (x._px = {key, px: i.w === w && i.h === h ? px : (() => { const o = new Uint8Array(w * h * 4); for (let y = 0; y < h; y++) o.set(px.subarray(y * i.w * 4, y * i.w * 4 + w * 4), y * w * 4); return o; })(), w, h});
+  }
+  const src = x.currentSrc || x.src, video = x.localName === 'video', p = fileOf(src), key = `${p}@${video ? x.currentTime : 0}`; let r = pictures.get(key); if (r) return r;
+  if (/\.svg$/i.test(p)) { const c = doc.createElement('canvas'), [w, h] = pictureSize(p); c.width = x.width || w; c.height = x.height || h; c.getContext('2d').drawImage(x, 0, 0, c.width, c.height); return pixelsOf(c); }
+  const i = p && N.pixels(p, video ? x.currentTime : 0); if (!i) throw new Error(`cannot read the pixels of ${src}`);
+  r = {px: new Uint8Array(i.px), w: i.w, h: i.h}; if (pictures.size > (video ? 2 : 50)) pictures.clear(); pictures.set(key, r); return r;
+};
+
 // ---- SVG measures
 
 const num = (el, k) => parseFloat(el.getAttribute(k) ?? 0) || 0;
@@ -383,4 +408,4 @@ SVGElement.paths = {
 };
 
 export const colours = (list) => { for (const [n, v] of Object.entries(list)) named[n] = [(v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255, 1]; };
-g.__web = {fileOf, probe, pictureSize, fonts, useFont, textWidth, fontBox, faceFor, place, tick, style, toRgba, rgbaText, toBase64, later, due, fontSize, setClock, settle, sheetFor, systemFonts, rebuild, colours, families, fontLine, wrapped};
+g.__web = {fileOf, probe, pictureSize, fonts, useFont, textWidth, fontBox, faceFor, place, tick, style, toRgba, rgbaText, toBase64, later, due, fontSize, setClock, settle, sheetFor, systemFonts, rebuild, colours, families, fontLine, wrapped, pixelsOf};

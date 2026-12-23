@@ -107,6 +107,40 @@ fn Web.lines(w: Web, s: Style) -> (f64, f64, f64) needs { Native } {
 
 fn alone(s: str) -> Vec<str> { let o: Vec<str> = []; o.push(s.clone()); o }
 
+/// The pieces of a word a line may end between: after a hyphen in front of a letter, and around Chinese, Japanese and Korean characters.
+fn breaks(s: str) -> Vec<str> {
+    let b = std.bytes.of_str(s)
+    let any = false
+    for i in 0..b.len() { if b[i] == '-' && i > 0 || b[i] == '?' || b[i] >= 0xE2 { any = true; break } }
+    if !any { return alone(s) }
+    let o: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    let last: u32 = 0
+    for c in s.chars() {
+        let n: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        let letter = c >= 97 && c <= 122 || c >= 65 && c <= 90
+        let after = (last == 45 && at > 1 || last == 63) && letter || last == 0x2014 && c != 0x2014 || last == 0x2013 && letter
+        if at > from && (after || (is_wide(c) || is_wide(last)) && !never_first(c) && !never_last(last)) { o.push("${s[from..at]}"); from = at }
+        last = c + 0
+        at += n
+    }
+    o.push("${s[from..at]}")
+    o
+}
+fn is_wide(c: u32) -> bool { c >= 0x2E80 && c <= 0x9FFF || c >= 0xAC00 && c <= 0xD7A3 || c >= 0xF900 && c <= 0xFAFF || c >= 0xFF01 && c <= 0xFF60 || c >= 0x20000 && c <= 0x3FFFF }
+/// Closing brackets, full stops, small kana and the like stay on the line of what they follow.
+fn never_first(c: u32) -> bool {
+    if c < 0x80 { return c == 46 || c == 44 || c == 33 || c == 63 || c == 41 || c == 93 || c == 125 || c == 58 || c == 59 || c == 37 || c == 34 || c == 39 || c == 47 }
+    for q in "、。，．：；！？）］｝」』】》〉〕〗”’…‥ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ·・％".chars() { if q == c { return true } }
+    c >= 0xFE00 && c <= 0xFE0F || c == 0x200D
+}
+fn never_last(c: u32) -> bool {
+    if c < 0x80 { return c == 40 || c == 91 || c == 123 || c == 34 || c == 39 || c == 35 || c == 36 }
+    for q in "（［｛「『【《〈〔〖“‘￥".chars() { if q == c { return true } }
+    false
+}
+
 /// Every character as a text of its own.
 fn letters(s: str) -> Vec<str> {
     let o: Vec<str> = []
@@ -246,7 +280,7 @@ fn Tree.pieces(mut t: Tree, mut w: Web, mut f: Frame, i: u64, least: bool) -> Ve
         for part in (if s.keep_lines { text.split("\n") } else { alone(squeeze(text)) }) {
             if !first { o.push(-1.0) }
             first = false
-            if least && !s.no_wrap { for q in part.split(" ") { if q != "" { o.push(w.width(s, q)?) } } } else { o.push(w.width(s, part)?) }
+            if least && !s.no_wrap { for q in part.split(" ") { if q != "" { for z in breaks(q) { o.push(w.width(s, z)?) } } } } else { o.push(w.width(s, part)?) }
         }
         return o
     }
@@ -385,8 +419,11 @@ fn Tree.gather(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, mut o: Ve
                 first = false
                 if word == "" { continue }
                 if s.break_all { for l in letters(word) { let lw = w.width(s, l)?; o.push(Bit { node: i, text: l.clone(), w: lw, space: 0.0, atom: false, cut: false, can: true }) }; continue }
-                let ww = w.width(s, word)?
-                o.push(Bit { node: i, text: word.clone(), w: ww, space: 0.0, atom: false, cut: false, can: false })
+                let parts = breaks(word)
+                for n in 0..parts.len() {
+                    let ww = w.width(s, parts[n])?
+                    o.push(Bit { node: i, text: parts[n].clone(), w: ww, space: 0.0, atom: false, cut: false, can: n + 1 < parts.len() && !s.no_wrap })
+                }
             }
         }
         return

@@ -64,10 +64,14 @@ const plugin = {name: 'blotion', setup(b) {
   b.onStart(() => { sheets.length = 0; });
   b.onResolve({filter: /^(remotion|@remotion\/.+)(\/.*)?$/}, (a) => (a.importer.startsWith(join(here, 'shim')) ? undefined : ours(a.path)));
   b.onLoad({filter: /.*/, namespace: 'blot'}, (a) => ({contents: a.pluginData, loader: 'js', resolveDir: here}));
+  // The project's first file does its work by being loaded, whatever its package.json says about side effects.
+  b.onResolve({filter: /^\//}, (a) => (a.path === entry ? {path: entry, sideEffects: true} : undefined));
+  // What a style sheet points at stays a file, wherever the sheet came from.
+  b.onResolve({filter: /.*/}, (a) => (a.kind === 'url-token' ? {path: /^\.{0,2}\/?[^/:#]/.test(a.path) && !/^\//.test(a.path) && existsSync(join(a.resolveDir, a.path.split(/[?#]/)[0])) ? join(a.resolveDir, a.path.split(/[?#]/)[0]) : a.path, external: true} : undefined));
   // One React for everything: the project's.
   b.onResolve({filter: /^(react|react-dom|scheduler|zod|three|@react-three\/fiber)(\/.*)?$/}, async (a) => { if (a.pluginData?.seen) return; const from = a.importer.startsWith(here) || !find(a.path.startsWith('@') ? a.path.split('/').slice(0, 2).join('/') : a.path.split('/')[0], a.resolveDir) ? root : a.resolveDir; let r = await b.resolve(a.path, {resolveDir: from, kind: a.kind, pluginData: {seen: true}}); if (r.errors.length) r = await b.resolve(a.path, {resolveDir: join(here, 'tools'), kind: a.kind, pluginData: {seen: true}}); return r; });
   // A picture, sound or font that's imported stays where it is: the script gets its path.
-  b.onLoad({filter: /\.(png|jpe?g|webp|gif|avif|bmp|svg|mp4|mov|webm|mkv|mp3|wav|aac|m4a|ogg|opus|flac|ttf|otf|woff2?|lottie|riv|glb|gltf|hdr|bin)$/i}, (a) => ({contents: `export default ${JSON.stringify(a.path.split('/').map((s) => encodeURIComponent(s).replace(/['()]/g, (c) => '%' + c.charCodeAt(0).toString(16))).join('/'))};`, loader: 'js'}));
+  b.onLoad({filter: /\.(png|jpe?g|webp|gif|avif|bmp|svg|mp4|mov|webm|mkv|mp3|wav|aac|m4a|ogg|opus|flac|ttf|otf|woff2?|lottie|riv|glb|gltf|hdr|bin)$/i}, (a) => ({contents: `module.exports = ${JSON.stringify(a.path.split('/').map((s) => encodeURIComponent(s).replace(/['()]/g, (c) => '%' + c.charCodeAt(0).toString(16))).join('/'))};`, loader: 'js'}));
   b.onLoad({filter: /\.css$/}, async (a) => {
     let css = readFileSync(a.path, 'utf8'); const mod = /\.module\.css$/.test(a.path); if (isTailwind(css)) css = await tailwind(a.path, css);
     if (mod) return {contents: css, loader: 'local-css', resolveDir: dirname(a.path)};
@@ -78,7 +82,7 @@ const plugin = {name: 'blotion', setup(b) {
 const tsconfig = [join(root, 'tsconfig.json')].find(existsSync), env = {}; for (const f of ['.env']) if (existsSync(join(root, f))) for (const l of readFileSync(join(root, f), 'utf8').split('\n')) { const m = /^\s*(?:export\s+)?(\w+)\s*=\s*(.*?)\s*$/.exec(l); if (m && /^REMOTION_/.test(m[1])) env[m[1]] = m[2].replace(/^(["'])(.*)\1$/, '$2'); }
 for (const k in process.env) if (/^REMOTION_/.test(k)) env[k] = process.env[k];
 const common = {bundle: true, format: 'iife', platform: 'browser', target: 'es2022', logLevel: 'warning', legalComments: 'none', minifySyntax: true, minifyWhitespace: true, keepNames: false, charset: 'utf8', define: {'process.env.NODE_ENV': '"production"', 'import.meta.env': '{"PROD":true,"MODE":"production"}', 'import.meta.url': '"http://localhost:3000/bundle.js"', global: 'globalThis', __dirname: '"/"', 'process.env': JSON.stringify({NODE_ENV: 'production', ...env})}};
-const app = {...common, stdin: {contents: `import ${JSON.stringify(entry)}; import ${JSON.stringify(join(here, 'js/run.js'))};`, resolveDir: root, sourcefile: 'project.js'}, outfile: join(out, 'app.new.js'), plugins: [plugin], jsx: 'automatic', loader: {'.js': 'jsx', '.txt': 'text', '.srt': 'text', '.vtt': 'text', '.glsl': 'text', '.vert': 'text', '.frag': 'text', '.md': 'text'}, mainFields: ['browser', 'module', 'main'], conditions: ['browser', 'import', 'module'], nodePaths: [tools], sourcemap: 'external', metafile: true, ...(tsconfig ? {tsconfig} : {}), external: ['*.woff', '*.woff2', '*.ttf', '*.otf', '*.eot', '/*.png', '/*.jpg', '/*.svg']};
+const app = {...common, stdin: {contents: `import ${JSON.stringify(entry)}; import ${JSON.stringify(join(here, 'js/run.js'))};`, resolveDir: root, sourcefile: 'project.js'}, outfile: join(out, 'app.new.js'), plugins: [plugin], jsx: 'automatic', loader: {'.js': 'jsx', '.txt': 'text', '.srt': 'text', '.vtt': 'text', '.glsl': 'text', '.vert': 'text', '.frag': 'text', '.md': 'text'}, mainFields: ['browser', 'module', 'main'], conditions: ['browser', 'import', 'module'], nodePaths: [tools], sourcemap: 'external', metafile: true, ...(tsconfig ? {tsconfig} : {})};
 const page = {...common, entryPoints: [join(here, 'js/web.js')], outfile: join(out, 'page.js')};
 const swap = (r) => {
   if (r.errors?.length) return false;

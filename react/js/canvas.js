@@ -1,5 +1,5 @@
 // <canvas>. A 2D context keeps what it's told to draw and writes it down as SVG, which Blotion paints with its own paths.
-// Reading pixels back isn't possible that way: getImageData gives empty pixels, and says so once.
+// When a script reads pixels back, Blotion paints the drawing so far and hands them over.
 // WebGL contexts come from gl.js, which draws with the computer's own OpenGL library, in software when there's no card.
 import {Path, reduce, write} from './path.js';
 import {glContext} from './gl.js';
@@ -34,10 +34,9 @@ class Path2D {
     const p = at(Math.cos(a), Math.sin(a)); if (this.s.length) this.lineTo(...p); else this.moveTo(...p);
     for (let i = 0; i < n && d; i++) { const t = a + i * h, e = t + h; this.bezierCurveTo(...at(Math.cos(t) - k * Math.sin(t), Math.sin(t) + k * Math.cos(t)), ...at(Math.cos(e) + k * Math.sin(e), Math.sin(e) - k * Math.cos(e)), ...at(Math.cos(e), Math.sin(e))); }
   }
-  arcTo(a, b, c, d, r) { const {x, y} = this, u = Math.atan2(y - b, x - a), v = Math.atan2(d - b, c - a); let w = v - u; while (w > Math.PI) w -= 2 * Math.PI; while (w < -Math.PI) w += 2 * Math.PI; if (!r || Math.abs(Math.sin(w)) < 1e-6) return this.lineTo(a, b); const l = r / Math.tan(Math.abs(w) / 2), px = a + l * Math.cos(u), py = b + l * Math.sin(u), qx = a + l * Math.cos(v), qy = b + l * Math.sin(v), k = Math.sign(w), cx = px - k * -r * Math.sin(u) * -1, cy = py + k * r * Math.cos(u); const m = [(cx), (cy)]; this.lineTo(px, py); this.arc(m[0], m[1], r, Math.atan2(py - m[1], px - m[0]), Math.atan2(qy - m[1], qx - m[0]), w > 0); }
+  arcTo(a, b, c, d, r) { const {x, y} = this, u = Math.atan2(y - b, x - a), v = Math.atan2(d - b, c - a); let w = v - u; while (w > Math.PI) w -= 2 * Math.PI; while (w < -Math.PI) w += 2 * Math.PI; if (!r || Math.abs(Math.sin(w)) < 1e-6) return this.lineTo(a, b); const l = r / Math.tan(Math.abs(w) / 2), e = r / Math.sin(Math.abs(w) / 2), m = u + w / 2, cx = a + e * Math.cos(m), cy = b + e * Math.sin(m), px = a + l * Math.cos(u), py = b + l * Math.sin(u), qx = a + l * Math.cos(v), qy = b + l * Math.sin(v); this.lineTo(px, py); this.arc(cx, cy, r, Math.atan2(py - cy, px - cx), Math.atan2(qy - cy, qx - cx), w > 0); }
 }
 
-let warned = false;
 class Context extends Path2D {
   constructor(el) { super(); this.canvas = el; this._reset(); }
   _reset() { this.out = []; this.defs = []; this.n = 0; this.s = []; this.stack = []; Object.assign(this, {m: BLANK, clips: [], fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter', miterLimit: 10, dash: [], lineDashOffset: 0, globalAlpha: 1, globalCompositeOperation: 'source-over', font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic', letterSpacing: '0px', shadowColor: 'transparent', shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 0, filter: 'none', imageSmoothingEnabled: true, imageSmoothingQuality: 'low', direction: 'ltr'}); }
@@ -115,9 +114,9 @@ class Context extends Path2D {
     if (whole) s += draw(x, y, dw, dh); else { const id = this._id(); this.defs.push(`<clipPath id="${id}"><rect x="${f(x)}" y="${f(y)}" width="${f(dw)}" height="${f(dh)}"/></clipPath>`); s += `<g clip-path="url(#${id})">${draw(x - sx * kx, y - sy * ky, w * kx, h * ky)}</g>`; }
     this._put(s + '</g>');
   }
-  getImageData(x, y, w, h) { if (this.pixels && this.pixels.width === w && this.pixels.height === h && !x && !y) return new globalThis.ImageData(new Uint8ClampedArray(this.pixels.data), w, h); if (!warned && this.out.length) { warned = true; console.warn('a script reads pixels from a 2D canvas: Blotion can only give back pixels put there with putImageData, so these are empty'); } return new globalThis.ImageData(w, h); }
+  getImageData(x, y, w, h) { const o = new globalThis.ImageData(w, h); if (!this.out.length) return o; const {px, w: W, h: H} = globalThis.__web.pixelsOf(this.canvas); for (let j = 0; j < h; j++) { const r = y + j; if (r < 0 || r >= H) continue; const a = Math.max(0, x), b = Math.min(W, x + w); if (b > a) o.data.set(px.subarray((r * W + a) * 4, (r * W + b) * 4), (j * w + a - x) * 4); } return o; }
   createImageData(w, h) { return typeof w === 'object' ? new globalThis.ImageData(w.width, w.height) : new globalThis.ImageData(w, h); }
-  putImageData(d, x, y) { const p = rawPicture(d.data, d.width, d.height); if (!x && !y && d.width >= this.canvas.width && d.height >= this.canvas.height) { this.out = []; this.pixels = d; } this.out.push(`<image href="${p}" x="${f(x)}" y="${f(y)}" width="${d.width}" height="${d.height}"/>`); this.canvas._drawn(); }
+  putImageData(d, x, y) { const p = rawPicture(d.data, d.width, d.height); if (!x && !y && d.width >= this.canvas.width && d.height >= this.canvas.height) { this.out = []; } this.out.push(`<image href="${p}" x="${f(x)}" y="${f(y)}" width="${d.width}" height="${d.height}"/>`); this.canvas._drawn(); }
   isPointInPath() { return false; } isPointInStroke() { return false; } getContextAttributes() { return {alpha: true}; } drawFocusIfNeeded() {}
 }
 for (const n of ['fillStyle', 'strokeStyle', 'filter', 'font']) { const k = '_' + n; Object.defineProperty(Context.prototype, n, {get() { return this[k]; }, set(v) { if (v != null && v !== '') this[k] = typeof v === 'string' ? v : v; }}); }
@@ -130,8 +129,9 @@ export const rawPicture = (px, w, h, flip) => { const p = `${globalThis.__web.pl
 const pictureOf = (img) => {
   if (img.localName === 'canvas') { const s = img._inside(); return (x, y, w, h) => `<svg x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" viewBox="0 0 ${img.width} ${img.height}" preserveAspectRatio="none">${s}</svg>`; }
   if (img.data) { const p = rawPicture(img.data, img.width, img.height); return (x, y, w, h) => `<image href="${p}" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" preserveAspectRatio="none"/>`; }
+  if (img.localName === 'video') { const {px, w: W, h: H} = globalThis.__web.pixelsOf(img), p = rawPicture(px, W, H); return (x, y, w, h) => `<image href="${p}" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" preserveAspectRatio="none"/>`; }
   const p = globalThis.__web.fileOf(img.currentSrc || img.src);
-  return (x, y, w, h) => `<image href="${esc(p)}"${img.localName === 'video' ? ` at="${img.currentTime}"` : ''} x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" preserveAspectRatio="none"/>`;
+  return (x, y, w, h) => `<image href="${esc(p)}" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" preserveAspectRatio="none"/>`;
 };
 
 let keys = 0;
@@ -143,7 +143,8 @@ export const canvasFor = (Base) => class extends Base {
   getContext(kind, o) { if (kind === '2d') return this._gl ? null : (this._c2 ??= new Context(this)); if (/webgl/.test(kind)) { if (this._c2) return null; return (this._gl ??= glContext(this, kind, o)); } return null; }
   _inside() { if (this._c2) { const c = this._c2; return `${c.defs.length ? `<defs>${c.defs.join('')}</defs>` : ''}${c.out.join('')}`; } const p = this._gl?._picture(); return p ? `<image href="${p}" width="${this.width}" height="${this.height}"/>` : ''; }
   _draw(css) { const w = this.width, h = this.height, c = css.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); if (this._gl) { const p = this._gl._picture(); return p ? `<img src="${p}" width="${w}" height="${h}" style="${c}">` : `<div style="width:${w}px;height:${h}px;${c}"></div>`; } return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="overflow:hidden;${c}">${this._inside()}</svg>`; }
-  toDataURL() { return 'data:image/svg+xml;base64,' + globalThis.btoa(unescape(encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${this.width}" height="${this.height}" viewBox="0 0 ${this.width} ${this.height}">${this._inside()}</svg>`))); }
-  toBlob(f) { Promise.resolve().then(() => f(new globalThis.Blob([globalThis.atob(this.toDataURL().split(',')[1])], {type: 'image/svg+xml'}))); }
+  toDataURL(kind) { if (this._gl || kind !== 'image/svg+xml') { const {px, w, h} = globalThis.__web.pixelsOf(this), p = rawPicture(px, w, h); return 'data:image/qoi;base64,' + globalThis.__web.toBase64(new Uint8Array(globalThis.__native.readBytes(p))); } return this._svg(); }
+  _svg() { return 'data:image/svg+xml;base64,' + globalThis.btoa(unescape(encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${this.width}" height="${this.height}" viewBox="0 0 ${this.width} ${this.height}">${this._inside()}</svg>`))); }
+  toBlob(f) { Promise.resolve().then(() => f(new globalThis.Blob([globalThis.atob(this._svg().split(',')[1])], {type: 'image/svg+xml'}))); }
   captureStream() { return {getTracks: () => []}; } transferControlToOffscreen() { return this; }
 };

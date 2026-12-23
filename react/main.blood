@@ -29,7 +29,7 @@ fn taken() -> str needs { Js } {
 }
 
 /// The page that measures, and the fonts it has so far.
-struct Page { web: blotion.Web, frame: blotion.Frame, fonts: u64 }
+struct Page { web: blotion.Web, frame: blotion.Frame, dir: str, made: str, count: u64 }
 
 /// Adds fonts, a line for each: weight, slant, family and file.
 fn add_fonts(mut w: blotion.Web, lines: str) needs { blotion.Native } fails { blotion.Refused } {
@@ -37,6 +37,17 @@ fn add_fonts(mut w: blotion.Web, lines: str) needs { blotion.Native } fails { bl
         let p = l.split("\t")
         if p.len() == 4 { w.font_styled(p[2], p[3], std.num.parse_f64(p[0]) catch { _ => 400.0 }, p[1] == "1")? }
     }
+}
+
+fn answered(s: str) -> i32 needs { Js } { let b = std.bytes.of_str(s); Js.answer(b.view_of()) }
+
+/// Paints a drawing a script wants the pixels of, into a file of its own.
+fn draw_canvas(mut p: Page, svg: str, w: f64, h: f64) needs { blotion.Native, std.sys.Fs } fails { blotion.Refused } {
+    let f = blotion.Frame.glass((std.f64.ceil(w / 2.0) * 2.0).to_u64(), (std.f64.ceil(h / 2.0) * 2.0).to_u64())
+    p.count += 1
+    p.made = "${p.dir}/cache/canvas-${blotion.Native.me()}-${p.count}.png"
+    f.html(mut p.web, svg)?
+    blotion.write_still(f, p.made, "png", 100)?
 }
 
 /// Calls the script and answers what it asks on the way: how large things are.
@@ -51,9 +62,9 @@ fn ask(mut p: Page, name: str, arg: str) -> str needs { Js, blotion.Native, std.
         let head = "${q[0..e]}".split(" ")
         let cut = q.find("\n\n") catch { _ => e }
         add_fonts(mut p.web, "${q[e..cut]}")?
+        if head.len() > 2 { draw_canvas(mut p, "${q[cut + 2..q.len()]}", number(head[0]), number(head[1]))?; r = answered(p.made); continue }
         let boxes = p.web.boxes(mut p.frame, "${q[cut + 2..q.len()]}", std.num.parse_f64(head[0]) catch { _ => 0.0 }, std.num.parse_f64(head[1]) catch { _ => 0.0 })?
-        let b = std.bytes.of_str(boxes)
-        r = Js.answer(b.view_of())
+        r = answered(boxes)
     }
     if r < 0 { fail blotion.Refused { why: taken() } }
     taken()
@@ -91,7 +102,7 @@ fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std
     let dir = c.args[0].clone()
     let timed = std.sys.Env.var("BLOTION_TIMES") is .Some(_)
     let t0 = blotion.Native.clock()
-    let p = Page { web: blotion.Web.new(), frame: blotion.Frame.new(16, 16), fonts: 0 }
+    let p = Page { web: blotion.Web.new(), frame: blotion.Frame.new(16, 16), dir: dir.clone(), made: "", count: 0 }
     let places = std.sys.Fs.read_text("$dir/places.json") catch { _ => fail blotion.Refused { why: "$dir holds no bundle" } }
     ask(mut p, "eval", "globalThis.__places=$places")?
     ask(mut p, "load", "$dir/page.js")?
@@ -112,7 +123,7 @@ fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std
     if want.len() == 0 { let f = j.frame(); while j.next(mut f)? is .Some(_) {}; return }
     let last = want[want.len() - 1]
     let v = j.video
-    let open = "{\"id\":${quoted(v.name)},\"w\":${v.w},\"h\":${v.h},\"fps\":${v.fps},\"frames\":${v.frames}"
+    let open = "{\"id\":${quoted(v.name)},\"w\":${v.w},\"h\":${v.h},\"fps\":${v.fps},\"frames\":${v.frames}${if kind == "still" { ",\"still\":true" } else { "" }}"
     let t2 = blotion.Native.clock()
 
     // The scripts' turn.

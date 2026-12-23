@@ -8,7 +8,7 @@ export const state = (globalThis.__state ??= {root: null, handles: new Map(), ne
 
 // ---- where we are
 
-const Now = createContext(0), Part = createContext({from: 0, length: Infinity, depth: 0}), Setup = createContext(null), Collect = createContext(null), LoopCtx = createContext(null), Series_ = createContext(null);
+const Now = createContext(0), Part = createContext({from: 0, length: Infinity, depth: 0}), Setup = createContext(null), Collect = createContext(null), LoopCtx = createContext(null);
 export const useCurrentFrame = () => useContext(Now) - useContext(Part).from;
 export const useVideoConfig = () => {
   const c = useContext(Setup), p = useContext(Part);
@@ -17,6 +17,9 @@ export const useVideoConfig = () => {
 };
 export const Stage = ({frame, config, children}) => h(Setup.Provider, {value: config}, h(Now.Provider, {value: frame}, children));
 export const Gather = ({into, children}) => h(Collect.Provider, {value: into}, children);
+
+// Everything this file passes down, for trees that React's contexts don't reach.
+export const bridge = () => { const all = [Now, Part, Setup, LoopCtx], v = all.map((c) => useContext(c)), keep = useRef(null); keep.current = v; const [B] = useState(() => ({children}) => all.reduceRight((k, c, i) => h(c.Provider, {value: keep.current[i]}, k), children)); return B; };
 
 // ---- waiting for things
 
@@ -103,6 +106,7 @@ Img.displayName = 'Img';
 export const CanvasImage = React.forwardRef(({fit = 'fill', style, width, height, ...p}, ref) => h(Img, {ref, width, height, ...p, style: {objectFit: fit, ...style}}));
 export const Solid = React.forwardRef(({color, width, height, effects, style, ...p}, ref) => withEffects(effects, h('div', {ref, ...p, style: {backgroundColor: color ?? 'transparent', width, height, ...style}})));
 export const HtmlInCanvas = React.forwardRef(({width, height, effects, style, children, ...p}, ref) => withEffects(effects, h('div', {ref, style: {width, height, ...style}}, children)));
+export const isHtmlInCanvasSupported = () => false;
 export const IFrame = () => { throw new Error('<IFrame> needs a browser, which Blotion does without'); };
 
 let ids = 1;
@@ -119,13 +123,15 @@ const useMoment = ({src, trimBefore, trimAfter, startFrom, endAt, playbackRate =
   else if (on >= whole - 1e-6) return null;
   return {at: (from + on * playbackRate) / fps, on, f};
 };
-const asHeard = (p, m) => { const v = p.muted ? 0 : volumeAt(p.volume, p.loop && p.loopVolumeCurveBehavior !== 'extend' ? Math.floor(m.on) : m.f); if (v <= 0) return null; const file = W.fileOf(p.src); if (!file) throw new Error(`cannot read sound ${p.src}`); return {path: file, at: m.at, volume: v, rate: p.playbackRate ?? 1, tone: p.toneFrequency ?? 1}; };
+const asHeard = (p, m) => { const v = p.muted ? 0 : volumeAt(p.volume, p.loop && p.loopVolumeCurveBehavior !== 'extend' ? Math.floor(m.on) : m.f); if (v <= 0) return null; const file = W.fileOf(p.src); if (!file) { if (globalThis.__blot?.still) return null; throw new Error(`cannot read sound ${p.src}`); } return {path: file, at: m.at, volume: v, rate: p.playbackRate ?? 1, tone: p.toneFrequency ?? 1}; };
 
 export const Audio = React.forwardRef((p, ref) => { const m = useMoment({...p, kind: 'audio'}); if (!p.src) throw new TypeError('<Audio> needs a "src"'); useSound(m ? asHeard(p, m) : null); return null; });
 Audio.displayName = 'Audio';
 const NOT_PASSED = new Set('src trimBefore trimAfter startFrom endAt playbackRate loop muted volume toneFrequency toneMapped transparent effects onVideoFrame onError onAutoPlayError pauseWhenBuffering pauseWhenLoading delayRenderRetries delayRenderTimeoutInMilliseconds acceptableTimeShiftInSeconds acceptableTimeshift crossOrigin allowAmplificationDuringRender useWebAudioApi audioStreamIndex loopVolumeCurveBehavior showInTimeline name stack preservePitch disallowFallbackToOffthreadVideo disallowFallbackToHtml5Audio fallbackOffthreadVideoProps fallbackHtml5AudioProps logLevel headless onVideoTrack objectFit credentials controls autoPlay playsInline preload poster volumePropFrame'.split(' '));
 export const OffthreadVideo = React.forwardRef((p, ref) => {
   const m = useMoment({...p, kind: 'video'}); if (!p.src) throw new TypeError('a video needs a "src"');
+  // A script that takes the picture itself, to put on a canvas or a 3D object, gets it once a frame.
+  useLayoutEffect(() => { if (!p.onVideoFrame || !m) return; const v = document.createElement('video'); v._t = m.at; v._attrs.set('src', p.src); p.onVideoFrame(v); });
   const quiet = p.muted || (m && !W.probe(p.src)?.hasAudio); useSound(m && !quiet ? asHeard(p, m) : null);
   if (!m) return null;
   const rest = {}; for (const k in p) if (!NOT_PASSED.has(k)) rest[k] = p[k];
@@ -188,5 +194,5 @@ export const random = (seed) => {
   throw new Error('random() needs a number or a string');
 };
 export const Internals = {};
-void useCallback; void useEffect; void useRef; void Series_;
+void useCallback; void useEffect;
 export default {};

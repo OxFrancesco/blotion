@@ -8,7 +8,7 @@ Package {
         linux: Link {
             c_sources: ["js.c", "gl.c", "quickjs/quickjs-amalgam.c"]
             c_flags: ["-std=gnu2x", "-O2", "-w", "-DQUICKJS_NG_BUILD", "-D_GNU_SOURCE"]
-            libs: ["avformat", "avcodec", "avutil", "m", "pthread", "dl"]
+            libs: ["avformat", "avcodec", "swscale", "avutil", "m", "pthread", "dl"]
         }
     }
 }
