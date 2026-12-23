@@ -231,12 +231,19 @@ fn spline_at(t: Vec<f64>, p: Vec<[f64; 2]>, m: Vec<f64>, k: u64, i: u64, at: f64
     (m[i] * a * a * a + m[i + 1] * b * b * b) / (6.0 * h) + (p[i][k] / h - m[i] * h / 6.0) * a + (p[i + 1][k] / h - m[i + 1] * h / 6.0) * b
 }
 
-/// `lut`: grades with a table, the text of a `.cube` file.
-pub struct LutTable { pub content: str = "" }
+/// `lut`: grades with a table, the text of a `.cube` file, or with one of Blotion's own looks by name. `strength` goes from 0 to 1.
+/// The table is made again for every frame. For long videos make it once with `look` or `Lut.parse` and use `Sheet.graded`.
+pub struct LutTable { pub content: str = "", pub look: str = "", pub strength: f64 = 1.0 }
 pub fn Sheet.lut(mut s: Sheet, o: LutTable) fails { Refused } {
-    if s.noted("lut", o.content) { return }
-    let l = Lut.parse(o.content)?
-    s.regrade { p => { let q = l.at(Rgb { r: p.r, g: p.g, b: p.b }); Px { r: q.r, g: q.g, b: q.b, a: p.a } } }
+    if s.noted("lut", "${o.look} ${o.strength} ${o.content}") { return }
+    let l = if o.look != "" { look(o.look)? } else { Lut.parse(o.content)? }
+    s.graded(l, o.strength)
+}
+/// The same with a table that's there already.
+pub fn Sheet.graded(mut s: Sheet, l: Lut, strength: f64) {
+    if s.noted("graded", "${l.key} $strength") || strength <= 0.0 { return }
+    let k = unit(strength).to_f32()
+    s.regrade { p => { let c = Rgb { r: p.r, g: p.g, b: p.b }; let q = between(c, l.at(c), k); Px { r: q.r, g: q.g, b: q.b, a: p.a } } }
 }
 
 /// How much the tones at the dark end count: 1 at black, down to 0 at `reach`.
@@ -449,7 +456,7 @@ fn Sheet.colour_effect(mut s: Sheet, name: str, o: Options) -> bool {
     else if name == "duotone" { let d = Duotone {}; s.duotone(Duotone { darkColor: o.text("darkColor", d.darkColor), lightColor: o.text("lightColor", d.lightColor), threshold: o.num("threshold", d.threshold) }) }
     else if name == "levels" { s.levels(Levels { blackPoint: o.num("blackPoint", 0.0), whitePoint: o.num("whitePoint", 1.0), gamma: o.num("gamma", 1.0), outputBlack: o.num("outputBlack", 0.0), outputWhite: o.num("outputWhite", 1.0), channel: o.text("channel", "rgb") }) }
     else if name == "curves" { s.curves(Curves { points: if o.has("points") { o.points("points") } else { [[0.0, 0.0], [1.0, 1.0]] }, channel: o.text("channel", "rgb"), interpolation: o.text("interpolation", "smooth"), amount: o.num("amount", 1.0) }) }
-    else if name == "lut" { s.lut(LutTable { content: o.text("content", "") }) catch { Refused { .. } => return false } }
+    else if name == "lut" { s.lut(LutTable { content: o.text("content", ""), look: o.text("look", ""), strength: o.num("strength", 1.0) }) catch { Refused { .. } => return false } }
     else if name == "shadows-highlights" { s.shadows_highlights(ShadowsHighlights { shadows: o.num("shadows", 0.0), highlights: o.num("highlights", 0.0) }) }
     else if name == "white-balance" { s.white_balance(WhiteBalance { temperature: o.num("temperature", 0.0), tint: o.num("tint", 0.0) }) }
     else if name == "color-correction" {

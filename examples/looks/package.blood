@@ -1,0 +1,6 @@
+/// Blotion's twelve looks on a picture drawn by code. `looks still 0 looks.jpg -- FONT.ttf`.
+Package {
+    name: "looks"
+    entry: "looks.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}
