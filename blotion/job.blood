@@ -149,6 +149,17 @@ fn Job.launch(mut j: Job, mut f: Frame) -> bool needs { Native, std.sys.Stdio, s
     for c in j.cues { if c.len() > 0 { footage = true; break } }
     let jobs = if j.cli.jobs > 0 { j.cli.jobs } else if footage { (cores * 5 + 7) / 8 } else { cores }
     jobs = std.num.min(jobs, j.plan.len())
+    if j.cli.jobs == 0 && !only_sound {
+        let clips: u64 = 0
+        for c in j.cues { clips = std.num.max(clips, c.len()) }
+        // Each worker has an encoder, which keeps many pictures at once: about 130 bytes for every pixel of the frame, and a decoder for every clip on screen.
+        // Where memory is short, fewer workers finish slower instead of not at all.
+        let one = (j.video.w * j.video.h).to_f64() * j.cli.scale * j.cli.scale * (if j.cli.verb == "sequence" { 25.0 } else { 130.0 }) + 15.0e6 + clips.to_f64() * 90.0e6
+        let room = Native.memory().to_f64() * 0.85 - 60.0e6
+        jobs = std.num.max(1, std.num.min(jobs, std.num.max(room / one, 1.0).to_u64()))
+        // The last bit: one worker with one thread.
+        if room < one * 1.6 && j.cli.threads == 0 { j.cli.threads = 1 }
+    }
     if j.cli.threads == 0 { j.cli.threads = std.num.max(2, (cores + jobs - 1) / jobs) }
     if j.cli.space == "bt601" { let _ = Native.space(1) } else if j.cli.space == "bt2020-ncl" { let _ = Native.space(2) }
     j.pick_encoder()?

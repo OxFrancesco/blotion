@@ -949,6 +949,46 @@ int32_t blot_gather(void) {
 uint32_t blot_cores(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? n : 1; }
 int64_t blot_me(void) { return getpid(); }
 
+static int64_t number_in(const char *path, const char *key) {
+  char line[256];
+  int64_t v = -1;
+  FILE *f = fopen(path, "r");
+  if (!f) return -1;
+  while (fgets(line, sizeof line, f)) {
+    if (!key) { v = strncmp(line, "max", 3) ? atoll(line) : INT64_MAX; break; }
+    if (!strncmp(line, key, strlen(key))) { v = atoll(line + strlen(key)); break; }
+  }
+  fclose(f);
+  return v;
+}
+
+// Bytes this program can still use: what the machine has free, or what its container or control group allows, whichever is less.
+int64_t blot_memory(void) {
+  int64_t least = number_in("/proc/meminfo", "MemAvailable:") * 1024;
+  if (least <= 0) return INT64_MAX;
+  char own[400] = "";
+  FILE *f = fopen("/proc/self/cgroup", "r");
+  if (f) { char line[400]; while (fgets(line, sizeof line, f)) if (!strncmp(line, "0::", 3)) { line[strcspn(line, "\n")] = 0; snprintf(own, sizeof own, "%s", line + 3); } fclose(f); }
+  // Every group above counts too.
+  for (;;) {
+    char p[520];
+    snprintf(p, sizeof p, "/sys/fs/cgroup%s/memory.max", own);
+    int64_t most = number_in(p, NULL);
+    if (most > 0 && most < INT64_MAX) {
+      snprintf(p, sizeof p, "/sys/fs/cgroup%s/memory.current", own);
+      int64_t used = number_in(p, NULL);
+      snprintf(p, sizeof p, "/sys/fs/cgroup%s/memory.stat", own);
+      int64_t files = number_in(p, "inactive_file ");
+      int64_t left = most - (used > 0 ? used : 0) + (files > 0 ? files : 0);
+      if (left < least) least = left > 0 ? left : 0;
+    }
+    char *cut = strrchr(own, '/');
+    if (!cut || !own[0]) break;
+    *cut = 0;
+  }
+  return least;
+}
+
 // A new directory for the parts, next to the output so nothing big lands in memory.
 int64_t blot_workdir(const uint8_t *near, size_t n, uint8_t *out, size_t cap) {
   char *p = text_of(near, n), *cut = strrchr(p, '/'), t[600];
