@@ -1,0 +1,51 @@
+# Blotion against Remotion on GitHub's own machines, so nobody has to believe ours.
+# Fork the repository and press "Run workflow" to repeat it. The raw measurements are attached to each run.
+name: Benchmark against Remotion
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Renders of each scene by each side
+        default: "10"
+  push:
+    branches: [bench-duel]
+    paths: [bench/duel/**, .github/workflows/duel.yml]
+permissions:
+  contents: read
+concurrency:
+  group: duel-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  duel:
+    name: ${{ matrix.scene }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [titles, page, footage, mix, credits, dots, effects, slides]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set both up
+        run: bash bench/duel/prepare.sh
+      - name: Find Remotion's fastest settings
+        run: sudo env SCENES=${{ matrix.scene }} "PATH=$PATH" python3 bench/duel/duel.py tune
+      - name: Render in a random order
+        run: sudo env SCENES=${{ matrix.scene }} "PATH=$PATH" python3 bench/duel/duel.py run --runs ${{ inputs.runs || '10' }}
+      - name: Least memory
+        run: sudo env SCENES=${{ matrix.scene }} "PATH=$PATH" python3 bench/duel/duel.py least
+      - name: Report
+        run: |
+          SCENES=${{ matrix.scene }} python3 bench/duel/duel.py report
+          { cat out/duel/report.md; echo; echo '```'; cat out/duel/setup.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: duel-${{ matrix.scene }}
+          path: |
+            out/duel/*.json*
+            out/duel/*.md
+            out/duel/*.txt
