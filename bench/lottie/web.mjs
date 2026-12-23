@@ -2,20 +2,26 @@
 import {createServer} from 'http';
 import {readFileSync, existsSync} from 'fs';
 import {createRequire} from 'module';
-import {dirname, join, extname} from 'path';
+import {dirname, join, extname, resolve, sep} from 'path';
+import {randomBytes} from 'crypto';
 const need = createRequire(process.cwd() + '/');
 const puppeteer = need('puppeteer-core');
 const [jobs, out, chrome] = [JSON.parse(readFileSync(process.argv[2])), process.argv[3], process.argv[4]];
 const player = readFileSync(join(process.cwd(), 'node_modules/lottie-web/build/player/lottie_svg.min.js'));
 const files = [...new Set(jobs.map((j) => j.file))];
 const kinds = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml'};
+// Only this page knows the way in, and only files beside each animation are handed out.
+const key = '/' + randomBytes(16).toString('hex');
 const server = createServer((q, r) => {
-  const p = decodeURIComponent(q.url);
+  const all = decodeURIComponent(q.url);
+  if (!all.startsWith(key + '/')) { r.statusCode = 404; return r.end(); }
+  const p = all.slice(key.length);
   if (p === '/player.js') return r.end(player);
   const m = p.match(/^\/(\d+)\/(.*)$/);
-  if (m && m[2] === '') { r.setHeader('content-type', 'text/html'); return r.end('<body style="margin:0;background:transparent"><div id="a" style="width:500px;height:500px"></div><script src="/player.js"></script>'); }
+  if (m && m[2] === '') { r.setHeader('content-type', 'text/html'); return r.end('<body style="margin:0;background:transparent"><div id="a" style="width:500px;height:500px"></div><script src="' + key + '/player.js"></script>'); }
   const f = m && (m[2] === 'data.json' ? files[+m[1]] : join(dirname(files[+m[1]]), m[2]));
-  if (!f || f.includes('..') || !existsSync(f)) { r.statusCode = 404; return r.end(); }
+  const home = m && files[+m[1]] ? resolve(dirname(files[+m[1]])) + sep : '';
+  if (!f || !home || !resolve(f).startsWith(home) || !existsSync(f)) { r.statusCode = 404; return r.end(); }
   if (kinds[extname(f)]) r.setHeader('content-type', kinds[extname(f)]);
   r.end(readFileSync(f));
 }).listen(0, '127.0.0.1');
@@ -30,7 +36,7 @@ const go = async () => {
   while (at < files.length) {
     const i = at++;
     try {
-      await page.goto(`http://127.0.0.1:${server.address().port}/${i}/`);
+      await page.goto(`http://127.0.0.1:${server.address().port}${key}/${i}/`);
       await page.evaluate(async () => { window.data = await (await fetch('data.json')).text(); });
       for (const j of jobs.filter((x) => x.file === files[i])) {
         // A fresh player for every moment: Chrome doesn't always repaint masks inside masks when one is moved on.

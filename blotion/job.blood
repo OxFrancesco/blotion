@@ -177,17 +177,22 @@ fn Job.launch(mut j: Job, mut f: Frame) -> bool needs { Native, std.sys.Stdio, s
     false
 }
 
+/// The codec asked for, or the usual one for the kind of file.
+fn codec_for(asked: str, out: str) -> str { let kind = ending(out); if asked != "" { asked.clone() } else if kind == "webm" { "vp9" } else if kind == "mov" { "prores" } else { "h264" } }
+
 /// A graphics card's encoder, when one was asked for and works here.
 fn Job.pick_encoder(mut j: Job) needs { Native } fails { Refused } {
-    let c = j.cli.codec.clone()
+    let c = codec_for(j.cli.codec, j.cli.out)
     if j.cli.hardware == "" || j.cli.hardware == "disable" || j.cli.verb == "sequence" { return }
-    let kind = if c == "" || c == "h264" { "h264" } else if c == "h265" { "hevc" } else if c == "av1" { "av1" } else { "" }
+    let kind = if c == "h264" { "h264" } else if c == "h265" { "hevc" } else if c == "av1" { "av1" } else { "" }
     if kind != "" { for maker in ["nvenc", "qsv", "amf"] {
         let name = "${kind}_$maker"
         let b = std.bytes.of_str(name)
-        if Native.enc_works(b.view_of(), j.video.w.to_i32(), j.video.h.to_i32()) != 0 { j.cli.codec = name; return }
+        // Tried with the pixels it will be given.
+        let pix = std.bytes.of_str(if maker == "nvenc" { "yuv420p" } else { "nv12" })
+        if Native.enc_works(b.view_of(), pix.view_of(), j.video.w.to_i32(), j.video.h.to_i32()) != 0 { j.cli.codec = name; return }
     } }
-    if j.cli.hardware == "required" { fail Refused { why: "no graphics card here can encode ${if c == "" { "h264" } else { c }}" } }
+    if j.cli.hardware == "required" { fail Refused { why: "no graphics card here can encode $c" } }
 }
 
 /// The key=value lines that go into the file.
@@ -261,9 +266,7 @@ fn Job.step(mut j: Job, mut f: Frame) -> u64 needs { Native, std.sys.Stdio } fai
 fn even(x: f64) -> u64 { std.num.max(std.f64.floor(x / 2.0 + 0.5).to_u64() * 2, 16) }
 
 fn Job.open_encoder(mut j: Job, f: Frame) needs { Native } fails { Refused } {
-    let c = j.cli.codec.clone()
-    let kind = ending(j.cli.out)
-    if c == "" { c = if kind == "webm" { "vp9" } else if kind == "mov" { "prores" } else { "h264" } }
+    let c = codec_for(j.cli.codec, j.cli.out)
     let glass = f.alpha.len() > 0
     let name = ""
     let pix = "yuv420p"
