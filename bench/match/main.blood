@@ -1,0 +1,44 @@
+namespace matching
+
+/// One effect or transition with its options, on one of the test pictures. `at` is the transition's progress.
+@derive(std.Json)
+struct Case { id: str, name: str, @std.Json(default: true) options: Option<std.json.Value>, @std.Json(default: true) src: Option<str>, @std.Json(default: true) at: Option<f64> }
+
+const W: u64 = 640
+const H: u64 = 360
+
+fn draw(mut f: blotion.Frame, c: Case, dir: str) needs { std.sys.Fs } fails { blotion.Refused } {
+    let all = blotion.place(0, 0, W, H)
+    let o = if c.options is .Some(v) { blotion.Options { v: v.clone() } } else { blotion.Options.parse("{}")? }
+    f.picture(blotion.Pic.load("$dir/${c.src ?? "a.png"}")?, all, blotion.Look {})
+    if c.at is .Some(p) {
+        let g = f.open_solid()
+        g.picture(blotion.Pic.load("$dir/b.png")?, all, blotion.Look {})
+        if !f.transition_named(move g, c.name, o, p) { fail blotion.Refused { why: "Blotion has no transition called ${c.name}" } }
+        return
+    }
+    let s = f.sheet()
+    if !s.effect(c.name, o) { fail blotion.Refused { why: "Blotion has no effect called ${c.name}" } }
+    f.lay_sheet(s)
+}
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = blotion.cli()?
+    if c.args.len() != 2 { fail blotion.Refused { why: "usage: match sequence FOLDER --transparent -- CASES.json PICTURES_DIR" } }
+    let cases = std.json.decode<Vec<Case>>(std.sys.Fs.read_text(c.args[0])?)?
+    let dir = c.args[1].clone()
+    let j = c.start(blotion.Video { w: W, h: H, fps: 30, frames: cases.len() })?
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) {
+        draw(mut f, cases[n], dir) catch { blotion.Refused { why } => { if !f.plan { std.sys.Stdio.eprintln("${cases[n].id}: $why") } } }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch {
+            blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 }
+            _ => { std.sys.Stdio.eprintln("cannot read the cases"); 1 }
+        }
+    }
+}

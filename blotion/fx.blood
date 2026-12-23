@@ -1,0 +1,242 @@
+namespace blotion
+
+// Remotion's effects work on RGBA pixels, one pass after another. So do these: take a sheet off the frame, run it through
+// effects, and lay it back. Every effect has the name, options and defaults Remotion's documentation gives it, and
+// `bench/match` scores each one against Remotion's own output.
+
+/// A picture as RGBA, four bytes a pixel, colours multiplied by transparency.
+pub struct Sheet { pub w: u64, pub h: u64, pub px: Vec<u8>, plan: bool, mark: u64 }
+
+/// One pixel from 0 to 1, colours multiplied by `a`.
+@derive(Copy)
+pub struct Px { pub r: f32 = 0.0, pub g: f32 = 0.0, pub b: f32 = 0.0, pub a: f32 = 0.0 }
+
+pub fn Px.scale(p: Px, k: f32) -> Px { Px { r: p.r * k, g: p.g * k, b: p.b * k, a: p.a * k } }
+pub fn Px.add(p: Px, q: Px) -> Px { Px { r: p.r + q.r, g: p.g + q.g, b: p.b + q.b, a: p.a + q.a } }
+/// Part of the way to `q`. GLSL's `mix`.
+pub fn Px.mix(p: Px, q: Px, k: f32) -> Px { Px { r: p.r + (q.r - p.r) * k, g: p.g + (q.g - p.g) * k, b: p.b + (q.b - p.b) * k, a: p.a + (q.a - p.a) * k } }
+/// `q` laid over this.
+pub fn Px.under(p: Px, q: Px) -> Px { p.scale(1.0 - q.a).add(q) }
+/// The colour without the transparency in it.
+pub fn Px.whole(p: Px) -> Px { if p.a > 0.0 { Px { r: p.r / p.a, g: p.g / p.a, b: p.b / p.a, a: p.a } } else { Px {} } }
+/// Back again, for a colour that was `whole`.
+pub fn Px.times_alpha(p: Px) -> Px { Px { r: p.r * p.a, g: p.g * p.a, b: p.b * p.a, a: p.a } }
+/// BT.709 lightness.
+pub fn Px.light(p: Px) -> f32 { 0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b }
+
+/// The older BT.601 lightness, which some of Remotion's effects use.
+pub fn Px.luma(p: Px) -> f32 { 0.299 * p.r + 0.587 * p.g + 0.114 * p.b }
+
+/// GLSL's `clamp(x, 0, 1)`, `smoothstep` and `fract`.
+pub fn sat(x: f32) -> f32 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x } }
+pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 { let t = sat((x - a) / (b - a)); t * t * (3.0 - 2.0 * t) }
+pub fn fract(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// A CSS colour: a name, `#rgb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `transparent`.
+pub fn css(s: str) -> Px {
+    let t = s.trim()
+    if t.starts_with("hsl") { return hsl(t) }
+    let b = std.bytes.of_str(t)
+    let c = svg.parse_color(b.view_of(), svg.Span { start: 0, end: b.len() }) ?? svg.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+    Px { r: c.r.to_f32() / 255.0, g: c.g.to_f32() / 255.0, b: c.b.to_f32() / 255.0, a: c.a.to_f32() / 255.0 }.times_alpha()
+}
+
+/// The numbers inside the brackets of a CSS function.
+fn css_numbers(s: str) -> Vec<f64> {
+    let o: Vec<f64> = []
+    let from = (s.find("(") catch { _ => 0 }) + 1
+    let to = s.find(")") catch { _ => s.len() }
+    if to <= from { return o }
+    let inner = "${s[from..to]}".replace(",", " ").replace("/", " ").replace("deg", "")
+    for p in inner.split(" ") {
+        if p == "" { continue }
+        let q = p.replace("%", "")
+        let v = std.num.parse_f64(q) catch { _ => 0.0 }
+        o.push(if q.len() < p.len() { v / 100.0 } else { v })
+    }
+    o
+}
+
+fn hsl(s: str) -> Px {
+    let n = css_numbers(s)
+    if n.len() < 3 { return Px { a: 1.0 } }
+    let c = (1.0 - std.f64.abs(2.0 * n[2] - 1.0)) * n[1]
+    let h = n[0] / 60.0 - std.f64.floor(n[0] / 360.0) * 6.0
+    let x = c * (1.0 - std.f64.abs(h - std.f64.floor(h / 2.0) * 2.0 - 1.0))
+    let m = n[2] - c / 2.0
+    let (r, g, b) = if h < 1.0 { (c, x, 0.0f64) } else if h < 2.0 { (x, c, 0.0f64) } else if h < 3.0 { (0.0f64, c, x) } else if h < 4.0 { (0.0f64, x, c) } else if h < 5.0 { (x, 0.0f64, c) } else { (c, 0.0f64, x) }
+    Px { r: (r + m).to_f32(), g: (g + m).to_f32(), b: (b + m).to_f32(), a: (if n.len() > 3 { n[3] } else { 1.0 }).to_f32() }.times_alpha()
+}
+
+// ---- between frames and sheets
+
+/// Takes the picture off the frame as RGBA. On the dry run it stays empty and only takes notes.
+pub fn Frame.sheet(f: Frame) -> Sheet {
+    if f.plan { return Sheet { w: f.w, h: f.h, px: [], plan: true, mark: f.mark } }
+    let w = f.w
+    let h = f.h
+    let n = w * h
+    let o: Vec<u8> = Vec.filled<u8>(n * 4, 255u8)
+    let us: Vec<i32> = Vec.filled<i32>(w, 0i32)
+    let vs: Vec<i32> = Vec.filled<i32>(w, 0i32)
+    let glass = f.alpha.len() > 0
+    for y in 0..h {
+        // Colour sits between two rows and level with every other column: three parts of the near row, one of the far one.
+        let near = y / 2
+        let far = if y % 2 == 0 { if near > 0 { near - 1 } else { 0 } } else { std.num.min(near + 1, h / 2 - 1) }
+        chroma_row(f.px.view_of()[n..n * 5 / 4], w / 2, near, far, mut us.items.slice_mut(0, w))
+        chroma_row(f.px.view_of()[n * 5 / 4..n * 3 / 2], w / 2, near, far, mut vs.items.slice_mut(0, w))
+        to_rgb_row(f.px.view_of()[y * w..y * w + w], us.view_of(), vs.view_of(), mut o.items.slice_mut(y * w * 4, y * w * 4 + w * 4))
+        if glass { for x in 0..w { o[(y * w + x) * 4 + 3] = f.alpha[y * w + x] } }
+    }
+    Sheet { w, h, px: move o, plan: false, mark: 0 }
+}
+
+/// A row of a colour plane at full width, in eighths.
+@overflow(wrap)
+fn chroma_row(p: [u8], w: u64, near: u64, far: u64, mut o: [i32]) requires o.len == w * 2 && w > 0 {
+    let a = p[near * w..near * w + w]
+    let b = p[far * w..far * w + w]
+    for x in 0..w {
+        let c = 3 * a[x].to_i32() + b[x].to_i32() - 512
+        let q = std.num.min(x + 1, w - 1)
+        let d = 3 * a[q].to_i32() + b[q].to_i32() - 512
+        o[x * 2] = c * 2
+        o[x * 2 + 1] = c + d
+    }
+}
+
+@overflow(wrap)
+fn to_rgb_row(y: [u8], u: [i32], v: [i32], mut o: [u8]) requires u.len == y.len && v.len == y.len && o.len == y.len * 4 {
+    for x in 0..y.len {
+        let l = (y[x].to_i32() - 16) * 76309
+        o[x * 4] = clamp8((l + v[x] * 14686 + 32768) >> 16)
+        o[x * 4 + 1] = clamp8((l - u[x] * 1747 - v[x] * 4366 + 32768) >> 16)
+        o[x * 4 + 2] = clamp8((l + u[x] * 17305 + 32768) >> 16)
+    }
+}
+
+/// Puts a sheet back in place of what's on the frame.
+pub fn Frame.lay_sheet(mut f: Frame, s: Sheet) {
+    if s.plan { f.mark = std.hash.wymix(s.mark ^ 0x5851_F42D_4C95_7F2D, 0x1405_7B7E_F767_814F); return }
+    let w = f.w
+    let n = w * f.h
+    if s.w != f.w || s.h != f.h { return }
+    let glass = f.alpha.len() > 0
+    let cu: Vec<i32> = Vec.filled<i32>(n, 0i32)
+    let cv: Vec<i32> = Vec.filled<i32>(n, 0i32)
+    from_rgb(s.px.view_of(), mut f.px.items.slice_mut(0, n), mut cu.items.slice_mut(0, n), mut cv.items.slice_mut(0, n))
+    halve_colour(cu.view_of(), w, f.h, mut f.px.items.slice_mut(n, n * 5 / 4))
+    halve_colour(cv.view_of(), w, f.h, mut f.px.items.slice_mut(n * 5 / 4, n * 3 / 2))
+    if glass { for i in 0..n { f.alpha[i] = s.px[i * 4 + 3] } }
+}
+
+@overflow(wrap)
+fn from_rgb(p: [u8], mut y: [u8], mut u: [i32], mut v: [i32]) requires p.len == y.len * 4 && u.len == y.len && v.len == y.len {
+    for i in 0..y.len {
+        let r = p[i * 4].to_i32()
+        let g = p[i * 4 + 1].to_i32()
+        let b = p[i * 4 + 2].to_i32()
+        y[i] = clamp8(16 + ((11966 * r + 40254 * g + 4064 * b + 32768) >> 16))
+        u[i] = -6596 * r - 22189 * g + 28784 * b
+        v[i] = 28784 * r - 26145 * g - 2639 * b
+    }
+}
+
+@overflow(wrap)
+fn halve_colour(c: [i32], w: u64, h: u64, mut o: [u8]) requires c.len == w * h && o.len == w * h / 4 {
+    for y in 0..h / 2 {
+        let a = c[y * 2 * w..y * 2 * w + w]
+        let b = c[(y * 2 + 1) * w..(y * 2 + 1) * w + w]
+        for x in 0..w / 2 {
+            let l = if x == 0 { 0 } else { x * 2 - 1 }
+            let t = (a[l] >> 3) + (b[l] >> 3) + (a[x * 2] >> 2) + (b[x * 2] >> 2) + (a[x * 2 + 1] >> 3) + (b[x * 2 + 1] >> 3)
+            o[y * w / 2 + x] = clamp8(128 + ((t + 32768) >> 16))
+        }
+    }
+}
+
+// ---- working on sheets
+
+/// On the dry run, notes an effect and answers true, so the caller stops there.
+pub fn Sheet.noted(mut s: Sheet, name: str, o: str) -> bool {
+    if !s.plan { return false }
+    let b = std.bytes.of_str("$name$o")
+    s.mark = std.hash.wyhash(b.view_of(), s.mark)
+    true
+}
+
+/// The pixel at whole coordinates. Outside the sheet there's nothing.
+@inline
+pub fn Sheet.get(s: Sheet, x: i64, y: i64) -> Px {
+    if x < 0 || y < 0 || x >= s.w.to_i64() || y >= s.h.to_i64() { return Px {} }
+    let i = (y.to_u64() * s.w + x.to_u64()) * 4
+    Px { r: s.px[i].to_f32() / 255.0, g: s.px[i + 1].to_f32() / 255.0, b: s.px[i + 2].to_f32() / 255.0, a: s.px[i + 3].to_f32() / 255.0 }
+}
+
+/// GLSL's `texture(source, uv)` with edges that go on for ever: `u` and `v` run from 0 to 1.
+pub fn Sheet.at(s: Sheet, u: f32, v: f32) -> Px {
+    let x = u * s.w.to_f32() - 0.5
+    let y = v * s.h.to_f32() - 0.5
+    let mx = (s.w - 1).to_f32()
+    let my = (s.h - 1).to_f32()
+    let cx = if x < 0.0 { 0.0 } else if x > mx { mx } else { x }
+    let cy = if y < 0.0 { 0.0 } else if y > my { my } else { y }
+    let ix = std.f32.floor(cx)
+    let iy = std.f32.floor(cy)
+    let x0 = ix.to_i64()
+    let y0 = iy.to_i64()
+    let x1 = if x0 + 1 < s.w.to_i64() { x0 + 1 } else { x0 }
+    let y1 = if y0 + 1 < s.h.to_i64() { y0 + 1 } else { y0 }
+    s.get(x0, y0).mix(s.get(x1, y0), cx - ix).mix(s.get(x0, y1).mix(s.get(x1, y1), cx - ix), cy - iy)
+}
+
+/// The same, with nothing outside.
+pub fn Sheet.inside(s: Sheet, u: f32, v: f32) -> Px { if u < 0.0 || v < 0.0 || u > 1.0 || v > 1.0 { Px {} } else { s.at(u, v) } }
+
+fn Sheet.put(mut s: Sheet, i: u64, p: Px) {
+    s.px[i] = (sat(p.r) * 255.0 + 0.5).to_u8()
+    s.px[i + 1] = (sat(p.g) * 255.0 + 0.5).to_u8()
+    s.px[i + 2] = (sat(p.b) * 255.0 + 0.5).to_u8()
+    s.px[i + 3] = (sat(p.a) * 255.0 + 0.5).to_u8()
+}
+
+/// Runs a fragment shader over the sheet: `how` gets the sheet as it was, the middle of the pixel in pixels from the top left,
+/// and the pixel itself, and gives the new one.
+pub fn Sheet.shade(mut s: Sheet, how: (Sheet, f32, f32, Px) -> Px) {
+    let w = s.w
+    let h = s.h
+    let from = Sheet { w, h, px: s.px.clone(), plan: false, mark: 0 }
+    for y in 0..h {
+        for x in 0..w { let i = (y * w + x) * 4; s.put(i, how(from, x.to_f32() + 0.5, y.to_f32() + 0.5, from.get(x.to_i64(), y.to_i64()))) }
+    }
+}
+
+// ---- options from JSON
+
+/// An effect's options as Remotion writes them, such as `{"dotSize": 10}`.
+pub struct Options { v: std.json.Value }
+
+pub fn Options.parse(json: str) -> Options fails { Refused } { Options { v: std.json.Value.parse(json) catch { _ => fail Refused { why: "these options are not JSON" } } } }
+pub fn Options.has(o: Options, k: str) -> bool { o.v.get_view(k) is .Some(_) }
+pub fn Options.num(o: Options, k: str, other: f64) -> f64 { if o.v.get_view(k) is .Some(x) { json_num(x) ?? other } else { other } }
+pub fn Options.on(o: Options, k: str, other: bool) -> bool { if o.v.get_view(k) is .Some(x) { x.as_bool() ?? other } else { other } }
+pub fn Options.text(o: Options, k: str, other: str) -> str { if o.v.get_view(k) is .Some(x) { x.as_str() ?? other.clone() } else { other.clone() } }
+/// Two numbers, such as a centre.
+pub fn Options.pair(o: Options, k: str, other: [f64; 2]) -> [f64; 2] {
+    if o.v.get_view(k) is .Some(x) { if x.at_view(0) is .Some(a) && x.at_view(1) is .Some(b) { return [json_num(a) ?? other[0], json_num(b) ?? other[1]] } }
+    other
+}
+pub fn Options.texts(o: Options, k: str, other: [str]) -> Vec<str> {
+    let r: Vec<str> = []
+    if o.v.get_view(k) is .Some(x) { for i in 0..x.len() { if x.at_view(i) is .Some(q) { r.push(q.as_str() ?? "") } } }
+    if r.len() == 0 { for q in other { r.push(q.clone()) } }
+    r
+}
+fn json_num(v: std.json.Value) -> Option<f64> { let t = v.encode(); if !v.is_number() { return .None }; .Some(std.num.parse_f64(t) catch { _ => return .None }) }
+
+/// Runs one effect by Remotion's name for it. False when there's no such effect.
+pub fn Sheet.effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if o.on("disabled", false) { return true }
+    s.colour_effect(name, o) || s.pattern_effect(name, o) || s.shape_effect(name, o)
+}

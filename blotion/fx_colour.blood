@@ -1,0 +1,17 @@
+namespace blotion
+
+// Effects that change colours in place.
+
+/// `brightness`: from -1 to 1, 0 changes nothing.
+pub struct Brightness { pub amount: f64 = 0.0 }
+pub fn Sheet.brightness(mut s: Sheet, o: Brightness) {
+    if s.noted("brightness", "${o.amount}") { return }
+    let k = o.amount.to_f32()
+    s.shade { _, _, _, p => { let q = p.whole(); Px { r: sat(q.r + k), g: sat(q.g + k), b: sat(q.b + k), a: q.a }.times_alpha() } }
+}
+
+fn Sheet.colour_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "brightness" { let d = Brightness {}; s.brightness(Brightness { amount: o.num("amount", d.amount) }) }
+    else { return false }
+    true
+}

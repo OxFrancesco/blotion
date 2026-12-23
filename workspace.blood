@@ -6,6 +6,7 @@ Workspace {
         "examples/gallery",
         "examples/overlay",
         "bench/mix",
+        "bench/match",
         "pkg/svg",
         "pkg/xml",
         "pkg/color",

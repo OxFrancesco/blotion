@@ -1,0 +1,48 @@
+namespace blotion
+
+// Effects that draw a pattern, a texture or light over the picture, or in place of it.
+
+/// `halftone`: dots, squares or lines whose size follows how dark the picture is.
+pub struct Halftone { pub shape: str = "circle", pub dotSize: f64 = 20.0, pub dotSpacing: Option<f64> = .None, pub rotation: f64 = 0.0, pub offsetX: f64 = 0.0, pub offsetY: f64 = 0.0, pub sampling: str = "bilinear", pub colorMode: str = "solid", pub dotColor: str = "red", pub invert: bool = false }
+
+pub fn Sheet.halftone(mut s: Sheet, o: Halftone) {
+    if s.noted("halftone", "${o.shape} ${o.dotSize} ${o.dotSpacing ?? o.dotSize} ${o.rotation} ${o.offsetX} ${o.offsetY} ${o.sampling} ${o.colorMode} ${o.dotColor} ${o.invert}") { return }
+    let gap = (o.dotSpacing ?? o.dotSize).to_f32()
+    let size = o.dotSize.to_f32()
+    let (sn, cs) = std.f64.sin_cos(o.rotation * PI / 180.0)
+    let sn = sn.to_f32()
+    let cs = cs.to_f32()
+    let ink = css(o.dotColor)
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let ox = o.offsetX.to_f32()
+    let oy = o.offsetY.to_f32()
+    s.shade { from, x, y, _ => {
+        // The grid turns about the middle.
+        let dx = x - w / 2.0 - ox
+        let dy = y - h / 2.0 - oy
+        let gx = (dx * cs + dy * sn) / gap
+        let gy = (dy * cs - dx * sn) / gap
+        let cx = std.f32.floor(gx + 0.5)
+        let cy = std.f32.floor(gy + 0.5)
+        let px = (cx * cs - cy * sn) * gap + w / 2.0 + ox
+        let py = (cx * sn + cy * cs) * gap + h / 2.0 + oy
+        let c = if o.sampling == "nearest" { from.get(px.to_i64(), py.to_i64()) } else { from.at(px / w, py / h) }
+        let l = c.whole().luma()
+        let k = if o.invert { 1.0 - c.a + c.a * l } else { c.a * (1.0 - l) }
+        let r = size / 2.0 * sat(k)
+        let ax = std.f32.abs(gx - cx) * gap
+        let ay = std.f32.abs(gy - cy) * gap
+        let d = if o.shape == "circle" { std.f32.hypot(ax, ay) } else if o.shape == "square" { std.num.max(ax, ay) } else { ay }
+        (if o.colorMode == "source" { c } else { ink }).scale(sat(r - d + 0.5))
+    } }
+}
+
+fn Sheet.pattern_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "halftone" {
+        let d = Halftone {}
+        s.halftone(Halftone { shape: o.text("shape", d.shape), dotSize: o.num("dotSize", d.dotSize), dotSpacing: if o.has("dotSpacing") { .Some(o.num("dotSpacing", 20.0)) } else { .None }, rotation: o.num("rotation", 0.0), offsetX: o.num("offsetX", 0.0), offsetY: o.num("offsetY", 0.0), sampling: o.text("sampling", d.sampling), colorMode: o.text("colorMode", d.colorMode), dotColor: o.text("dotColor", d.dotColor), invert: o.on("invert", false) })
+    }
+    else { return false }
+    true
+}

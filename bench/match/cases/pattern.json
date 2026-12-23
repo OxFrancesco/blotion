@@ -1,0 +1,4 @@
+[{"id": "halftone", "name": "halftone", "options": {}},
+ {"id": "halftone-turned", "name": "halftone", "options": {"dotSize": 12, "dotSpacing": 14, "rotation": 30, "colorMode": "source"}},
+ {"id": "halftone-line", "name": "halftone", "options": {"shape": "line", "dotSize": 10, "invert": true, "dotColor": "#111214"}},
+ {"id": "halftone-clear", "name": "halftone", "options": {"shape": "square", "dotSize": 8}, "src": "c.png"}]

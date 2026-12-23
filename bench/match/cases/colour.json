@@ -1,0 +1,3 @@
+[{"id": "brightness-up", "name": "brightness", "options": {"amount": 0.3}},
+ {"id": "brightness-down", "name": "brightness", "options": {"amount": -0.4}},
+ {"id": "brightness-clear", "name": "brightness", "options": {"amount": 0.3}, "src": "c.png"}]

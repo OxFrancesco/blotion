@@ -1,0 +1,6 @@
+/// Draws every case of a list, one a frame, for `match.sh` to score against Remotion. `match sequence FOLDER --transparent -- CASES.json PICTURES_DIR`.
+Package {
+    name: "matching"
+    entry: "matching.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

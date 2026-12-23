@@ -249,3 +249,22 @@ fn Frame.shuffle(mut f: Frame, next: Frame, how: Transition, p: f64) {
     }
     f.keep(move old)
 }
+
+/// A transition by Remotion's name for it, with its options. False when there's no such transition.
+pub fn Frame.transition_named(mut f: Frame, move next: Frame, name: str, o: Options, p: f64) -> bool {
+    let d = from_name(o.text("direction", "from-left"))
+    let how: Option<Transition> = if name == "fade" { .Some(.Fade) } else if name == "slide" { .Some(.Slide(d)) } else if name == "wipe" { .Some(.Wipe(d)) } else if name == "flip" { .Some(.Flip(d)) }
+        else if name == "clock-wipe" { .Some(.ClockWipe) } else if name == "iris" { .Some(.Iris) } else if name == "cube" { .Some(.Cube(d)) } else if name == "none" { .Some(.None) }
+        else if name == "dissolve" { .Some(.Dissolve) } else if name == "crosswarp" { .Some(.Crosswarp) } else if name == "ripple" { .Some(.Ripple) } else if name == "linear-blur" { .Some(.LinearBlur) }
+        else if name == "zoom-blur" { .Some(.ZoomBlur) } else if name == "zoom-in-out" { .Some(.ZoomInOut) } else if name == "push-cut" { .Some(.PushCut) } else if name == "blur-slide" { .Some(.BlurSlide(d)) }
+        else if name == "swap" { .Some(.Swap) } else if name == "cross-zoom" { .Some(.CrossZoom) } else if name == "dreamy-zoom" { .Some(.DreamyZoom) } else if name == "book-flip" { .Some(.BookFlip) } else if name == "film-burn" { .Some(.FilmBurn) }
+        else { .None }
+    if how is .Some(t) { f.transition(move next, t, p); return true }
+    f.drop_layer(move next)
+    false
+}
+
+fn from_name(s: str) -> From {
+    if s == "from-top-left" { .TopLeft } else if s == "from-top" { .Top } else if s == "from-top-right" { .TopRight } else if s == "from-right" { .Right } else if s == "from-bottom-right" { .BottomRight }
+    else if s == "from-bottom" { .Bottom } else if s == "from-bottom-left" { .BottomLeft } else { .Left }
+}

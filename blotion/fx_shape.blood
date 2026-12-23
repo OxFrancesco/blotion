@@ -1,0 +1,6 @@
+namespace blotion
+
+// Effects that move pixels, blur them, bend the picture into a shape or break it up.
+
+/// `mirror` and the others come here.
+fn Sheet.shape_effect(mut s: Sheet, name: str, o: Options) -> bool { let _ = s.w; let _ = o; let _ = name; false }
