@@ -285,7 +285,7 @@ pub fn Stage.brace_between(s: Stage, a: Spot, b: Spot, gap: f64) -> Thing needs 
     let size = 0.5
     let q = m.stretch(f, f.glyph(0x23df), d.length() / size, false, 1.0, MathsStyle { level: 1, cramped: false, face: .Plain, rgb: .None }, 0, 0)
     let loops: Vec<ThingLoop> = []
-    for k in q.marks { let _ = m.look(k.glyph); if m.seen.get_cloned(k.glyph) is .Some(z) { for l in m.shapes[z.1] { let c = l.clone(); for p in mut c.pts { p = Spot { x: (p.x + k.x) * size, y: (p.y + k.y) * size } }; loops.push(move c) } } }
+    for k in q.marks { for l in m.outline(k, size) { loops.push(l.clone()) } }
     let t = thing_of(part_ink(move loops))
     let c = t.box()
     // The font has steps in its small braces, so the last bit is stretched.

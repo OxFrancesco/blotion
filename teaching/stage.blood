@@ -126,6 +126,8 @@ pub fn Stage.create(mut s: Stage, t: Thing) -> u64 { let id = s.item(); let k = 
 pub fn Stage.write(mut s: Stage, t: Thing) -> u64 { s.create(t) }
 /// Fades in while moving by `way`. `CENTER` stays in place.
 pub fn Stage.fade_in(mut s: Stage, t: Thing, way: Spot) -> u64 { let id = s.item(); let k = s.state(t.clone()); s.ask(id, .Come { x: way.x, y: way.y, k: 1.0 }, k, 0.0); id }
+/// Flies in from a place while it grows from `k` times its size. Manim's `FadeIn` with `target_position`.
+pub fn Stage.fly_in(mut s: Stage, t: Thing, from: Spot, k: f64) -> u64 { let id = s.item(); let way = t.center().minus(from); let n = s.state(t.clone()); s.ask(id, .Come { x: way.x, y: way.y, k }, n, 0.0); id }
 /// Grows out of its middle.
 pub fn Stage.grow(mut s: Stage, t: Thing) -> u64 { let id = s.item(); let k = s.state(t.clone()); s.ask(id, .Come { x: 0.0, y: 0.0, k: 0.0 }, k, 0.0); id }
 
@@ -448,7 +450,7 @@ fn Stage.lay_step(mut s: Stage, mut f: blotion.Frame, m: StageMoment, other: Opt
     match k.deed {
         .Come { x, y, k: size } => {
             show.map = show.map.after(stage_move(stage_mix(size, 1.0, e), 0.0, c, spot(x * (e - 1.0), y * (e - 1.0))))
-            show.opacity = if size == 1.0 { e } else { stage_unit(e * 3.0) }
+            show.opacity = if size == 1.0 { e } else { stage_unit(e * 2.5) }
         }
         .Leave { x, y, k: size } => {
             show.map = show.map.after(stage_move(stage_mix(1.0, size, e), 0.0, c, spot(x * e, y * e)))

@@ -31,7 +31,7 @@ struct StagePen { keeping: bool, kept: Vec<StageInk>, w: u64, h: u64, sum: Vec<f
 
 fn StagePen.new(w: u64, h: u64) -> StagePen { StagePen { keeping: false, kept: [], w, h, sum: [], mask: StageMask.empty(), line: [], starts: [], low: CENTER, high: CENTER } }
 
-/// Turns the loops into short straight lines in pixels, at most a tenth of a pixel off.
+/// Turns the loops into short straight lines in pixels, at most a twentieth of a pixel off.
 fn StagePen.trace(mut p: StagePen, loops: Vec<ThingLoop>, m: StageMap) {
     p.line.clear(); p.starts.clear()
     p.low = Spot { x: 1.0e18, y: 1.0e18 }; p.high = Spot { x: -1.0e18, y: -1.0e18 }
@@ -48,7 +48,7 @@ fn StagePen.trace(mut p: StagePen, loops: Vec<ThingLoop>, m: StageMap) {
             let ex = std.num.max(std.f64.abs(a.x - 2.0 * b.x + c.x), std.f64.abs(b.x - 2.0 * c.x + d.x))
             let ey = std.num.max(std.f64.abs(a.y - 2.0 * b.y + c.y), std.f64.abs(b.y - 2.0 * c.y + d.y))
             let bend = std.f64.hypot(ex, ey)
-            let n = if bend < 0.02 { 1 } else { std.num.min(std.f64.ceil(std.f64.sqrt(bend * 0.75 / 0.1)).to_u64(), 200) }
+            let n = if bend < 0.02 { 1 } else { std.num.min(std.f64.ceil(std.f64.sqrt(bend * 0.75 / 0.05)).to_u64(), 200) }
             for k in 1..n { p.add(curve_at(a, b, c, d, k.to_f64() / n.to_f64())) }
             p.add(d)
             a = d

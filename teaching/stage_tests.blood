@@ -1,0 +1,143 @@
+namespace teaching
+
+fn same_spot(a: Spot, b: Spot) -> bool { std.f64.abs(a.x - b.x) < 1.0e-6 && std.f64.abs(a.y - b.y) < 1.0e-6 }
+
+test "things know their box, and lay out beside each other" {
+    let c = circle(1.0)
+    assert same_spot(c.at(UP_RIGHT), spot(1.0, 1.0))
+    let q = square(2.0).next_to(c, RIGHT, 0.5)
+    assert same_spot(q.at(LEFT), spot(1.5, 0.0))
+    assert same_spot(q.align(circle(3.0), UP).at(UP), spot(2.5, 3.0))
+    let g = arrange([square(1.0), square(2.0), square(1.0)], RIGHT, 0.5)
+    assert g.count() == 3 && same_spot(g.center(), CENTER) && std.f64.abs(g.width() - 5.0) < 1.0e-6
+    assert same_spot(g.member(0).center(), spot(-2.0, 0.0))
+    assert same_spot(square(1.0).to_edge(UP_LEFT, 0.5).at(UP_LEFT), spot(0.5 - 64.0 / 9.0, 3.5))
+    let r = square(2.0).turn(45.0)
+    assert std.f64.abs(r.width() - 2.0 * std.f64.sqrt(2.0)) < 1.0e-6
+}
+
+test "lengths, places along a line and dashes" {
+    let c = circle(1.0).parts[0].loops[0]
+    assert std.f64.abs(c.length() - 2.0 * blotion.PI) < 0.01
+    let (p, way) = c.along(0.25)
+    assert std.f64.abs(p.x) < 0.001 && std.f64.abs(p.y - 1.0) < 0.001 && way.x < -0.999
+    let d = line(CENTER, spot(1.0, 0.0)).dashed(0.2, 0.2).parts[0]
+    assert d.loops.len() == 3 && same_spot(d.loops[2].end(), spot(1.0, 0.0))
+    let half = c.part(0.0, 0.5)
+    assert std.f64.abs(half.length() - blotion.PI) < 0.01
+}
+
+/// All coverage in the mask, in pixels.
+fn mask_sum(p: StagePen) -> f64 { let s = 0.0f64; for y in 0..p.mask.h { let (a, b) = p.mask.rows[y]; if a < b { for x in a.to_u64()..b.to_u64() { s += p.mask.px[y * p.mask.w + x].to_f64() / 255.0 } } }; s }
+
+test "fills and lines cover the right area" {
+    let p = StagePen.new(200, 200)
+    let m = StageMap { a: 50.0, b: 0.0, c: 100.3, d: 0.0, e: -50.0, f: 99.6 }
+    p.trace(circle(1.0).parts[0].loops, m)
+    assert p.fill()
+    assert std.f64.abs(mask_sum(p) - blotion.PI * 2500.0) < 12.0
+    // The hole of a ring stays empty.
+    p.trace(ring(0.5, 1.0).parts[0].loops, m)
+    assert p.fill()
+    assert std.f64.abs(mask_sum(p) - blotion.PI * 1875.0) < 12.0
+    p.trace(line(spot(-1.0, -0.7), spot(1.0, 0.4)).parts[0].loops, m)
+    assert p.stroke(6.0)
+    let want = 6.0 * 50.0 * std.f64.hypot(2.0, 1.1) + blotion.PI * 9.0
+    assert std.f64.abs(mask_sum(p) - want) < want * 0.02
+    // Off the picture on all sides: only what's inside counts.
+    p.trace(square(100.0).parts[0].loops, m)
+    assert p.fill() && std.f64.abs(mask_sum(p) - 40000.0) < 1.0
+    p.trace(square(1.0).shift(spot(50.0, 0.0)).parts[0].loops, m)
+    assert !p.fill()
+}
+
+test "shapes turn into each other without a jump" {
+    let a = square(2.0)
+    let b = circle(1.0).fill(RED, 1.0)
+    let s = stage_pair(a, b)
+    assert s.a[0].loops[0].pts.len() == s.b[0].loops[0].pts.len()
+    let start = thing_of(part_between(s.a[0], s.b[0], 0.0, 0.0)).box()
+    let end = thing_of(part_between(s.a[0], s.b[0], 1.0, 0.0)).box()
+    assert std.f64.abs(start.width() - 2.0) < 1.0e-6 && std.f64.abs(end.width() - 2.0) < 1.0e-6
+    // Half way, a square and a circle of one width keep that width: nothing twists.
+    let mid = thing_of(part_between(s.a[0], s.b[0], 0.5, 0.0)).box()
+    assert mid.width() > 1.6
+    // One shape becomes three.
+    assert stage_pair(a, group([square(1.0), square(1.0), square(1.0)])).a.len() == 3
+}
+
+fn letter(tag: u64, x: f64) -> Thing { let t = square(0.5).shift(spot(x, 0.0)); t.parts[0].tag = tag; t }
+
+test "equal letters find each other" {
+    // a b c a  ->  c a b: a and b keep their order, c moves past them.
+    let s = stage_match(group([letter(1, 0.0), letter(2, 1.0), letter(3, 2.0), letter(4, 3.0)]), group([letter(3, 0.0), letter(1, 1.0), letter(2, 2.0), letter(5, 3.0)]))
+    let glide: u64 = 0
+    for i in 0..s.a.len() { if s.a[i].tag != 0 && s.a[i].tag == s.b[i].tag && s.when[i].0 == 0.0 && s.when[i].1 == 1.0 { glide += 1 } }
+    assert glide == 3 && s.a.len() == 5
+}
+
+test "plays follow each other and share their time" {
+    let s = Stage.new(320, 180, 30)
+    let a = s.create(square(1.0))
+    let b = s.fade_in(circle(1.0), UP)
+    s.play_lagged(3.0, 0.5)
+    s.wait(1.0)
+    s.move_by(a, RIGHT)
+    s.paint(a, RED)
+    s.play(1.0)
+    assert std.f64.abs(s.at - 5.0) < 1.0e-9 && s.video("x").frames == 150
+    // Two of the same length, the second starting half way: 2 seconds each.
+    assert std.f64.abs(s.items[a].steps[0].to - 2.0) < 1.0e-9 && std.f64.abs(s.items[b].steps[0].from - 1.0) < 1.0e-9
+    // Moving and painting became one change.
+    assert s.items[a].steps.len() == 2
+    assert s.now(a).parts[0].stroke == RED && same_spot(s.now(a).center(), RIGHT)
+}
+
+test "trackers and the camera run on the same clock" {
+    let s = Stage.new(320, 180, 30)
+    let x = s.tracker(1.0)
+    s.count_to(x, 3.0)
+    s.eased(blotion.linear())
+    s.look(spot(2.0, 0.0), 4.0)
+    s.play(2.0)
+    s.count_to(x, 0.0)
+    s.play(1.0)
+    assert s.value_at(x, 0.0) == 1.0 && std.f64.abs(s.value_at(x, 1.0) - 2.0) < 1.0e-9 && s.value_at(x, 2.0) == 3.0 && s.value_at(x, 9.0) == 0.0
+    let v = s.view_at(5.0)
+    assert v.width == 4.0 && v.at.x == 2.0 && s.view_at(0.0).width > 14.2
+}
+
+fn little_film() -> (Stage, u64, u64) {
+    let s = Stage.new(320, 180, 30)
+    let a = s.create(square(2.0).fill(BLUE, 0.5))
+    s.play(0.5)
+    let x = s.tracker(0.0)
+    let d = s.add(dot(CENTER, 0.3))
+    s.become(a, circle(1.0).fill(RED, 1.0))
+    s.count_to(x, 2.0)
+    s.look(RIGHT, 9.0)
+    s.play(0.7)
+    s.wait(0.2)
+    s.turn(a, 90.0)
+    s.fade_out(d, UP)
+    s.look_back()
+    s.play(0.6)
+    (s, x, d)
+}
+
+test "a frame looks the same whatever was drawn before it" {
+    let (s, x, d) = little_film()
+    let f = blotion.Frame.new(320, 180)
+    let all: Vec<u64> = []
+    let n = s.video("x").frames
+    for i in 0..n { s.draw_live(mut f, i, { l => let v = l.value(x); l.swap(d, dot(spot(v, 0.0), 0.3)) }); all.push(std.hash.wyhash(f.px.view_of(), 1)) }
+    let i = n
+    let (t, x2, d2) = little_film()
+    while i >= 7 {
+        i -= 7
+        t.draw_live(mut f, i, { l => let v = l.value(x2); l.swap(d2, dot(spot(v, 0.0), 0.3)) })
+        assert std.hash.wyhash(f.px.view_of(), 1) == all[i]
+    }
+    // Something happens in between.
+    assert all[2] != all[10] && all[10] != all[20]
+}

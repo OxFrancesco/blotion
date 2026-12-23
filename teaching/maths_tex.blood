@@ -17,6 +17,9 @@ struct MathsMark {
     to: u64 = 0
     /// Belongs to the mark before it, such as the line of a root.
     joined: bool = false
+    /// Stretched along x and y, for the straight pieces of tall brackets.
+    kx: f64 = 1.0
+    ky: f64 = 1.0
 }
 
 struct MathsBox {
@@ -157,20 +160,44 @@ fn MathsReader.stretch(mut m: MathsReader, f: MathsFont, g: u64, want: f64, tall
     for p in all { l += p.full }
     let gaps = (std.num.max(all.len(), 2) - 1).to_f64()
     let share = std.num.max(least, (l - need) / gaps)
-    let o = MathsBox.empty()
+    // Where each piece starts and ends.
+    let spans: Vec<(f64, f64)> = []
     let at = 0.0f64
-    let first = true
     for i in 0..all.len() {
-        let p = all[i]
-        if i > 0 { at -= std.num.max(least, std.num.min(share, std.num.min(all[i - 1].end, p.start))) }
-        let b = m.look(p.glyph)
-        let mark = if tall { MathsMark { glyph: p.glyph, x: 0.0, y: (at - b.bottom) * size, size, rgb: s.rgb, from, to, joined: !first } } else { MathsMark { glyph: p.glyph, x: (at - b.left) * size, y: 0.0, size, rgb: s.rgb, from, to, joined: !first } }
-        o.marks.push(move mark)
-        first = false
-        at += p.full
-        if tall { o.w = std.num.max(o.w, f.advance(p.glyph) * size) } else { o.up = std.num.max(o.up, b.top * size); o.down = std.num.max(o.down, 0.0 - b.bottom * size) }
+        if i > 0 { at -= std.num.max(least, std.num.min(share, std.num.min(all[i - 1].end, all[i].start))) }
+        spans.push((at, at + all[i].full))
+        at += all[i].full
+    }
+    let o = MathsBox.empty()
+    let done = 0.0f64
+    for i in 0..all.len() {
+        let g = all[i].glyph
+        let b = m.look(g)
+        let (from_at, to_at) = spans[i]
+        let k = 1.0f64
+        // Straight pieces fill the room between their neighbours exactly. Laid over them, soft edges would show twice.
+        if all[i].again {
+            if i > 0 { from_at = done }
+            if i + 1 < all.len() && !all[i + 1].again { to_at = spans[i + 1].0 }
+            let ink = if tall { b.height() } else { b.width() }
+            if to_at <= from_at || ink <= 0.0 { continue }
+            k = (to_at - from_at) / ink
+        }
+        done = to_at
+        let joined = o.marks.len() > 0
+        o.marks.push(if tall { MathsMark { glyph: g, x: 0.0, y: (from_at - b.bottom * k) * size, size, ky: k, rgb: s.rgb, from, to, joined } } else { MathsMark { glyph: g, x: (from_at - b.left * k) * size, y: 0.0, size, kx: k, rgb: s.rgb, from, to, joined } })
+        if tall { o.w = std.num.max(o.w, f.advance(g) * size) } else { o.up = std.num.max(o.up, b.top * size); o.down = std.num.max(o.down, 0.0 - b.bottom * size) }
     }
     if tall { o.up = at * size } else { o.w = at * size }
+    o
+}
+
+/// The outline of a glyph where its mark puts it, `k` units for the font size.
+fn MathsReader.outline(mut m: MathsReader, q: MathsMark, k: f64) -> Vec<ThingLoop> needs { blotion.Native } {
+    let _ = m.look(q.glyph)
+    let o: Vec<ThingLoop> = []
+    let .Some(z) = m.seen.get_cloned(q.glyph) else { return o }
+    for l in m.shapes[z.1] { let c = l.clone(); for p in mut c.pts { p = Spot { x: (p.x * q.size * q.kx + q.x) * k, y: (p.y * q.size * q.ky + q.y) * k } }; o.push(move c) }
     o
 }
 
@@ -297,8 +324,8 @@ fn MathsReader.scripts(mut m: MathsReader, f: MathsFont, s: MathsStyle, move a: 
         let mid = w / 2.0
         o.put(n, mid - n.w / 2.0, 0.0)
         o.up = n.up; o.down = n.down
-        if sup is .Some(p) { let y = n.up + std.num.max(f.say[M_UPPER_GAP] * k + p.down, f.say[M_UPPER_RISE] * k); o.put(p, mid - p.w / 2.0 + n.lean / 2.0, y) }
-        if sub is .Some(p) { let y = n.down + std.num.max(f.say[M_LOWER_GAP] * k + p.up, f.say[M_LOWER_DROP] * k); o.put(p, mid - p.w / 2.0 - n.lean / 2.0, 0.0 - y) }
+        if sup is .Some(p) { let y = n.up + std.num.max(f.say[M_UPPER_GAP] * k + p.down, f.say[M_UPPER_RISE] * k); o.put(p, mid - p.w / 2.0 + n.lean / 2.0, y); o.up += 0.1 * k }
+        if sub is .Some(p) { let y = n.down + std.num.max(f.say[M_LOWER_GAP] * k + p.up, f.say[M_LOWER_DROP] * k); o.put(p, mid - p.w / 2.0 - n.lean / 2.0, 0.0 - y); o.down += 0.1 * k }
         o.w = std.num.max(o.w, w)
         return MathsAtom { kind: a.kind, b: move o, limits: false }
     }
@@ -479,8 +506,10 @@ fn MathsReader.fraction(mut m: MathsReader, f: MathsFont, style: MathsStyle, nam
         let c = MathsBox.empty()
         c.put(a, (w - a.w) / 2.0, u)
         c.put(b, (w - b.w) / 2.0, 0.0 - v)
-        let l = m.bracket(f, 0x28, c.up, c.down, s, from, m.at)
-        let r = m.bracket(f, 0x29, c.up, c.down, s, from, m.at)
+        // TeX gives these brackets a size of their own.
+        let h = if show { 2.39 } else { 1.01 }
+        let l = m.stretch(f, f.glyph(0x28), std.num.max(h * k, c.up + c.down), true, k, s, from, m.at).on_axis(axis)
+        let r = m.stretch(f, f.glyph(0x29), std.num.max(h * k, c.up + c.down), true, k, s, from, m.at).on_axis(axis)
         o.put(l, 0.0, 0.0); o.put(c, l.w, 0.0); let x = o.w; o.put(r, x, 0.0)
         return MathsAtom { kind: INNER, b: move o, limits: false }
     }
@@ -688,9 +717,8 @@ fn MathsReader.table(mut m: MathsReader, f: MathsFont, style: MathsStyle, from: 
     let p = MathsBox.empty()
     let l = m.bracket(f, a, c.up, c.down, s, from, open_to)
     p.put(l, 0.0, 0.0)
-    let gap = 0.12 * k
-    p.put(c, l.w + gap, 0.0)
-    if b != 1 { let r = m.bracket(f, b, c.up, c.down, s, open_to, m.at); p.put(r, l.w + c.w + 2.0 * gap, 0.0) }
+    p.put(c, l.w, 0.0)
+    if b != 1 { let r = m.bracket(f, b, c.up, c.down, s, open_to, m.at); p.put(r, l.w + c.w, 0.0) }
     MathsAtom { kind: INNER, b: move p, limits: false }
 }
 
@@ -704,12 +732,21 @@ fn maths_length(t: str) -> f64 {
 
 // ---- onto the stage
 
-/// A formula from LaTeX, centred on (0, 0). Manim's `MathTex`, with the same sizes: 48 is normal. Write it as a raw string, `r"\frac{a}{b}"`.
-pub fn Stage.tex(s: Stage, src: str, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+/// Tags of formula signs start here, so they never equal those of words.
+const MATHS_TAG: u64 = 900000000
+
+/// Reads and sets a formula at size 1.
+fn Stage.set_formula(s: Stage, src: str) -> (MathsReader, MathsBox) needs { blotion.Native } fails { blotion.Refused } {
     let .Some(f) = s.fonts.maths else { fail blotion.Refused { why: "call Stage.maths_font before Stage.tex" } }
     let m = MathsReader { src: std.bytes.of_str(src), at: 0, signs: maths_signs(), seen: Map.new(), shapes: [], face: s.type.faces[f.slot], raw: Vec.filled<f64>(STAGE_OUTLINE, 0.0f64) }
     let b = m.row(f, MathsStyle { level: 0, cramped: false, face: .Plain, rgb: .None })?
     if !m.done() { fail maths_fail("there's something at byte ${m.at} that doesn't belong there") }
+    (m, b)
+}
+
+/// A formula from LaTeX, centred on (0, 0). Manim's `MathTex`, with the same sizes: 48 is normal. Write it as a raw string, `r"\frac{a}{b}"`.
+pub fn Stage.tex(s: Stage, src: str, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let (m, b) = s.set_formula(src)?
     let k = size / 96.0
     let t = Thing.empty()
     for q in b.marks {
@@ -721,14 +758,12 @@ pub fn Stage.tex(s: Stage, src: str, size: f64) -> Thing needs { blotion.Native 
             // The same way round as the font's outlines, so a line laid over a root adds to it.
             loops.push(l.backwards())
         } else {
-            let _ = m.look(q.glyph)
-            let .Some(z) = m.seen.get_cloned(q.glyph) else { continue }
-            for l in m.shapes[z.1] { let c = l.clone(); for p in mut c.pts { p = Spot { x: (p.x * q.size + q.x) * k, y: (p.y * q.size + q.y) * k } }; loops.push(move c) }
+            for l in m.outline(q, k) { loops.push(l.clone()) }
         }
         if q.joined && t.parts.len() > 0 { let i = t.parts.len() - 1; for l in loops { t.parts[i].loops.push(l.clone()) }; continue }
         if loops.len() == 0 { continue }
         let p = part_ink(move loops)
-        p.tag = if q.glyph == 0 { 9 } else { (f.slot + 1) * 1000000 + q.glyph }
+        p.tag = if q.glyph == 0 { 9 } else { MATHS_TAG + q.glyph }
         p.from = q.from
         p.to = q.to
         if q.rgb is .Some(c) { p.fill = c; p.stroke = c }

@@ -2,4 +2,6 @@
 Package {
     name: "teaching"
     deps: [Dep { name: "blotion", allow_ffi: true }]
+    // Only so the tests can set real type through Blotion.
+    ffi: Ffi { symbols: ["blot_*"] }
 }
