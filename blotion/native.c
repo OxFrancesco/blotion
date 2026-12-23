@@ -512,7 +512,11 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
     a = avcodec_alloc_context3(k);
     a->sample_rate = rate; a->bit_rate = abits;
     const enum AVSampleFormat *fm = NULL;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(61, 13, 100)
     avcodec_get_supported_config(a, k, AV_CODEC_CONFIG_SAMPLE_FORMAT, 0, (const void **)&fm, NULL);
+#else
+    fm = k->sample_fmts; // ffmpeg before 7.1, such as Ubuntu 24.04's
+#endif
     a->sample_fmt = fm ? fm[0] : AV_SAMPLE_FMT_FLTP;
     av_channel_layout_default(&a->ch_layout, 2);
     a->time_base = (AVRational){1, rate};

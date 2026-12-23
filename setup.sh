@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# setup.sh: gets a Debian 13 x86-64 machine ready to build and run Blotion. Safe to run again.
+# setup.sh: gets a Debian 13 (or Ubuntu 24.04) x86-64 machine ready to build and run Blotion. Safe to run again.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); blood=0.0.19; export DEBIAN_FRONTEND=noninteractive
 sudo apt-get update -qq
