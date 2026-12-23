@@ -22,7 +22,8 @@ awk -F'\t' -v OFS='\t' -v size=$((FPS * 2)) -v first="$first" -v last="${last:-9
 export prog W H FPS work crf preset
 stretch() {
   local from=$2 to=$3 start=$4 clip=$5; shift 5; local part; part=$work/$(printf %09d "$from").mp4
-  encode() { ffmpeg -v error -y -f rawvideo -pix_fmt yuv420p -s "${W}x$H" -r "$FPS" -i - -c:v libx264 -crf "$crf" -preset "$preset" -threads 2 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv "$part"; }
+  # The input is tagged too: without tags ffmpeg converts every picture to what it already is.
+  encode() { ffmpeg -v error -y -f rawvideo -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -pix_fmt yuv420p -s "${W}x$H" -r "$FPS" -i - -c:v libx264 -crf "$crf" -preset "$preset" -threads 2 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv "$part"; }
   if [ "$start" -ge 0 ]; then
     # Seek half a second early, so the picture on screen at the cut is decoded even when the file skipped one.
     local lead=$(( start < FPS / 2 ? start : FPS / 2 ))
