@@ -1,0 +1,58 @@
+namespace blotion
+
+/// A flat transform with perspective, applied to points in the order it was built. Remotion's `transform`.
+@derive(Copy)
+pub struct Matrix { pub a: f64 = 1.0, pub b: f64 = 0.0, pub c: f64 = 0.0, pub d: f64 = 0.0, pub e: f64 = 1.0, pub f: f64 = 0.0, pub g: f64 = 0.0, pub h: f64 = 0.0, pub i: f64 = 1.0 }
+
+/// `n` after `m`.
+pub fn Matrix.then(m: Matrix, n: Matrix) -> Matrix {
+    Matrix {
+        a: n.a * m.a + n.b * m.d + n.c * m.g, b: n.a * m.b + n.b * m.e + n.c * m.h, c: n.a * m.c + n.b * m.f + n.c * m.i,
+        d: n.d * m.a + n.e * m.d + n.f * m.g, e: n.d * m.b + n.e * m.e + n.f * m.h, f: n.d * m.c + n.e * m.f + n.f * m.i,
+        g: n.g * m.a + n.h * m.d + n.i * m.g, h: n.g * m.b + n.h * m.e + n.i * m.h, i: n.g * m.c + n.h * m.f + n.i * m.i,
+    }
+}
+
+pub fn Matrix.move_by(m: Matrix, x: f64, y: f64) -> Matrix { m.then(Matrix { c: x, f: y }) }
+pub fn Matrix.scale(m: Matrix, x: f64, y: f64) -> Matrix { m.then(Matrix { a: x, e: y }) }
+
+/// Clockwise, in degrees.
+pub fn Matrix.turn(m: Matrix, deg: f64) -> Matrix {
+    let (s, c) = std.f64.sin_cos(deg * PI / 180.0)
+    m.then(Matrix { a: c, b: 0.0 - s, d: s, e: c })
+}
+
+pub fn Matrix.skew(m: Matrix, x_deg: f64, y_deg: f64) -> Matrix { m.then(Matrix { b: std.f64.tan(x_deg * PI / 180.0), d: std.f64.tan(y_deg * PI / 180.0) }) }
+
+/// CSS `rotateX(x) rotateY(y)` in degrees seen from `depth` pixels away, around the origin.
+pub fn Matrix.tilt(m: Matrix, x_deg: f64, y_deg: f64, depth: f64) -> Matrix {
+    let (sx, cx) = std.f64.sin_cos(x_deg * PI / 180.0)
+    let (sy, cy) = std.f64.sin_cos(y_deg * PI / 180.0)
+    // z of a point is sx*y - sy*cx*x, and what is nearer is larger.
+    m.then(Matrix { a: cy, b: 0.0, d: sx * sy, e: cx, g: sy * cx / depth, h: 0.0 - sx / depth })
+}
+
+/// The same transform, around (`x`, `y`) instead of the top left. CSS `transform-origin`.
+pub fn Matrix.around(m: Matrix, x: f64, y: f64) -> Matrix { Matrix {}.move_by(0.0 - x, 0.0 - y).then(m).move_by(x, y) }
+
+pub fn Matrix.at(m: Matrix, x: f64, y: f64) -> (f64, f64) {
+    let w = m.g * x + m.h * y + m.i
+    ((m.a * x + m.b * y + m.c) / w, (m.d * x + m.e * y + m.f) / w)
+}
+
+/// `.None` for a transform that flattens everything, such as a card seen from its edge.
+pub fn Matrix.back(m: Matrix) -> Option<Matrix> {
+    let p = m.e * m.i - m.f * m.h
+    let q = m.f * m.g - m.d * m.i
+    let r = m.d * m.h - m.e * m.g
+    let det = m.a * p + m.b * q + m.c * r
+    if std.f64.abs(det) < 1.0e-9 { return .None }
+    .Some(Matrix {
+        a: p / det, b: (m.c * m.h - m.b * m.i) / det, c: (m.b * m.f - m.c * m.e) / det,
+        d: q / det, e: (m.a * m.i - m.c * m.g) / det, f: (m.c * m.d - m.a * m.f) / det,
+        g: r / det, h: (m.b * m.g - m.a * m.h) / det, i: (m.a * m.e - m.b * m.d) / det,
+    })
+}
+
+/// Whether straight, upright boxes stay so.
+pub fn Matrix.is_plain(m: Matrix) -> bool { m.b == 0.0 && m.d == 0.0 && m.g == 0.0 && m.h == 0.0 && m.i == 1.0 && m.a > 0.0 && m.e > 0.0 }

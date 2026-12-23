@@ -1,8 +1,19 @@
 /// `blotion`: video from code, drawn in the video's own colour format. A frame is a pure function of its number.
+/// `native.c` reads and writes files with ffmpeg's libraries and shapes text with FreeType and HarfBuzz.
 Package {
     name: "blotion"
     deps: [
-        Dep { name: "ui", allow_ffi: true }
         Dep { name: "motion" }
+        Dep { name: "svg" }
+        Dep { name: "image" }
+        Dep { name: "noise" }
     ]
+    ffi: Ffi {
+        symbols: ["blot_*"]
+        linux: Link {
+            c_sources: ["native.c"]
+            c_flags: ["-std=gnu2x", "-O2", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz"]
+            libs: ["avformat", "avfilter", "avcodec", "swscale", "avutil", "harfbuzz", "freetype", "m"]
+        }
+    }
 }

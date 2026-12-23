@@ -1,0 +1,102 @@
+namespace blotion
+
+/// A decoder and the picture it last gave. Opened again in every worker.
+struct Feed { path: str, h: i64, w: u64, hh: u64, clear: bool, sound: bool, seconds: f64, fps: f64, px: Vec<u8>, al: Vec<u8>, soft: Vec<u8>, small: Vec<Frame>, small_ok: bool }
+
+/// Footage a frame shows, noted on the dry run.
+@derive(Copy)
+struct Cue { feed: u64, at: f64 }
+
+/// What `Frame.video_info` tells about a file.
+@derive(Copy)
+pub struct VideoInfo { pub w: u64, pub h: u64, pub seconds: f64, pub fps: f64, pub has_sound: bool, pub is_clear: bool }
+
+fn Frame.feed(mut f: Frame, path: str) -> u64 needs { Native } fails { Refused } {
+    for i in 0..f.feeds.len() { if f.feeds[i].path == path {
+        if f.feeds[i].h == 0 { f.feeds[i].h = open_video(path)? }
+        return i
+    } }
+    let h = open_video(path)?
+    let n: Vec<i64> = Vec.filled<i64>(6, 0i64)
+    let _ = Native.video_info(h, mut n.items.slice_mut(0, 6))
+    f.feeds.push(Feed { path: path.clone(), h, w: n[0].to_u64(), hh: n[1].to_u64(), clear: n[2] != 0, sound: n[3] != 0, seconds: n[4].to_f64() / 1.0e6, fps: n[5].to_f64() / 1000.0, px: [], al: [], soft: [], small: [], small_ok: false })
+    f.feeds.len() - 1
+}
+
+fn open_video(path: str) -> i64 needs { Native } fails { Refused } {
+    let p = std.bytes.of_str(path)
+    let h = Native.video_open(p.view_of(), 2)
+    if h <= 0 { fail refused() }
+    h
+}
+
+/// Size, length and frame rate of a video, turned upright as the camera meant it.
+pub fn Frame.video_info(mut f: Frame, path: str) -> VideoInfo needs { Native } fails { Refused } {
+    let i = f.feed(path)?
+    let d = f.feeds[i]
+    VideoInfo { w: d.w, h: d.hh, seconds: d.seconds, fps: d.fps, has_sound: d.sound, is_clear: d.clear }
+}
+
+/// Lays the picture that `path` shows at `at` seconds over the box `to`. Any file, any moment, any number at once.
+pub fn Frame.video(mut f: Frame, path: str, at: f64, to: Place, look: Look) needs { Native } fails { Refused } {
+    let i = f.feed(path)?
+    if f.noted(6, [i.to_f64(), at, to.x, to.y, to.w, to.h]) {
+        let _ = f.noted(5, look_notes(look))
+        f.cues.push(Cue { feed: i, at })
+        return
+    }
+    if to.w <= 0.0 || to.h <= 0.0 { return }
+    let d = Feed { path: "", h: 0, w: 0, hh: 0, clear: false, sound: false, seconds: 0.0, fps: 0.0, px: [], al: [], soft: [], small: [], small_ok: false }
+    std.mem.swap(mut d, mut f.feeds[i])
+    let ok = d.step(at + f.lean)
+    if ok {
+        // Far smaller than it was filmed: average it down once, so fine detail doesn't shimmer.
+        if to.w * 2.2 < d.w.to_f64() && look.matrix is .None {
+            d.shrink()
+            let s = d.small[0]
+            let soft: Vec<u8> = if s.alpha.len() > 0 { halve_side(s.alpha.view_of(), s.w, s.h) } else { [] }
+            f.lay_any(s.w, s.h, s.px.view_of(), s.alpha.view_of(), soft.view_of(), to, look)
+        } else { f.lay_any(d.w, d.hh, d.px.view_of(), d.al.view_of(), d.soft.view_of(), to, look) }
+    }
+    std.mem.swap(mut d, mut f.feeds[i])
+    if !ok { fail refused() }
+}
+
+fn Feed.step(mut d: Feed, at: f64) -> bool needs { Native } {
+    let n = bytes_of(d.w, d.hh)
+    let a = if d.clear { d.w * d.hh } else { 0 }
+    if d.px.len() != n { d.px = std.Vec.filled<u8>(n, 0u8); d.al = std.Vec.filled<u8>(a, 255u8) }
+    let r = Native.video_frame(d.h, if at > 0.0 { at } else { 0.0 }, mut d.px.items.slice_mut(0, n), mut d.al.items.slice_mut(0, a))
+    if r < 0 { return false }
+    if r == 1 {
+        d.small_ok = false
+        if d.clear { premultiply(mut d.px, d.al.view_of(), d.w, d.hh); d.soft = halve_side(d.al.view_of(), d.w, d.hh) }
+    }
+    true
+}
+
+fn Feed.shrink(mut d: Feed) {
+    if d.small_ok { return }
+    let w = d.w / 4 * 2
+    let h = d.hh / 4 * 2
+    if d.small.len() == 0 { d.small.push(if d.clear { Frame.glass(w, h) } else { Frame.new(w, h) }) }
+    let g = Frame.new(2, 2)
+    std.mem.swap(mut g, mut d.small[0])
+    if d.clear { g.wipe() }
+    g.lay_picture(d.w, d.hh, d.px.view_of(), d.al.view_of(), d.soft.view_of(), place(0, 0, w, h), edge_of(place(0, 0, w, h), 0.0), 255)
+    std.mem.swap(mut g, mut d.small[0])
+    d.small_ok = true
+}
+
+/// Video keeps colours whole next to their transparency. Frames keep them multiplied.
+@overflow(wrap)
+fn premultiply(mut px: Vec<u8>, al: [u8], w: u64, h: u64) {
+    let n = w * h
+    for i in 0..n { px[i] = (16 + ((px[i].to_i32() - 16) * al[i].to_i32()) / 255).to_u8() }
+    for j in 0..h / 2 { for i in 0..w / 2 {
+        let a = al[j * 2 * w + i * 2].to_i32()
+        let p = n + j * w / 2 + i
+        px[p] = (128 + ((px[p].to_i32() - 128) * a) / 255).to_u8()
+        px[p + n / 4] = (128 + ((px[p + n / 4].to_i32() - 128) * a) / 255).to_u8()
+    } }
+}

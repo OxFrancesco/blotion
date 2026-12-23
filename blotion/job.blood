@@ -1,0 +1,281 @@
+namespace blotion
+
+/// The size, speed and length of a video. Remotion's `<Composition>`.
+pub struct Video { pub w: u64, pub h: u64, pub fps: u64, pub frames: u64, pub name: str = "main" }
+
+enum Mode { Plan, Work, Still, Studio, Done }
+
+/// Frames that one worker renders in one go.
+@derive(Copy)
+struct Stretch { from: u64, to: u64, cost: u64 }
+
+/// Asks for one frame after another until the video is done. Behind it is a dry run, then a worker per share of the cores.
+pub struct Job { pub video: Video, cli: Cli, mode: Mode, n: u64, first: u64, last: u64, going: bool, keys: Vec<u64>, cues: Vec<Vec<Cue>>, sounds: Vec<Heard>, plan: Vec<Stretch>, turn: u64, shared: i64, enc: i64, dir: str, small: Vec<Frame>, server: Vec<Desk> }
+
+/// Starts on what the command line asked for.
+pub fn Cli.start(move c: Cli, move v: Video) -> Job needs { Native, std.sys.Stdio } fails { Refused } {
+    if v.w % 2 != 0 || v.h % 2 != 0 || v.w < 16 || v.h < 16 { fail Refused { why: "width and height have to be even and at least 16" } }
+    if v.fps == 0 || v.frames == 0 { fail Refused { why: "a video needs frames and a frame rate" } }
+    let last = std.num.min(c.last ?? v.frames, v.frames)
+    if c.first >= last { fail Refused { why: "there are only ${v.frames} frames" } }
+    let mode: Mode = if c.verb == "still" { .Still } else if c.verb == "studio" { .Studio } else if c.verb == "info" { .Done } else { .Plan }
+    if c.verb == "still" && c.at >= v.frames { fail Refused { why: "there are only ${v.frames} frames" } }
+    if c.verb == "info" { std.sys.Stdio.write_out("{\"id\":\"${v.name}\",\"width\":${v.w},\"height\":${v.h},\"fps\":${v.fps},\"durationInFrames\":${v.frames}}\n") catch { _ => () } }
+    let first = c.first
+    Job { video: move v, cli: move c, mode: move mode, n: first, first, last, going: false, keys: [], cues: [], sounds: [], plan: [], turn: 0, shared: 0, enc: 0, dir: "", small: [], server: [] }
+}
+
+/// The frame to draw on. See-through when the output keeps transparency.
+pub fn Job.frame(j: Job) -> Frame {
+    let glass = j.cli.clear || j.cli.pixels.starts_with("yuva")
+    let f = if glass { Frame.glass(j.video.w, j.video.h) } else { Frame.new(j.video.w, j.video.h) }
+    f.lean = 0.5 / j.video.fps.to_f64() - 0.0002
+    f.plan = j.mode is .Plan
+    f
+}
+
+/// The number of the next frame to draw on `f`, or `.None` when everything is done.
+pub fn Job.next(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio, std.sys.Net, std.sys.Fs } fails { Refused } {
+    if j.mode is .Plan {
+        if j.going { j.take_notes(mut f); j.n += j.cli.every }
+        j.going = true
+        if j.n < j.last { f.mark = 0; return .Some(j.n) }
+        if !j.launch(mut f)? { j.mode = .Done; return .None }
+        j.mode = .Work
+        j.going = false
+    }
+    if j.mode is .Work { return j.work(mut f)? }
+    if j.mode is .Still {
+        if !j.going { j.going = true; f.start_over(); return .Some(j.cli.at) }
+        write_still(f, j.cli.out, if j.cli.kind != "" { j.cli.kind } else { ending(j.cli.out) }, j.cli.quality)?
+        std.sys.Stdio.write_out("${j.cli.out}: frame ${j.cli.at}, ${f.w}x${f.h}\n") catch { _ => () }
+        j.mode = .Done
+        return .None
+    }
+    if j.mode is .Studio { return j.serve(mut f)? }
+    .None
+}
+
+fn Frame.start_over(mut f: Frame) { if f.alpha.len() > 0 { f.wipe() } }
+
+fn Job.take_notes(mut j: Job, mut f: Frame) {
+    j.keys.push(f.mark)
+    let c: Vec<Cue> = []
+    std.mem.swap(mut c, mut f.cues)
+    j.cues.push(move c)
+    for s in f.sounds { j.sounds.push(Heard { n: j.keys.len() - 1, ..s.clone() }) }
+    f.sounds.clear()
+}
+
+fn Job.count(j: Job) -> u64 { j.keys.len() }
+
+/// Splits the video where that costs least: at cuts, at keyframes of the footage, and every two seconds of graphics.
+fn Job.split(mut j: Job, f: Frame) needs { Native } {
+    let n = j.count()
+    let fps = j.video.fps.to_f64() / j.cli.every.to_f64()
+    let from: u64 = 0
+    let cost: u64 = 0
+    for i in 0..n {
+        // A repeated picture costs almost nothing, footage has to be decoded too.
+        let c: u64 = if i > 0 && j.keys[i] == j.keys[i - 1] { 1 } else { 6 + 3 * j.cues[i].len() }
+        if i > from {
+            let len = (i - from).to_f64() / fps
+            let cut = false
+            let free = true
+            for q in j.cues[i] {
+                let before = false
+                for p in j.cues[i - 1] { if p.feed == q.feed && q.at >= p.at && q.at - p.at < 1.0 { before = true } }
+                if !before { cut = true } else {
+                    let k = Native.video_key(f.feeds[q.feed].h, q.at)
+                    if k < 0.0 || q.at - k > 0.2 { free = false }
+                }
+            }
+            let left = (n - i).to_f64() / fps
+            if cut && len > 0.4 || free && len >= 2.0 && left >= 1.0 || len >= 6.0 && left >= 2.0 {
+                j.plan.push(Stretch { from, to: i, cost })
+                from = i
+                cost = 0
+            }
+        }
+        cost += c
+    }
+    j.plan.push(Stretch { from, to: n, cost })
+}
+
+/// Forks the workers. True in a worker, false in the parent once the file is written.
+fn Job.launch(mut j: Job, mut f: Frame) -> bool needs { Native, std.sys.Stdio, std.sys.Fs } fails { Refused } {
+    let kind = ending(j.cli.out)
+    let only_sound = kind == "wav" || kind == "mp3" || kind == "m4a" || kind == "aac" || kind == "flac"
+    j.split(f)
+    let out = std.bytes.of_str(j.cli.out)
+    let buf: Vec<u8> = Vec.filled<u8>(700, 0u8)
+    let k = Native.workdir(out.view_of(), mut buf.items.slice_mut(0, 700))
+    if k < 0 { fail refused() }
+    j.dir = std.text.from_utf8_lossy(buf.view_of()[0..k.to_u64()])
+    if j.cli.verb == "sequence" { std.sys.Fs.create_dir(j.cli.out) catch { _ => () } }
+    let cores = Native.cores().to_u64()
+    let jobs = if j.cli.jobs > 0 { j.cli.jobs } else { (cores * 5 + 7) / 8 }
+    jobs = std.num.min(jobs, j.plan.len())
+    if j.cli.threads == 0 { j.cli.threads = std.num.max(2, (cores + jobs - 1) / jobs) }
+    j.shared = Native.shared()
+    if j.shared < 0 { fail refused() }
+    let order = j.plan.clone()
+    order.sort_by { a, b => b.cost.cmp(a.cost) }
+    j.plan = move order
+    if !only_sound {
+        for _ in 0..jobs {
+            let p = Native.fork()
+            if p < 0 { fail refused() }
+            if p == 0 {
+                // Open files can't be shared between processes, so each worker opens its own.
+                for i in 0..f.feeds.len() { f.feeds[i].h = 0 }
+                f.plan = false
+                return true
+            }
+        }
+    }
+    let done = try { j.finish(only_sound)?; Refused { why: "" } } catch { Refused { why } => Refused { why } }
+    for s in j.plan { let p = std.bytes.of_str(j.part(s.from)); Native.unlink(p.view_of()) }
+    let d = std.bytes.of_str(j.dir)
+    Native.unlink(d.view_of())
+    if done.why != "" { fail done }
+    false
+}
+
+fn Job.part(j: Job, from: u64) -> str {
+    let s = "$from"
+    while s.len() < 9 { s = "0$s" }
+    "${j.dir}/$s"
+}
+
+fn Job.finish(mut j: Job, only_sound: bool) needs { Native, std.sys.Stdio } fails { Refused } {
+    let total = j.count()
+    let fps = j.video.fps.to_f64()
+    let sound: Vec<f32> = if j.cli.muted || j.cli.verb == "sequence" { [] } else { mix_sounds(j.sounds, j.cli.audio, total, j.cli.every, fps) catch { Refused { why } => { let _ = Native.gather(); fail Refused { why } } } }
+    if Native.gather() != 0 { fail Refused { why: "a worker failed, so there is no video" } }
+    if j.cli.verb == "sequence" { std.sys.Stdio.write_out("${j.cli.out}: $total pictures, ${j.video.w}x${j.video.h}\n") catch { _ => () }; return }
+    let list = ""
+    if !only_sound {
+        let s = j.plan.clone()
+        s.sort_by { a, b => a.from.cmp(b.from) }
+        for x in s { if list != "" { list.push("\n") }; list.push(j.part(x.from)) }
+    }
+    let o = std.bytes.of_str(j.cli.out)
+    let l = std.bytes.of_str(list)
+    let kind = ending(j.cli.out)
+    let codec = if j.cli.audio_codec != "" { j.cli.audio_codec.clone() } else if kind == "webm" { "libopus" } else if kind == "wav" { "pcm_s16le" } else if kind == "mp3" { "libmp3lame" } else if kind == "flac" { "flac" } else if kind == "mov" { "pcm_s16le" } else { "aac" }
+    let a = std.bytes.of_str(codec)
+    let note = std.bytes.of_str("Made with Blotion")
+    let n = Native.join(o.view_of(), l.view_of(), sound.view_of(), sound.len() / 2, 48000, a.view_of(), j.cli.audio_bits.to_i64(), note.view_of())
+    if n < 0 { fail refused() }
+    if !only_sound && n.to_u64() != total { fail Refused { why: "${j.cli.out} has $n frames, not $total" } }
+    std.sys.Stdio.write_out("${j.cli.out}: $n frames, ${j.video.w}x${j.video.h} at ${j.video.fps}${if sound.len() > 0 { ", with sound" } else { "" }}\n") catch { _ => () }
+}
+
+/// A worker's turn: hand over the last frame, then find the next one to draw.
+fn Job.work(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio } fails { Refused } {
+    let r = try { j.step(mut f)? } catch { Refused { why } => { std.sys.Stdio.eprintln("blotion: $why"); Native.leave(1); 0 } }
+    f.start_over()
+    .Some(j.first + r * j.cli.every)
+}
+
+fn Job.step(mut j: Job, mut f: Frame) -> u64 needs { Native, std.sys.Stdio } fails { Refused } {
+    if j.going { j.put(mut f)?; j.n += 1 }
+    loop {
+        // The same picture again: no need to draw it.
+        while j.going && j.n < j.plan[j.turn].to && j.keys[j.n] == j.keys[j.n - 1] { j.put(mut f)?; j.n += 1 }
+        if j.going && j.n < j.plan[j.turn].to { return j.n }
+        if j.enc != 0 { if Native.enc_close(j.enc) < 0 { fail refused() }; j.enc = 0 }
+        j.turn = Native.add(j.shared, 0, 1).to_u64()
+        if j.turn >= j.plan.len() { Native.leave(0) }
+        j.n = j.plan[j.turn].from
+        j.going = true
+        if j.cli.verb != "sequence" { j.open_encoder(f)? }
+        return j.n
+    }
+}
+
+fn even(x: f64) -> u64 { std.num.max(std.f64.floor(x / 2.0 + 0.5).to_u64() * 2, 16) }
+
+fn Job.open_encoder(mut j: Job, f: Frame) needs { Native } fails { Refused } {
+    let c = j.cli.codec.clone()
+    let kind = ending(j.cli.out)
+    if c == "" { c = if kind == "webm" { "vp9" } else if kind == "mov" { "prores" } else { "h264" } }
+    let glass = f.alpha.len() > 0
+    let name = ""
+    let pix = "yuv420p"
+    let opts = ""
+    let p = j.cli.preset.clone()
+    let q = j.cli.crf.clone()
+    if c == "h264" { name = "libx264"; opts = "crf=${if q == "" { "14" } else { q }}:preset=${if p == "" { "veryfast" } else { p }}" }
+    else if c == "h265" { name = "libx265"; opts = "crf=${if q == "" { "20" } else { q }}:preset=${if p == "" { "veryfast" } else { p }}" }
+    else if c == "vp9" || c == "vp8" { name = if c == "vp9" { "libvpx-vp9" } else { "libvpx" }; opts = "crf=${if q == "" { "24" } else { q }}:b=${if c == "vp9" { "0" } else { "20M" }}:deadline=good:cpu-used=${if p == "" { "4" } else { p }}"; if glass { pix = "yuva420p"; opts.push(":auto-alt-ref=0") } }
+    else if c == "av1" { name = "libsvtav1"; opts = "crf=${if q == "" { "28" } else { q }}:preset=${if p == "" { "9" } else { p }}" }
+    else if c == "prores" { name = "prores_ks"; opts = "profile=${if p == "" { if glass { "4444" } else { "hq" } } else { p }}:vendor=apl0"; pix = if glass { "yuva444p10le" } else { "yuv422p10le" } }
+    else { name = c.clone() }
+    if j.cli.pixels != "" { pix = j.cli.pixels.clone() }
+    if j.cli.extra != "" { if opts != "" { opts.push(":") }; opts.push(j.cli.extra) }
+    let part = std.bytes.of_str(j.part(j.n))
+    let nb = std.bytes.of_str(name)
+    let pb = std.bytes.of_str(pix)
+    let ob = std.bytes.of_str(opts)
+    let w = even(f.w.to_f64() * j.cli.scale)
+    let h = even(f.h.to_f64() * j.cli.scale)
+    if j.cli.scale == 1.0 { w = f.w; h = f.h }
+    let e = Native.enc_open(part.view_of(), nb.view_of(), pb.view_of(), ob.view_of(), w.to_i32(), h.to_i32(), j.video.fps.to_i32() / j.cli.every.to_i32(), j.cli.threads.to_i32(), if glass { 1 } else { 0 })
+    if e < 0 { fail refused() }
+    j.enc = e
+}
+
+/// Sends the drawn frame on its way.
+fn Job.put(mut j: Job, mut f: Frame) needs { Native } fails { Refused } {
+    if j.cli.scale != 1.0 {
+        let w = even(f.w.to_f64() * j.cli.scale)
+        let h = even(f.h.to_f64() * j.cli.scale)
+        if j.small.len() == 0 { j.small.push(if f.alpha.len() > 0 { Frame.glass(w, h) } else { Frame.new(w, h) }) }
+        let g = Frame.new(2, 2)
+        std.mem.swap(mut g, mut j.small[0])
+        let soft: Vec<u8> = if f.alpha.len() > 0 { g.wipe(); halve_side(f.alpha.view_of(), f.w, f.h) } else { [] }
+        g.lay_picture(f.w, f.h, f.px.view_of(), f.alpha.view_of(), soft.view_of(), place(0, 0, w, h), edge_of(place(0, 0, w, h), 0.0), 255)
+        j.put_one(g)?
+        std.mem.swap(mut g, mut j.small[0])
+    } else { j.put_one(f)? }
+}
+
+fn Job.put_one(mut j: Job, f: Frame) needs { Native } fails { Refused } {
+    if j.cli.verb == "sequence" {
+        let kind = if j.cli.kind == "" { "png" } else { j.cli.kind.clone() }
+        let s = "${j.n}"
+        while s.len() < 6 { s = "0$s" }
+        write_still(f, "${j.cli.out}/$s.$kind", kind, j.cli.quality)?
+        return
+    }
+    let whole = f.alpha.len() > 0
+    if whole { let c = f.whole(); if Native.enc_frame(j.enc, c.view_of(), f.alpha.view_of(), j.n.to_i64()) < 0 { fail refused() } }
+    else if Native.enc_frame(j.enc, f.px.view_of(), f.alpha.view_of(), j.n.to_i64()) < 0 { fail refused() }
+}
+
+/// The colours of a see-through frame, no longer multiplied by its transparency.
+@overflow(wrap)
+fn Frame.whole(f: Frame) -> Vec<u8> {
+    let o = f.px.clone()
+    let n = f.w * f.h
+    for i in 0..n { let a = f.alpha[i].to_i32(); if a > 0 && a < 255 { o[i] = clamp8(16 + ((o[i].to_i32() - 16) * 255 + a / 2) / a) } }
+    let s = halve_side(f.alpha.view_of(), f.w, f.h)
+    for i in 0..n / 4 {
+        let a = s[i].to_i32()
+        if a > 0 && a < 255 { for p in 0..2u64 { let q = n + p * n / 4 + i; o[q] = clamp8(128 + (o[q].to_i32() - 128) * 255 / a) } }
+    }
+    o
+}
+
+/// Writes a frame as `png`, `jpeg` or `webp`.
+pub fn write_still(f: Frame, path: str, kind: str, quality: u64) needs { Native } fails { Refused } {
+    let p = std.bytes.of_str(path)
+    let k = std.bytes.of_str(kind)
+    let none: Vec<u8> = []
+    let mem: Vec<u8> = []
+    let px: Vec<u8> = if f.alpha.len() > 0 { f.whole() } else { [] }
+    let r = Native.still(p.view_of(), k.view_of(), if px.len() > 0 { px.view_of() } else { f.px.view_of() }, f.alpha.view_of(), f.w.to_i32(), f.h.to_i32(), quality.to_i32(), mut mem.items.slice_mut(0, 0))
+    if r < 0 { fail refused() }
+}

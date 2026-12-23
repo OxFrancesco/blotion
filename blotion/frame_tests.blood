@@ -1,5 +1,8 @@
 namespace blotion
 
+fn grey(w: u64, h: u64) -> Frame { let f = Frame.new(w, h); f.clear(Ink { y: 16, u: 128, v: 128 }); f }
+fn show(mut f: Frame, src: [u8], w: u64, h: u64, to: Place, look: Look) { f.lay_any(w, h, src, src[0..0], src[0..0], to, look) }
+
 test "white, black and red land on their video values" {
     assert ink(0xffffff) == Ink { y: 235, u: 128, v: 128 }
     assert ink(0x000000) == Ink { y: 16, u: 128, v: 128 }
@@ -9,46 +12,119 @@ test "white, black and red land on their video values" {
 test "footage at its own size comes through untouched" {
     let f = Frame.new(16, 16)
     let src: Vec<u8> = [(i * 7 % 251).to_u8() for i in 0..bytes_of(16, 16)]
-    let s = Scratch.new()
-    f.clip(src.view_of(), 16, 16, Place { x: 0.0, y: 0.0, w: 16.0, h: 16.0 }, Box { x: 0, y: 0, w: 16, h: 16 }, 0.0, mut s)
+    show(mut f, src.view_of(), 16, 16, place(0, 0, 16, 16), Look {})
     for i in 0..src.len() { assert f.px[i] == src[i] }
 }
 
 test "a flat clip stays flat at any zoom, and leaves the rest alone" {
-    let f = Frame.new(32, 32)
-    f.clear(Ink { y: 16, u: 128, v: 128 })
+    let f = grey(32, 32)
     let src: Vec<u8> = [90u8 for _ in 0..bytes_of(16, 16)]
-    let s = Scratch.new()
-    f.clip(src.view_of(), 16, 16, Place { x: 1.3, y: -4.7, w: 40.0, h: 40.0 }, Box { x: 8, y: 8, w: 16, h: 16 }, 0.0, mut s)
+    show(mut f, src.view_of(), 16, 16, Place { x: 1.3, y: -4.7, w: 40.0, h: 40.0 }, Look { inside: .Some(place(8, 8, 16, 16)) })
     assert f.px[8 * 32 + 8] == 90 && f.px[23 * 32 + 23] == 90
     assert f.px[7 * 32 + 8] == 16 && f.px[24 * 32 + 23] == 16
 }
 
 test "round corners show what was there" {
-    let f = Frame.new(32, 32)
-    f.clear(Ink { y: 16, u: 128, v: 128 })
+    let f = grey(32, 32)
     let src: Vec<u8> = [200u8 for _ in 0..bytes_of(16, 16)]
-    let s = Scratch.new()
-    f.clip(src.view_of(), 16, 16, Place { x: 0.0, y: 0.0, w: 32.0, h: 32.0 }, Box { x: 0, y: 0, w: 32, h: 32 }, 8.0, mut s)
+    show(mut f, src.view_of(), 16, 16, place(0, 0, 32, 32), Look { radius: 8.0 })
     assert f.px[0] == 16 && f.px[31] == 16 && f.px[31 * 32] == 16
     assert f.px[16 * 32 + 16] == 200 && f.px[16] == 200
 }
 
+test "half see-through footage lands halfway" {
+    let f = grey(16, 16)
+    let src: Vec<u8> = [216u8 for _ in 0..bytes_of(16, 16)]
+    show(mut f, src.view_of(), 16, 16, place(0, 0, 16, 16), Look { opacity: 0.5 })
+    assert f.px[5 * 16 + 5] >= 115 && f.px[5 * 16 + 5] <= 117
+}
+
 test "a stamp moved out of its box is gone" {
-    let f = Frame.new(16, 16)
-    f.clear(Ink { y: 16, u: 128, v: 128 })
-    let s = Stamp { w: 4, h: 4, mask: [255u8 for _ in 0..16u64] }
-    f.stamp(s, 4, 4, 4.0, ink(0xffffff))
-    assert f.px[4 * 16 + 4] == 16
-    f.stamp(s, 4, 4, 2.0, ink(0xffffff))
-    assert f.px[5 * 16 + 4] == 16 && f.px[6 * 16 + 4] == 235
+    let f = grey(16, 16)
+    let s = Stamp.of(4, 4, [255u8 for _ in 0..16u64])
+    let k = Look { inside: .Some(place(4, 4, 4, 4)) }
+    f.stamp(s, 4.0, 8.0, ink(0xffffff), k)
+    assert f.px[8 * 16 + 4] == 16
+    f.stamp(s, 4.0, 6.0, ink(0xffffff), k)
+    assert f.px[5 * 16 + 4] == 16 && f.px[6 * 16 + 4] == 235 && f.px[8 * 16 + 4] == 16
+}
+
+test "a stamp between two pixels covers half of each" {
+    let f = grey(16, 16)
+    let m: Vec<u8> = Vec.filled<u8>(64, 0u8)
+    for j in 2..6u64 { for i in 2..6u64 { m[j * 8 + i] = 255 } }
+    f.stamp(Stamp.of(8, 8, move m), 4.5, 4.0, ink(0xffffff), Look {})
+    assert f.px[8 * 16 + 6] > 120 && f.px[8 * 16 + 6] < 130
+    assert f.px[8 * 16 + 8] == 235
 }
 
 test "a rounded box fills its middle and spares its corners" {
-    let f = Frame.new(32, 32)
-    f.clear(Ink { y: 16, u: 128, v: 128 })
-    f.rect(Box { x: 4, y: 4, w: 24, h: 24 }, 8.0, ink(0xffffff), 1.0)
+    let f = grey(32, 32)
+    f.rect(place(4, 4, 24, 24), ink(0xffffff), Look { radius: 8.0 })
     assert f.px[16 * 32 + 16] == 235 && f.px[4 * 32 + 4] == 16 && f.px[4 * 32 + 16] == 235
-    f.rect(Box { x: 4, y: 4, w: 24, h: 24 }, 0.0, ink(0x000000), 0.5)
+    f.rect(place(4, 4, 24, 24), ink(0x000000), Look { opacity: 0.5 })
     assert f.px[16 * 32 + 16] > 120 && f.px[16 * 32 + 16] < 130
+}
+
+test "a box that ends between pixels is fainter there" {
+    let f = grey(16, 16)
+    f.rect(Place { x: 2.25, y: 2.0, w: 8.0, h: 8.0 }, ink(0xffffff), Look {})
+    assert f.px[5 * 16 + 1] == 16
+    assert f.px[5 * 16 + 2] > 175 && f.px[5 * 16 + 2] < 186
+    assert f.px[5 * 16 + 5] == 235
+    assert f.px[5 * 16 + 10] > 66 && f.px[5 * 16 + 10] < 76
+}
+
+test "a see-through frame laid over another gives the same as drawing on it" {
+    let a = grey(32, 32)
+    a.rect(place(0, 0, 32, 32), ink(0x3a7bdc), Look {})
+    let b = Frame.new(32, 32)
+    b.rect(place(0, 0, 32, 32), ink(0x3a7bdc), Look {})
+    a.rect(place(4, 4, 20, 20), ink(0xdc1f3a), Look { opacity: 0.6, radius: 6.0 })
+    let g = Frame.glass(32, 32)
+    g.rect(place(4, 4, 20, 20), ink(0xdc1f3a), Look { opacity: 0.6, radius: 6.0 })
+    let soft = halve_side(g.alpha.view_of(), 32, 32)
+    b.lay_any(32, 32, g.px.view_of(), g.alpha.view_of(), soft.view_of(), place(0, 0, 32, 32), Look {})
+    for i in 0..32u64 * 32 { assert std.i32.abs(a.px[i].to_i32() - b.px[i].to_i32()) <= 2 }
+}
+
+test "a quarter turn moves the top left to the top right" {
+    let f = grey(16, 16)
+    let src: Vec<u8> = Vec.filled<u8>(bytes_of(16, 16), 128u8)
+    for j in 0..16u64 { for i in 0..16u64 { src[j * 16 + i] = if i < 8 && j < 8 { 235 } else { 16 } } }
+    show(mut f, src.view_of(), 16, 16, place(0, 0, 16, 16), Look { matrix: .Some(Matrix {}.turn(90.0).around(8.0, 8.0)) })
+    assert f.px[3 * 16 + 12] == 235 && f.px[3 * 16 + 3] == 16 && f.px[12 * 16 + 12] == 16
+}
+
+test "multiply with white changes nothing and with black gives black" {
+    let f = Frame.new(16, 16)
+    f.clear(ink(0x3a7bdc))
+    let before = f.px[5 * 16 + 5].to_i32()
+    f.rect(place(0, 0, 16, 16), ink(0xffffff), Look { blend: .Multiply })
+    assert std.i32.abs(f.px[5 * 16 + 5].to_i32() - before) <= 1
+    f.rect(place(0, 0, 16, 16), ink(0), Look { blend: .Multiply })
+    assert f.px[5 * 16 + 5] <= 17
+}
+
+test "a dry run draws nothing, and the same picture leaves the same mark" {
+    let f = grey(16, 16)
+    f.plan = true
+    f.rect(place(0, 0, 8, 8), ink(0xffffff), Look {})
+    let a = f.mark
+    assert f.px[0] == 16
+    f.mark = 0
+    f.rect(place(0, 0, 8, 8), ink(0xffffff), Look {})
+    let b = f.mark
+    f.mark = 0
+    f.rect(place(0, 0, 8, 8), ink(0xdddddd), Look {})
+    assert b != f.mark && a != 0
+}
+
+test "a picture keeps its colour and its holes" {
+    let p: Vec<u8> = []
+    for i in 0..256u64 { let on: u8 = if i % 16 < 8 { 255 } else { 0 }; p.push(255); p.push(0); p.push(0); p.push(on) }
+    let f = grey(16, 16)
+    f.picture(Pic.of_rgba(16, 16, p.view_of()), place(0, 0, 16, 16), Look {})
+    assert std.i32.abs(f.px[5 * 16 + 3].to_i32() - ink(0xff0000).y.to_i32()) <= 1
+    assert f.px[5 * 16 + 12] == 16
 }

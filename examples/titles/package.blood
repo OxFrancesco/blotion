@@ -1,6 +1,6 @@
-/// Words and shapes, no footage. `titles info FONT` or `titles draw FROM TO FONT`.
+/// Words and shapes, no footage. `titles render OUT.mp4 -- FONT.ttf`.
 Package {
     name: "titles"
     entry: "titles.main"
-    deps: [Dep { name: "blotion" }, Dep { name: "ui", allow_ffi: true }, Dep { name: "motion" }]
+    deps: [Dep { name: "blotion", allow_ffi: true }, Dep { name: "motion" }]
 }

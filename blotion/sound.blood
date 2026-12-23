@@ -1,0 +1,96 @@
+namespace blotion
+
+/// Sound heard on one frame, noted on the dry run.
+struct Heard { n: u64, path: str, at: f64, volume: f64, rate: f64, filter: str }
+
+/// How a sound plays. `filter` is any ffmpeg audio filter, such as `lowpass=f=800`.
+pub struct Sound { pub volume: f64 = 1.0, pub rate: f64 = 1.0, pub filter: str = "" }
+
+/// Plays `path` on this frame, from `at` seconds into it. Call it on every frame it should be heard, and change the volume as you like.
+/// Remotion's `<Audio>`: following frames that carry on where the last one ended join into one sound.
+pub fn Frame.sound(mut f: Frame, path: str, at: f64, how: Sound) {
+    if !f.plan { return }
+    f.sounds.push(Heard { n: 0, path: path.clone(), at, volume: how.volume, rate: how.rate, filter: how.filter.clone() })
+}
+
+/// One uninterrupted piece of a sound, with a volume for every frame.
+struct Take { path: str, from: u64, at: f64, rate: f64, filter: str, volumes: Vec<f64>, open: bool }
+
+fn takes(all: Vec<Heard>, step: f64) -> Vec<Take> {
+    let out: Vec<Take> = []
+    let first_open: u64 = 0
+    for h in all {
+        let found = false
+        for i in first_open..out.len() {
+            let len = out[i].volumes.len()
+            if out[i].from + len != h.n || out[i].rate != h.rate || out[i].path != h.path || out[i].filter != h.filter { continue }
+            if std.f64.abs(out[i].at + len.to_f64() * step * h.rate - h.at) > 0.5 * step { continue }
+            out[i].volumes.push(h.volume)
+            found = true
+            break
+        }
+        if !found { out.push(Take { path: h.path.clone(), from: h.n, at: h.at, rate: h.rate, filter: h.filter.clone(), volumes: [h.volume], open: true }) }
+        while first_open < out.len() && out[first_open].from + out[first_open].volumes.len() + 1 < h.n { first_open += 1 }
+    }
+    out
+}
+
+/// ffmpeg's tempo filter takes 0.5 and up, so slower speeds go through it more than once.
+fn tempo(rate: f64) -> str {
+    if rate == 1.0 { return "" }
+    let s = ""
+    let r = rate
+    while r < 0.5 { s.push("atempo=0.5,"); r = r * 2.0 }
+    s.push("atempo=$r")
+    s
+}
+
+/// Every sound of the video as one stereo track at 48 kHz.
+fn mix_sounds(all: Vec<Heard>, track: str, frames: u64, every: u64, fps: f64) -> Vec<f32> needs { Native } fails { Refused } {
+    if all.len() == 0 && track == "" { return [] }
+    let per = 48000.0 / fps * every.to_f64()
+    let total = (frames.to_f64() * per + 0.5).to_u64()
+    let out: Vec<f32> = Vec.filled<f32>(total * 2, 0.0f32)
+    if track != "" { add_take(mut out, load_sound(track, "", 0.0, frames.to_f64() * every.to_f64() / fps)?.view_of(), 0, [1.0], total.to_f64()) }
+    for t in takes(all, every.to_f64() / fps) {
+        let loud = false
+        for v in t.volumes { if v > 0.0 { loud = true } }
+        if !loud { continue }
+        let f = tempo(t.rate)
+        if t.filter != "" { if f != "" { f.push(",") }; f.push(t.filter) }
+        let s = load_sound(t.path, f, t.at, t.volumes.len().to_f64() * every.to_f64() / fps * t.rate)?
+        add_take(mut out, s.view_of(), (t.from.to_f64() * per + 0.5).to_u64(), t.volumes.view_of(), per)
+    }
+    out
+}
+
+/// Adds a take, its volume gliding from frame to frame.
+fn add_take(mut out: Vec<f32>, s: [f32], from: u64, volumes: [f64], per: f64) {
+    let n = std.num.min(s.len / 2, out.len() / 2 - std.num.min(from, out.len() / 2))
+    n = std.num.min(n, (volumes.len.to_f64() * per + 0.5).to_u64())
+    let same = true
+    for v in volumes { if v != volumes[0] { same = false } }
+    let g = volumes[0].to_f32()
+    for i in 0..n {
+        if !same {
+            let x = i.to_f64() / per
+            let k = std.num.min(x.to_u64(), volumes.len - 1)
+            let m = std.num.min(k + 1, volumes.len - 1)
+            g = (volumes[k] + (volumes[m] - volumes[k]) * (x - k.to_f64())).to_f32()
+        }
+        out[(from + i) * 2] += s[i * 2] * g
+        out[(from + i) * 2 + 1] += s[i * 2 + 1] * g
+    }
+}
+
+/// A sound file as stereo samples at 48 kHz, left and right in turn. `seconds` below zero reads to the end. Remotion's `getAudioData`.
+pub fn load_sound(path: str, filter: str, from: f64, seconds: f64) -> Vec<f32> needs { Native } fails { Refused } {
+    let p = std.bytes.of_str(path)
+    let f = std.bytes.of_str(filter)
+    let h = Native.audio_open(p.view_of(), f.view_of(), if from > 0.0 { from } else { 0.0 }, seconds, 48000)
+    if h < 0 { fail refused() }
+    let n = Native.audio_len(h) * 2
+    let o: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    Native.audio_take(h, mut o.items.slice_mut(0, n))
+    o
+}

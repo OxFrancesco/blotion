@@ -1,0 +1,214 @@
+namespace blotion
+
+/// CSS `mix-blend-mode`.
+@derive(Copy, Eq)
+pub enum Blend { Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity, PlusLighter }
+
+fn Blend.tag(b: Blend) -> f64 {
+    match b { .Normal => 0.0, .Multiply => 1.0, .Screen => 2.0, .Overlay => 3.0, .Darken => 4.0, .Lighten => 5.0, .ColorDodge => 6.0, .ColorBurn => 7.0, .HardLight => 8.0, .SoftLight => 9.0, .Difference => 10.0, .Exclusion => 11.0, .Hue => 12.0, .Saturation => 13.0, .Color => 14.0, .Luminosity => 15.0, .PlusLighter => 16.0 }
+}
+
+@derive(Copy)
+struct Rgb { r: f32, g: f32, b: f32 }
+
+fn clip1(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+/// From video's Y, U and V.
+fn rgb_of(y: f32, u: f32, v: f32) -> Rgb {
+    let l = (y - 16.0) / 219.0
+    let cb = (u - 128.0) / 224.0
+    let cr = (v - 128.0) / 224.0
+    Rgb { r: clip1(l + 1.5748 * cr), g: clip1(l - 0.187324 * cb - 0.468124 * cr), b: clip1(l + 1.8556 * cb) }
+}
+fn Rgb.y(c: Rgb) -> f32 { 16.0 + 219.0 * (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) }
+fn Rgb.u(c: Rgb) -> f32 { 128.0 + 224.0 * (c.b - (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b)) / 1.8556 }
+fn Rgb.v(c: Rgb) -> f32 { 128.0 + 224.0 * (c.r - (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b)) / 1.5748 }
+fn Rgb.lum(c: Rgb) -> f32 { 0.3 * c.r + 0.59 * c.g + 0.11 * c.b }
+fn Rgb.sat(c: Rgb) -> f32 { std.num.max(c.r, std.num.max(c.g, c.b)) - std.num.min(c.r, std.num.min(c.g, c.b)) }
+
+fn Rgb.with_lum(c: Rgb, l: f32) -> Rgb {
+    let d = l - c.lum()
+    let o = Rgb { r: c.r + d, g: c.g + d, b: c.b + d }
+    let n = std.num.min(o.r, std.num.min(o.g, o.b))
+    let x = std.num.max(o.r, std.num.max(o.g, o.b))
+    if n < 0.0 { let k = l / (l - n); o = Rgb { r: l + (o.r - l) * k, g: l + (o.g - l) * k, b: l + (o.b - l) * k } }
+    if x > 1.0 { let k = (1.0 - l) / (x - l); o = Rgb { r: l + (o.r - l) * k, g: l + (o.g - l) * k, b: l + (o.b - l) * k } }
+    o
+}
+fn Rgb.with_sat(c: Rgb, s: f32) -> Rgb {
+    let n = std.num.min(c.r, std.num.min(c.g, c.b))
+    let d = c.sat()
+    if d <= 0.0 { return Rgb { r: 0.0, g: 0.0, b: 0.0 } }
+    Rgb { r: (c.r - n) * s / d, g: (c.g - n) * s / d, b: (c.b - n) * s / d }
+}
+
+fn one(m: Blend, b: f32, s: f32) -> f32 {
+    match m {
+        .Multiply => b * s,
+        .Screen => b + s - b * s,
+        .Overlay => if b <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) },
+        .Darken => std.num.min(b, s),
+        .Lighten => std.num.max(b, s),
+        .ColorDodge => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.num.min(1.0, b / (1.0 - s)) },
+        .ColorBurn => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.num.min(1.0, (1.0 - b) / s) },
+        .HardLight => if s <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) },
+        .SoftLight => {
+            if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else {
+                let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f32.sqrt(b) }
+                b + (2.0 * s - 1.0) * (d - b)
+            }
+        }
+        .Difference => std.f32.abs(b - s),
+        .Exclusion => b + s - 2.0 * b * s,
+        _ => s,
+    }
+}
+
+fn blend(m: Blend, b: Rgb, s: Rgb) -> Rgb {
+    match m {
+        .Hue => s.with_sat(b.sat()).with_lum(b.lum()),
+        .Saturation => b.with_sat(s.sat()).with_lum(b.lum()),
+        .Color => s.with_lum(b.lum()),
+        .Luminosity => b.with_lum(s.lum()),
+        _ => Rgb { r: one(m, b.r, s.r), g: one(m, b.g, s.g), b: one(m, b.b, s.b) },
+    }
+}
+
+/// What a warp reads from: a picture, or one colour with or without a mask.
+struct Tex { w: u64, h: u64, px: [u8], al: [u8], ah: [u8], c: Ink, flat: bool }
+
+/// Bilinear, in samples counted from the middle of the first.
+@overflow(wrap)
+fn peek(p: [u8], w: u64, h: u64, x: f32, y: f32) -> f32 {
+    let mx = (w - 1).to_f32()
+    let my = (h - 1).to_f32()
+    let cx = if x < 0.0 { 0.0 } else if x > mx { mx } else { x }
+    let cy = if y < 0.0 { 0.0 } else if y > my { my } else { y }
+    let ix = cx.to_u32().to_u64()
+    let iy = cy.to_u32().to_u64()
+    let fx = cx - ix.to_f32()
+    let fy = cy - iy.to_f32()
+    let a = iy * w + ix
+    let r = if ix + 1 < w { 1 } else { 0 }
+    let d = if iy + 1 < h { w } else { 0 }
+    let t = p[a].to_f32() * (1.0 - fx) + p[a + r].to_f32() * fx
+    let u = p[a + d].to_f32() * (1.0 - fx) + p[a + d + r].to_f32() * fx
+    t * (1.0 - fy) + u * fy
+}
+
+fn Frame.warp_flat(mut f: Frame, at: Place, c: Ink, look: Look) { let e = f.px.view_of()[0..0].to_vec(); f.warp(Tex { w: 4, h: 4, px: e.view_of(), al: e.view_of(), ah: e.view_of(), c, flat: true }, at, look) }
+fn Frame.warp_stamp(mut f: Frame, s: Stamp, at: Place, c: Ink, look: Look) { f.warp(Tex { w: s.w, h: s.h, px: s.mask.view_of()[0..0], al: s.mask.view_of(), ah: s.half.view_of(), c, flat: true }, at, look) }
+
+fn byte(x: f32) -> u8 { (x + 0.5).to_u8() }
+
+/// Any transform and any blend, two by two pixels at a time.
+@overflow(wrap)
+fn Frame.warp(mut f: Frame, t: Tex, to: Place, look: Look) {
+    let m = look.matrix ?? Matrix {}
+    let .Some(k) = m.back() else { return }
+    let op = unit(look.opacity).to_f32()
+    if op <= 0.0 || to.w <= 0.0 || to.h <= 0.0 { return }
+    let e = edge_of(to, look.radius)
+    let shown = look.inside
+    let cut = edge_of(shown ?? to, 0.0)
+    // The corners say which rows and columns can change.
+    let far = f.w.to_f64() + 1.0
+    let cs: [(f64, f64); 4] = [(to.x, to.y), (to.x + to.w, to.y), (to.x + to.w, to.y + to.h), (to.x, to.y + to.h)]
+    let (x0, y0, x1, y1) = (far, f.h.to_f64(), -1.0f64, -1.0f64)
+    let behind = false
+    for c in cs {
+        if m.g * c.0 + m.h * c.1 + m.i <= 0.01 { behind = true }
+        let (x, y) = m.at(c.0, c.1)
+        x0 = std.num.min(x0, x); y0 = std.num.min(y0, y); x1 = std.num.max(x1, x); y1 = std.num.max(y1, y)
+    }
+    if behind { x0 = 0.0; y0 = 0.0; x1 = far; y1 = f.h.to_f64() }
+    if shown is .Some(_) { x0 = std.num.max(x0, cut.x0); y0 = std.num.max(y0, cut.y0); x1 = std.num.min(x1, cut.x1); y1 = std.num.min(y1, cut.y1) }
+    let bx0 = (std.num.max(x0 - 1.0, 0.0)).to_u64() / 2
+    let by0 = (std.num.max(y0 - 1.0, 0.0)).to_u64() / 2
+    let bx1 = std.num.min(std.num.max(x1 + 3.0, 0.0).to_u64() / 2, f.w / 2)
+    let by1 = std.num.min(std.num.max(y1 + 3.0, 0.0).to_u64() / 2, f.h / 2)
+    let sx = t.w.to_f64() / to.w
+    let sy = t.h.to_f64() / to.h
+    let n = t.w * t.h
+    let (u0, v0) = (f.at_u(), f.at_v())
+    let plain = look.blend is .Normal
+    let glass = f.alpha.len() > 0
+    let w = f.w
+    let hw = f.w / 2
+    for by in by0..by1 {
+        for bx in bx0..bx1 {
+            let cov: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            let lx: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            let ly: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+            let any = false
+            for q in 0..4u64 {
+                let px = (bx * 2 + (q & 1)).to_f64() + 0.5
+                let py = (by * 2 + (q >> 1)).to_f64() + 0.5
+                let z = k.g * px + k.h * py + k.i
+                let x = (k.a * px + k.b * py + k.c) / z
+                let y = (k.d * px + k.e * py + k.f) / z
+                // How many source pixels one step on the frame crosses, for clean edges at any size.
+                let gx = std.f64.hypot((k.a - k.g * x) / z, (k.b - k.h * x) / z)
+                let gy = std.f64.hypot((k.d - k.g * y) / z, (k.e - k.h * y) / z)
+                let c = if e.r > 0.25 {
+                    let dx = std.num.max(e.x0 + e.r - x, x - e.x1 + e.r)
+                    let dy = std.num.max(e.y0 + e.r - y, y - e.y1 + e.r)
+                    if dx > 0.0 && dy > 0.0 { unit((e.r - std.f64.hypot(dx, dy)) / std.num.max(gx, gy) + 0.5) }
+                    else { unit((e.r - dx) / gx + 0.5) * unit((e.r - dy) / gy + 0.5) }
+                } else { unit(std.num.min(x - e.x0, e.x1 - x) / gx + 0.5) * unit(std.num.min(y - e.y0, e.y1 - y) / gy + 0.5) }
+                if c <= 0.0 { continue }
+                if shown is .Some(_) { c *= cut.at(bx * 2 + (q & 1), by * 2 + (q >> 1)).to_f64() / 255.0 }
+                any = true
+                cov[q] = c.to_f32() * op
+                lx[q] = ((x - to.x) * sx - 0.5).to_f32()
+                ly[q] = ((y - to.y) * sy - 0.5).to_f32()
+            }
+            if !any { continue }
+            let ci = by * hw + bx
+            let mx = (lx[0] + lx[2]) / 2.0
+            let my = (ly[0] + ly[2]) / 2.0
+            let cc = (cov[0] + cov[1] + cov[2] + cov[3]) / 4.0
+            if cov[0] == 0.0 || cov[2] == 0.0 {
+                // The block's own corner is outside, so read colour from a pixel that isn't.
+                for q in 0..4u64 { if cov[q] > 0.0 { mx = lx[q]; my = ly[q] } }
+            }
+            let hx = mx / 2.0
+            let hy = (my - 0.5) / 2.0
+            let ha: f32 = if t.ah.len > 0 { peek(t.ah, t.w / 2, t.h / 2, hx, hy) / 255.0 } else { 1.0 }
+            let su: f32 = if t.flat { 128.0 + (t.c.u.to_f32() - 128.0) * ha } else { peek(t.px[n..n * 5 / 4], t.w / 2, t.h / 2, hx, hy) }
+            let sv: f32 = if t.flat { 128.0 + (t.c.v.to_f32() - 128.0) * ha } else { peek(t.px[n * 5 / 4..n * 3 / 2], t.w / 2, t.h / 2, hx, hy) }
+            let du = f.px[u0 + ci].to_f32()
+            let dv = f.px[v0 + ci].to_f32()
+            let (tu, tv, tw) = (0.0f32, 0.0f32, 0.0f32)
+            for q in 0..4u64 {
+                if cov[q] <= 0.0 && plain { continue }
+                let i = (by * 2 + (q >> 1)) * w + bx * 2 + (q & 1)
+                let sa: f32 = if t.al.len > 0 { peek(t.al, t.w, t.h, lx[q], ly[q]) / 255.0 } else { 1.0 }
+                let a = sa * cov[q]
+                let l: f32 = if t.flat { 16.0 + (t.c.y.to_f32() - 16.0) * sa } else { peek(t.px[0..n], t.w, t.h, lx[q], ly[q]) }
+                let d = f.px[i].to_f32()
+                if plain { f.px[i] = byte(16.0 + (d - 16.0) * (1.0 - a) + (l - 16.0) * cov[q]) }
+                else {
+                    let ab: f32 = if glass { f.alpha[i].to_f32() / 255.0 } else { 1.0 }
+                    let un: f32 = if ab > 0.0 { 1.0 / ab } else { 0.0 }
+                    let b = rgb_of(16.0 + (d - 16.0) * un, 128.0 + (du - 128.0) * un, 128.0 + (dv - 128.0) * un)
+                    let us: f32 = if sa > 0.0 { 1.0 / sa } else { 0.0 }
+                    let uh: f32 = if ha > 0.0 { 1.0 / ha } else { 0.0 }
+                    let s = rgb_of(16.0 + (l - 16.0) * us, 128.0 + (su - 128.0) * uh, 128.0 + (sv - 128.0) * uh)
+                    let o = if look.blend is .PlusLighter { Rgb { r: std.num.min(1.0, b.r * ab + s.r * a), g: std.num.min(1.0, b.g * ab + s.g * a), b: std.num.min(1.0, b.b * ab + s.b * a) } } else {
+                        let x = blend(look.blend, b, s)
+                        let (i1, i2, i3) = (a * (1.0 - ab), ab * (1.0 - a), a * ab)
+                        Rgb { r: s.r * i1 + b.r * i2 + x.r * i3, g: s.g * i1 + b.g * i2 + x.g * i3, b: s.b * i1 + b.b * i2 + x.b * i3 }
+                    }
+                    f.px[i] = byte(o.y())
+                    tu += o.u(); tv += o.v(); tw += 1.0
+                }
+                if glass { f.alpha[i] = byte((f.alpha[i].to_f32() / 255.0 * (1.0 - a) + a) * 255.0) }
+            }
+            if plain {
+                f.px[u0 + ci] = byte(128.0 + (du - 128.0) * (1.0 - ha * cc) + (su - 128.0) * cc)
+                f.px[v0 + ci] = byte(128.0 + (dv - 128.0) * (1.0 - ha * cc) + (sv - 128.0) * cc)
+            } else if tw > 0.0 { f.px[u0 + ci] = byte(tu / tw); f.px[v0 + ci] = byte(tv / tw) }
+        }
+    }
+}

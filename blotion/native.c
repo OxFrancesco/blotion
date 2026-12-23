@@ -1,0 +1,765 @@
+// The part of Blotion that talks to other people's libraries: ffmpeg's for files, FreeType and HarfBuzz for type,
+// and the kernel for worker processes. Every picture and every decision is made in Blood.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <math.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <libavcodec/avcodec.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/display.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
+#include <libswscale/swscale.h>
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_OUTLINE_H
+#include FT_MULTIPLE_MASTERS_H
+#include <hb-ft.h>
+#include <hb.h>
+
+static _Thread_local char why[512];
+#define FAIL(...) do { snprintf(why, sizeof why, __VA_ARGS__); return -1; } while (0)
+#define P(h) ((void *)(intptr_t)(h))
+#define H(p) ((int64_t)(intptr_t)(p))
+
+static char *text_of(const uint8_t *s, size_t n) {
+  char *t = malloc(n + 1);
+  if (t) { memcpy(t, s, n); t[n] = 0; }
+  return t;
+}
+
+// Why the last call failed.
+uint64_t blot_why(uint8_t *out, size_t n) {
+  size_t k = strlen(why);
+  if (k > n) k = n;
+  memcpy(out, why, k);
+  return k;
+}
+
+// ---------------------------------------------------------------- reading video
+
+typedef struct {
+  AVFormatContext *f;
+  AVCodecContext *c;
+  AVPacket *pkt;
+  AVFrame *cur, *next;  // `cur` is on screen until `next` is due
+  struct SwsContext *sws;
+  AVFrame *conv;
+  int st, turn, alpha, have_cur, have_next, eof;
+  int64_t start;
+  double tb;
+} Video;
+
+static void video_free(Video *v) {
+  if (!v) return;
+  avcodec_free_context(&v->c);
+  avformat_close_input(&v->f);
+  av_packet_free(&v->pkt);
+  av_frame_free(&v->cur);
+  av_frame_free(&v->next);
+  av_frame_free(&v->conv);
+  sws_freeContext(v->sws);
+  free(v);
+}
+
+int64_t blot_video_open(const uint8_t *path, size_t n, int32_t threads) {
+  av_log_set_level(AV_LOG_FATAL);
+  char *p = text_of(path, n);
+  Video *v = calloc(1, sizeof *v);
+  const AVCodec *dec = NULL;
+  int e;
+  if ((e = avformat_open_input(&v->f, p, NULL, NULL)) < 0 || (e = avformat_find_stream_info(v->f, NULL)) < 0 ||
+      (e = av_find_best_stream(v->f, AVMEDIA_TYPE_VIDEO, -1, -1, &dec, 0)) < 0) {
+    snprintf(why, sizeof why, "cannot open video %.300s: %s", p, av_err2str(e));
+    free(p); video_free(v);
+    return -1;
+  }
+  v->st = e;
+  AVStream *s = v->f->streams[v->st];
+  // VP8 and VP9 carry transparency in a side stream that only libvpx reads.
+  AVDictionaryEntry *a = av_dict_get(s->metadata, "alpha_mode", NULL, 0);
+  if (a && a->value[0] == '1') {
+    const AVCodec *x = avcodec_find_decoder_by_name(s->codecpar->codec_id == AV_CODEC_ID_VP8 ? "libvpx" : "libvpx-vp9");
+    if (x) dec = x;
+  }
+  for (unsigned i = 0; i < v->f->nb_streams; i++) if ((int)i != v->st) v->f->streams[i]->discard = AVDISCARD_ALL;
+  v->c = avcodec_alloc_context3(dec);
+  avcodec_parameters_to_context(v->c, s->codecpar);
+  v->c->thread_count = threads > 0 ? threads : 1;
+  v->c->pkt_timebase = s->time_base;
+  if ((e = avcodec_open2(v->c, dec, NULL)) < 0) {
+    snprintf(why, sizeof why, "cannot decode %.300s: %s", p, av_err2str(e));
+    free(p); video_free(v);
+    return -1;
+  }
+  free(p);
+  const AVPacketSideData *m = av_packet_side_data_get(s->codecpar->coded_side_data, s->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+  if (m) v->turn = ((int)lround(-av_display_rotation_get((const int32_t *)m->data) / 90.0) % 4 + 4) % 4;
+  v->tb = av_q2d(s->time_base);
+  v->start = s->start_time == AV_NOPTS_VALUE ? 0 : s->start_time;
+  enum AVPixelFormat pf = (enum AVPixelFormat)s->codecpar->format;
+  const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(a && a->value[0] == '1' ? AV_PIX_FMT_YUVA420P : pf);
+  v->alpha = d && (d->flags & AV_PIX_FMT_FLAG_ALPHA) != 0;
+  v->pkt = av_packet_alloc(); v->cur = av_frame_alloc(); v->next = av_frame_alloc(); v->conv = av_frame_alloc();
+  return H(v);
+}
+
+// Width, height, has transparency, has sound, duration in microseconds, frames per second times 1000.
+int32_t blot_video_info(int64_t h, int64_t *out, size_t n) {
+  Video *v = P(h);
+  if (n < 6) return -1;
+  AVStream *s = v->f->streams[v->st];
+  int w = s->codecpar->width & ~1, g = s->codecpar->height & ~1;
+  out[0] = v->turn & 1 ? g : w;
+  out[1] = v->turn & 1 ? w : g;
+  out[2] = v->alpha;
+  out[3] = av_find_best_stream(v->f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0) >= 0;
+  out[4] = s->duration != AV_NOPTS_VALUE ? (int64_t)(s->duration * v->tb * 1e6) : v->f->duration == AV_NOPTS_VALUE ? 0 : v->f->duration;
+  AVRational r = av_guess_frame_rate(v->f, s, NULL);
+  out[5] = r.den ? (int64_t)(av_q2d(r) * 1000 + .5) : 0;
+  return 0;
+}
+
+static double when(Video *v, AVFrame *f) {
+  int64_t t = f->best_effort_timestamp == AV_NOPTS_VALUE ? f->pts : f->best_effort_timestamp;
+  return (t - v->start) * v->tb;
+}
+
+// The next picture out of the decoder, in the order they're shown.
+static int pull(Video *v, AVFrame *f) {
+  for (;;) {
+    int e = avcodec_receive_frame(v->c, f);
+    if (e == 0) return 1;
+    if (e != AVERROR(EAGAIN)) return 0;
+    for (;;) {
+      e = av_read_frame(v->f, v->pkt);
+      if (e < 0) { avcodec_send_packet(v->c, NULL); break; }
+      if (v->pkt->stream_index == v->st) { avcodec_send_packet(v->c, v->pkt); av_packet_unref(v->pkt); break; }
+      av_packet_unref(v->pkt);
+    }
+  }
+}
+
+// Seconds of the last keyframe at or before `t`, from the file's index. Below zero when the file has none.
+double blot_video_key(int64_t h, double t) {
+  Video *v = P(h);
+  AVStream *s = v->f->streams[v->st];
+  int i = av_index_search_timestamp(s, (int64_t)(t / v->tb) + v->start, AVSEEK_FLAG_BACKWARD);
+  if (i < 0) return -1;
+  const AVIndexEntry *x = avformat_index_get_entry(s, i);
+  return x ? (x->timestamp - v->start) * v->tb : -1;
+}
+
+static void turn_plane(uint8_t *d, const uint8_t *s, int stride, int w, int h, int turn) {
+  if (turn == 0) { for (int y = 0; y < h; y++) memcpy(d + (size_t)y * w, s + (ptrdiff_t)y * stride, w); return; }
+  if (turn == 2) { for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) d[(size_t)(h - 1 - y) * w + w - 1 - x] = s[(ptrdiff_t)y * stride + x]; return; }
+  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)  // turned pictures are h wide
+    d[turn == 1 ? (size_t)x * h + (h - 1 - y) : (size_t)(w - 1 - x) * h + y] = s[(ptrdiff_t)y * stride + x];
+}
+
+// Copies the picture on screen at `t` seconds as planar 4:2:0, BT.709, limited range, plus its transparency when there's room for it.
+// Returns 1 for a new picture, 0 when it's the same one as last time and nothing was copied.
+int32_t blot_video_frame(int64_t h, double t, uint8_t *px, size_t n, uint8_t *al, size_t an) {
+  Video *v = P(h);
+  const double slack = 1e-4;
+  int fresh = 0;
+  if (v->have_cur && t + slack < when(v, v->cur)) v->have_cur = v->have_next = 0, fresh = 2;
+  else if (v->have_next && t > when(v, v->next) + 1.0) {
+    double k = blot_video_key(h, t);
+    if (k > when(v, v->next)) v->have_cur = v->have_next = 0, fresh = 2;
+  } else if (!v->have_cur && !v->have_next && t > 0.5) fresh = 2;
+  if (fresh == 2) {
+    if (av_seek_frame(v->f, v->st, (int64_t)(t / v->tb) + v->start, AVSEEK_FLAG_BACKWARD) < 0) av_seek_frame(v->f, v->st, 0, AVSEEK_FLAG_BACKWARD);
+    avcodec_flush_buffers(v->c);
+    v->eof = 0;
+  }
+  if (!v->have_cur) {
+    if (!pull(v, v->cur)) FAIL("no picture at %.3f s", t);
+    v->have_cur = 1; fresh = 1; v->eof = 0;
+  }
+  while (!v->eof) {
+    if (!v->have_next) { if (!pull(v, v->next)) { v->eof = 1; break; } v->have_next = 1; }
+    if (when(v, v->next) > t + slack) break;
+    AVFrame *x = v->cur; v->cur = v->next; v->next = x;
+    av_frame_unref(v->next); v->have_next = 0; fresh = 1;
+  }
+  if (!fresh) return 0;
+  AVFrame *f = v->cur;
+  int w = v->c->width & ~1, g = v->c->height & ~1;
+  if (n < (size_t)w * g * 3 / 2) FAIL("no room for the picture");
+  int full = f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P;
+  int rgb = (av_pix_fmt_desc_get(f->format)->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+  int old = f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M || (f->colorspace == AVCOL_SPC_UNSPECIFIED && g < 720 && !rgb);
+  if ((f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVA420P) || full || old) {
+    enum AVPixelFormat to = v->alpha ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P;
+    if (!v->sws) {
+      v->sws = sws_getContext(f->width, f->height, f->format, w, g, to, SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INP, NULL, NULL, NULL);
+      if (!v->sws) FAIL("cannot convert this pixel format");
+      sws_setColorspaceDetails(v->sws, sws_getCoefficients(old ? SWS_CS_ITU601 : SWS_CS_ITU709), full || rgb, sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
+      v->conv->format = to; v->conv->width = w; v->conv->height = g;
+      av_frame_get_buffer(v->conv, 0);
+    }
+    sws_scale(v->sws, (const uint8_t *const *)f->data, f->linesize, 0, f->height, v->conv->data, v->conv->linesize);
+    f = v->conv;
+  }
+  size_t a = (size_t)w * g;
+  turn_plane(px, f->data[0], f->linesize[0], w, g, v->turn);
+  turn_plane(px + a, f->data[1], f->linesize[1], w / 2, g / 2, v->turn);
+  turn_plane(px + a + a / 4, f->data[2], f->linesize[2], w / 2, g / 2, v->turn);
+  if (v->alpha && an >= a) { if (f->data[3]) turn_plane(al, f->data[3], f->linesize[3], w, g, v->turn); else memset(al, 255, a); }
+  return 1;
+}
+
+void blot_video_close(int64_t h) { video_free(P(h)); }
+
+// ---------------------------------------------------------------- writing video
+
+typedef struct { AVCodecContext *c; AVFrame *f; AVPacket *p; struct SwsContext *sws; FILE *out; int w, h, alpha; } Enc;
+
+static void put_nothing(void *o, uint8_t *d) { (void)o; (void)d; }
+
+static int enc_flush(Enc *e) {
+  for (;;) {
+    int r = avcodec_receive_packet(e->c, e->p);
+    if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return 0;
+    if (r < 0) FAIL("encoding failed: %s", av_err2str(r));
+    int64_t m[4] = {e->p->pts, e->p->dts, e->p->flags, e->p->size};
+    if (fwrite(m, sizeof m, 1, e->out) != 1 || fwrite(e->p->data, 1, e->p->size, e->out) != (size_t)e->p->size) FAIL("cannot write the video: %s", strerror(errno));
+    av_packet_unref(e->p);
+  }
+}
+
+// Opens an encoder whose packets go to `part`, to be joined by `blot_join`. `opts` is ffmpeg's own `key=value:key=value`.
+int64_t blot_enc_open(const uint8_t *part, size_t pn, const uint8_t *codec, size_t cn, const uint8_t *pix, size_t xn, const uint8_t *opts, size_t on,
+                      int32_t w, int32_t h, int32_t fps, int32_t threads, int32_t alpha) {
+  av_log_set_level(AV_LOG_ERROR);
+  char *path = text_of(part, pn), *name = text_of(codec, cn), *pf = text_of(pix, xn), *o = text_of(opts, on);
+  Enc *e = calloc(1, sizeof *e);
+  const AVCodec *k = avcodec_find_encoder_by_name(name);
+  if (!k) FAIL("this ffmpeg has no encoder called %.60s", name);
+  e->w = w; e->h = h; e->alpha = alpha;
+  e->c = avcodec_alloc_context3(k);
+  e->c->width = w; e->c->height = h;
+  e->c->time_base = (AVRational){1, fps}; e->c->framerate = (AVRational){fps, 1};
+  e->c->pix_fmt = av_get_pix_fmt(pf);
+  if (e->c->pix_fmt == AV_PIX_FMT_NONE) FAIL("unknown pixel format %.60s", pf);
+  int rgb = (av_pix_fmt_desc_get(e->c->pix_fmt)->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+  e->c->colorspace = rgb ? AVCOL_SPC_RGB : AVCOL_SPC_BT709;
+  e->c->color_primaries = AVCOL_PRI_BT709; e->c->color_trc = AVCOL_TRC_BT709;
+  e->c->color_range = rgb ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+  e->c->thread_count = threads;
+  e->c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+  if (!strncmp(name, "prores", 6)) e->c->flags |= AV_CODEC_FLAG_BITEXACT;
+  AVDictionary *d = NULL;
+  av_dict_parse_string(&d, o, "=", ":", 0);
+  int r = avcodec_open2(e->c, k, &d);
+  if (r < 0) FAIL("the %.60s encoder refused its settings (%.200s): %s", name, o, av_err2str(r));
+  const AVDictionaryEntry *left = av_dict_get(d, "", NULL, AV_DICT_IGNORE_SUFFIX);
+  if (left) FAIL("the %.60s encoder has no option %.60s", name, left->key);
+  av_dict_free(&d);
+  e->f = av_frame_alloc(); e->p = av_packet_alloc();
+  e->f->format = e->c->pix_fmt; e->f->width = w; e->f->height = h;
+  e->f->colorspace = e->c->colorspace; e->f->color_range = e->c->color_range; e->f->color_primaries = e->c->color_primaries; e->f->color_trc = e->c->color_trc;
+  enum AVPixelFormat have = alpha ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P;
+  if (e->c->pix_fmt != have) {
+    e->sws = sws_getContext(w, h, have, w, h, e->c->pix_fmt, SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT, NULL, NULL, NULL);
+    if (!e->sws) FAIL("cannot turn pictures into %.60s", pf);
+    const int *m = sws_getCoefficients(SWS_CS_ITU709);
+    sws_setColorspaceDetails(e->sws, m, 0, m, rgb, 0, 1 << 16, 1 << 16);
+  }
+  if (!(e->out = fopen(path, "wb"))) FAIL("cannot write %.300s: %s", path, strerror(errno));
+  setvbuf(e->out, NULL, _IOFBF, 1 << 20);
+  int64_t m[10] = {k->id, w, h, e->c->pix_fmt, e->c->profile, e->c->level, e->c->extradata_size, fps, e->c->codec_tag, e->c->bits_per_coded_sample};
+  fwrite(m, sizeof m, 1, e->out);
+  if (e->c->extradata_size) fwrite(e->c->extradata, 1, e->c->extradata_size, e->out);
+  free(path); free(name); free(pf); free(o);
+  return H(e);
+}
+
+int32_t blot_enc_frame(int64_t h, const uint8_t *px, size_t n, const uint8_t *al, size_t an, int64_t pts) {
+  Enc *e = P(h);
+  size_t a = (size_t)e->w * e->h;
+  if (n < a * 3 / 2 || (e->alpha && an < a)) FAIL("the picture is too small");
+  uint8_t *d[4] = {(uint8_t *)px, (uint8_t *)px + a, (uint8_t *)px + a + a / 4, e->alpha ? (uint8_t *)al : NULL};
+  int ls[4] = {e->w, e->w / 2, e->w / 2, e->alpha ? e->w : 0};
+  AVFrame *f = e->f;
+  if (e->sws) {
+    // Encoders with frame threads keep a picture for a while, so each gets its own.
+    av_frame_unref(f);
+    f->format = e->c->pix_fmt; f->width = e->w; f->height = e->h;
+    f->colorspace = e->c->colorspace; f->color_range = e->c->color_range; f->color_primaries = e->c->color_primaries; f->color_trc = e->c->color_trc;
+    if (av_frame_get_buffer(f, 0) < 0) FAIL("out of memory");
+    sws_scale(e->sws, (const uint8_t *const *)d, ls, 0, e->h, f->data, f->linesize);
+  } else {
+    memcpy(f->data, d, sizeof d); memcpy(f->linesize, ls, sizeof ls);
+    // x264 and x265 copy the picture before they return. Everyone else is handed a copy by ffmpeg.
+    if (!strncmp(e->c->codec->name, "libx26", 6)) f->buf[0] = av_buffer_create(d[0], a * 3 / 2, put_nothing, NULL, AV_BUFFER_FLAG_READONLY);
+  }
+  f->pts = pts;
+  f->pict_type = AV_PICTURE_TYPE_NONE;
+  int r = avcodec_send_frame(e->c, f);
+  if (!e->sws) av_buffer_unref(&f->buf[0]);
+  if (r < 0) FAIL("encoding failed: %s", av_err2str(r));
+  return enc_flush(e);
+}
+
+int32_t blot_enc_close(int64_t h) {
+  Enc *e = P(h);
+  avcodec_send_frame(e->c, NULL);
+  int r = enc_flush(e);
+  if (fclose(e->out)) { snprintf(why, sizeof why, "cannot finish the video: %s", strerror(errno)); r = -1; }
+  avcodec_free_context(&e->c); av_frame_free(&e->f); av_packet_free(&e->p); sws_freeContext(e->sws); free(e);
+  return r;
+}
+
+// Joins parts (paths split by newlines, in order) and the sound into one file. `audio` is stereo floats at `rate`.
+int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn, const float *audio, size_t an, uint64_t samples, int32_t rate, const uint8_t *acodec, size_t kn, int64_t abits, const uint8_t *comment, size_t mn) {
+  if (an < samples * 2) FAIL("the sound is shorter than it says");
+  char *path = text_of(out, on), *list = text_of(parts, pn), *ac = text_of(acodec, kn), *note = text_of(comment, mn);
+  AVFormatContext *f = NULL;
+  int e = avformat_alloc_output_context2(&f, NULL, NULL, path);
+  if (e < 0) FAIL("cannot tell what kind of file %.300s should be", path);
+  AVStream *vs = NULL, *as = NULL;
+  AVCodecContext *a = NULL;
+  AVPacket *p = av_packet_alloc();
+  AVFrame *af = NULL;
+  size_t at = 0;
+  int64_t shift = 0, seen = 0, vend = 0;
+  int fps = 1;
+  if (*list) vs = avformat_new_stream(f, NULL);
+  if (samples) {
+    const AVCodec *k = avcodec_find_encoder_by_name(ac);
+    if (!k) FAIL("this ffmpeg has no encoder called %.60s", ac);
+    a = avcodec_alloc_context3(k);
+    a->sample_rate = rate; a->bit_rate = abits;
+    const enum AVSampleFormat *fm = NULL;
+    avcodec_get_supported_config(a, k, AV_CODEC_CONFIG_SAMPLE_FORMAT, 0, (const void **)&fm, NULL);
+    a->sample_fmt = fm ? fm[0] : AV_SAMPLE_FMT_FLTP;
+    av_channel_layout_default(&a->ch_layout, 2);
+    a->time_base = (AVRational){1, rate};
+    if (f->oformat->flags & AVFMT_GLOBALHEADER) a->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    a->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
+    if ((e = avcodec_open2(a, k, NULL)) < 0) FAIL("the sound encoder would not start: %s", av_err2str(e));
+    as = avformat_new_stream(f, NULL);
+    as->time_base = a->time_base;
+    avcodec_parameters_from_context(as->codecpar, a);
+    af = av_frame_alloc();
+  }
+  int open = 0;
+  char *save = NULL, *one = *list ? strtok_r(list, "\n", &save) : NULL;
+  do {
+    FILE *in = NULL;
+    int64_t m[10];
+    if (one) {
+      if (!(in = fopen(one, "rb")) || fread(m, sizeof m, 1, in) != 1) FAIL("a part of the video is missing: %.300s", one);
+      setvbuf(in, NULL, _IOFBF, 1 << 20);
+      uint8_t *x = av_mallocz(m[6] + AV_INPUT_BUFFER_PADDING_SIZE);
+      if (m[6] && fread(x, 1, m[6], in) != (size_t)m[6]) FAIL("a part of the video is cut short");
+      if (!open) {
+        AVCodecParameters *c = vs->codecpar;
+        c->codec_type = AVMEDIA_TYPE_VIDEO; c->codec_id = m[0]; c->width = m[1]; c->height = m[2]; c->format = m[3]; c->profile = m[4]; c->level = m[5];
+        c->codec_tag = av_codec_get_id(f->oformat->codec_tag, m[8]) == (enum AVCodecID)m[0] ? m[8] : 0;
+        if (c->codec_id == AV_CODEC_ID_HEVC) c->codec_tag = MKTAG('h', 'v', 'c', '1');
+        c->bits_per_coded_sample = m[9];
+        int rgb = (av_pix_fmt_desc_get(m[3])->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+        c->color_space = rgb ? AVCOL_SPC_RGB : AVCOL_SPC_BT709; c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_BT709; c->color_range = rgb ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+        c->extradata = x; c->extradata_size = m[6];
+        fps = m[7];
+        vs->time_base = (AVRational){1, fps}; vs->avg_frame_rate = vs->r_frame_rate = (AVRational){fps, 1};
+        if (strchr(av_get_pix_fmt_name(m[3]), 'a') && (c->codec_id == AV_CODEC_ID_VP9 || c->codec_id == AV_CODEC_ID_VP8)) av_dict_set(&vs->metadata, "alpha_mode", "1", 0);
+      } else av_free(x);
+    }
+    if (!open) {
+      if (*note) av_dict_set(&f->metadata, "comment", note, 0);
+      if (!(f->oformat->flags & AVFMT_NOFILE) && (e = avio_open(&f->pb, path, AVIO_FLAG_WRITE)) < 0) FAIL("cannot write %.300s: %s", path, av_err2str(e));
+      AVDictionary *d = NULL;
+      if (!strcmp(f->oformat->name, "mp4") || !strcmp(f->oformat->name, "mov")) av_dict_set(&d, "movflags", "+faststart", 0);
+      if ((e = avformat_write_header(f, &d)) < 0) FAIL("%.300s can't hold this video: %s", path, av_err2str(e));
+      av_dict_free(&d);
+      open = 1;
+    }
+    for (;;) {
+      int64_t q[4];
+      int got = in && fread(q, sizeof q, 1, in) == 1;
+      double vt = got ? (double)(q[1] + shift) / fps : in ? (double)vend / fps : 1e18;
+      // Sound goes in just ahead of the pictures it belongs to.
+      while (a && at < samples && (double)at / rate <= vt + .5) {
+        int want = a->frame_size ? a->frame_size : 1024;
+        size_t left = samples - at;
+        av_frame_unref(af);
+        af->nb_samples = left < (size_t)want ? (int)left : want; af->format = a->sample_fmt; af->sample_rate = rate;
+        av_channel_layout_copy(&af->ch_layout, &a->ch_layout);
+        av_frame_get_buffer(af, 0);
+        for (int i = 0; i < af->nb_samples; i++) for (int c = 0; c < 2; c++) {
+          float s = audio[(at + i) * 2 + c];
+          s = s > 1 ? 1 : s < -1 ? -1 : s;
+          switch (a->sample_fmt) {
+            case AV_SAMPLE_FMT_FLTP: ((float *)af->data[c])[i] = s; break;
+            case AV_SAMPLE_FMT_FLT: ((float *)af->data[0])[i * 2 + c] = s; break;
+            case AV_SAMPLE_FMT_S16: ((int16_t *)af->data[0])[i * 2 + c] = lrintf(s * 32767); break;
+            case AV_SAMPLE_FMT_S16P: ((int16_t *)af->data[c])[i] = lrintf(s * 32767); break;
+            case AV_SAMPLE_FMT_S32: ((int32_t *)af->data[0])[i * 2 + c] = (int32_t)lrint(s * 2147483647.0); break;
+            case AV_SAMPLE_FMT_S32P: ((int32_t *)af->data[c])[i] = (int32_t)lrint(s * 2147483647.0); break;
+            default: FAIL("the sound encoder wants an unusual format");
+          }
+        }
+        af->pts = at; at += af->nb_samples;
+        if (avcodec_send_frame(a, af) < 0) FAIL("the sound could not be encoded");
+        if (at >= samples) avcodec_send_frame(a, NULL);
+        while (avcodec_receive_packet(a, p) == 0) {
+          p->stream_index = as->index;
+          av_packet_rescale_ts(p, a->time_base, as->time_base);
+          if ((e = av_interleaved_write_frame(f, p)) < 0) FAIL("cannot write the sound: %s", av_err2str(e));
+        }
+      }
+      if (!got) break;
+      if (av_new_packet(p, q[3]) < 0 || fread(p->data, 1, q[3], in) != (size_t)q[3]) FAIL("a part of the video is cut short");
+      p->pts = q[0]; p->dts = q[1]; p->flags = q[2]; p->duration = 1; p->stream_index = vs->index;
+      if (q[0] + 1 > vend) vend = q[0] + 1;
+      av_packet_rescale_ts(p, (AVRational){1, fps}, vs->time_base);
+      if ((e = av_interleaved_write_frame(f, p)) < 0) FAIL("cannot write the video: %s", av_err2str(e));
+      seen++;
+    }
+    if (in) fclose(in);
+    one = one ? strtok_r(NULL, "\n", &save) : NULL;
+  } while (one);
+  if ((e = av_write_trailer(f)) < 0) FAIL("cannot finish %.300s: %s", path, av_err2str(e));
+  if (f->pb) avio_closep(&f->pb);
+  avformat_free_context(f); av_packet_free(&p); av_frame_free(&af); avcodec_free_context(&a);
+  free(path); free(list); free(ac); free(note);
+  return seen;
+}
+
+// Writes one picture as PNG, JPEG or WebP, by the file's ending. Returns the bytes written into `mem` when there's no path.
+int64_t blot_still(const uint8_t *path, size_t pn, const uint8_t *kind, size_t kn, const uint8_t *px, size_t n, const uint8_t *al, size_t an, int32_t w, int32_t h, int32_t quality, uint8_t *mem, size_t cap) {
+  char *p = text_of(path, pn), *k = text_of(kind, kn);
+  int jpg = !strcmp(k, "jpeg") || !strcmp(k, "jpg"), webp = !strcmp(k, "webp");
+  int alpha = an > 0 && !jpg;
+  const AVCodec *c = avcodec_find_encoder_by_name(jpg ? "mjpeg" : webp ? "libwebp" : "png");
+  if (!c) FAIL("this ffmpeg can't write %.20s", k);
+  AVCodecContext *x = avcodec_alloc_context3(c);
+  x->width = w; x->height = h; x->time_base = (AVRational){1, 1};
+  x->pix_fmt = jpg ? AV_PIX_FMT_YUVJ420P : webp ? (alpha ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P) : alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24;
+  x->thread_count = 1;
+  if (jpg) { x->flags |= AV_CODEC_FLAG_QSCALE; x->global_quality = FF_QP2LAMBDA * (quality >= 100 ? 1 : 1 + (100 - quality) * 30 / 100); x->color_range = AVCOL_RANGE_JPEG; }
+  if (webp) av_opt_set_double(x->priv_data, "quality", quality, 0);
+  if (!jpg && !webp) x->compression_level = 3;
+  int e = avcodec_open2(x, c, NULL);
+  if (e < 0) FAIL("cannot write %.20s: %s", k, av_err2str(e));
+  AVFrame *f = av_frame_alloc();
+  f->format = x->pix_fmt; f->width = w; f->height = h;
+  if (jpg) f->quality = x->global_quality;
+  av_frame_get_buffer(f, 0);
+  enum AVPixelFormat have = alpha ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P;
+  struct SwsContext *s = sws_getContext(w, h, have, w, h, x->pix_fmt, SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT, NULL, NULL, NULL);
+  const int *m = sws_getCoefficients(SWS_CS_ITU709), *old = sws_getCoefficients(SWS_CS_ITU601);
+  // JPEG and WebP readers assume the older colour matrix.
+  sws_setColorspaceDetails(s, m, 0, jpg || webp ? old : m, !webp, 0, 1 << 16, 1 << 16);
+  size_t a = (size_t)w * h;
+  const uint8_t *d[4] = {px, px + a, px + a + a / 4, alpha ? al : NULL};
+  int ls[4] = {w, w / 2, w / 2, alpha ? w : 0};
+  if (n < a * 3 / 2) FAIL("the picture is too small");
+  sws_scale(s, d, ls, 0, h, f->data, f->linesize);
+  AVPacket *q = av_packet_alloc();
+  if ((e = avcodec_send_frame(x, f)) < 0 || (e = avcodec_send_frame(x, NULL)) < 0 || (e = avcodec_receive_packet(x, q)) < 0) FAIL("cannot write %.20s: %s", k, av_err2str(e));
+  int64_t size = q->size;
+  if (*p) {
+    FILE *o = fopen(p, "wb");
+    if (!o || fwrite(q->data, 1, size, o) != (size_t)size || fclose(o)) FAIL("cannot write %.300s: %s", p, strerror(errno));
+  } else if ((size_t)size > cap) FAIL("the picture doesn't fit");
+  else memcpy(mem, q->data, size);
+  av_packet_free(&q); av_frame_free(&f); avcodec_free_context(&x); sws_freeContext(s); free(p); free(k);
+  return size;
+}
+
+// ---------------------------------------------------------------- reading sound
+
+typedef struct { float *s; size_t n, cap; } Sound;
+
+static int sink_all(AVFilterContext *sink, AVFrame *o, Sound *out) {
+  int e;
+  while ((e = av_buffersink_get_frame(sink, o)) >= 0) {
+    size_t k = (size_t)o->nb_samples * 2;
+    if (out->n + k > out->cap) { out->cap = (out->n + k) * 2; out->s = realloc(out->s, out->cap * sizeof(float)); if (!out->s) return -1; }
+    memcpy(out->s + out->n, o->data[0], k * sizeof(float));
+    out->n += k;
+    av_frame_unref(o);
+  }
+  return e == AVERROR(EAGAIN) || e == AVERROR_EOF ? 0 : e;
+}
+
+// Reads sound from `from` for `len` seconds (all of it when below zero) as stereo floats at `rate`, through ffmpeg's `filter` when it isn't empty.
+int64_t blot_audio_open(const uint8_t *path, size_t n, const uint8_t *filter, size_t fn, double from, double len, int32_t rate) {
+  av_log_set_level(AV_LOG_FATAL);
+  char *p = text_of(path, n), *fl = text_of(filter, fn);
+  AVFormatContext *f = NULL;
+  const AVCodec *d = NULL;
+  int e, st;
+  if ((e = avformat_open_input(&f, p, NULL, NULL)) < 0 || (e = avformat_find_stream_info(f, NULL)) < 0) FAIL("cannot open sound %.300s: %s", p, av_err2str(e));
+  if ((st = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, &d, 0)) < 0) { avformat_close_input(&f); FAIL("%.300s has no sound", p); }
+  for (unsigned i = 0; i < f->nb_streams; i++) if ((int)i != st) f->streams[i]->discard = AVDISCARD_ALL;
+  AVStream *s = f->streams[st];
+  AVCodecContext *c = avcodec_alloc_context3(d);
+  avcodec_parameters_to_context(c, s->codecpar);
+  c->pkt_timebase = s->time_base;
+  if ((e = avcodec_open2(c, d, NULL)) < 0) FAIL("cannot decode sound %.300s: %s", p, av_err2str(e));
+  if (from > 1) av_seek_frame(f, st, (int64_t)((from - .5) / av_q2d(s->time_base)) + (s->start_time == AV_NOPTS_VALUE ? 0 : s->start_time), AVSEEK_FLAG_BACKWARD);
+  AVFilterGraph *g = avfilter_graph_alloc();
+  g->nb_threads = 1;
+  AVFilterContext *src = NULL, *sink = NULL;
+  char lay[128], arg[512], chain[1400], cut[128] = "";
+  if (c->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) av_channel_layout_default(&c->ch_layout, c->ch_layout.nb_channels);
+  av_channel_layout_describe(&c->ch_layout, lay, sizeof lay);
+  snprintf(arg, sizeof arg, "time_base=1/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s", c->sample_rate, c->sample_rate, av_get_sample_fmt_name(c->sample_fmt), lay);
+  if (len >= 0) snprintf(cut, sizeof cut, ":duration=%.6f", len);
+  // A file whose sound starts late keeps its silence, so times stay true.
+  snprintf(chain, sizeof chain, "aresample=async=1:first_pts=0,atrim=start=%.6f%s,asetpts=PTS-STARTPTS%s%s,aresample=%d,aformat=sample_fmts=flt:channel_layouts=stereo", from, cut, *fl ? "," : "", fl, rate);
+  if (from > 1) snprintf(chain, sizeof chain, "atrim=start=%.6f%s,asetpts=PTS-STARTPTS%s%s,aresample=%d,aformat=sample_fmts=flt:channel_layouts=stereo", from, cut, *fl ? "," : "", fl, rate);
+  if (avfilter_graph_create_filter(&src, avfilter_get_by_name("abuffer"), "in", arg, NULL, g) < 0 || avfilter_graph_create_filter(&sink, avfilter_get_by_name("abuffersink"), "out", NULL, NULL, g) < 0) FAIL("cannot set up the sound");
+  AVFilterInOut *in = avfilter_inout_alloc(), *ou = avfilter_inout_alloc();
+  ou->name = av_strdup("in"); ou->filter_ctx = src; in->name = av_strdup("out"); in->filter_ctx = sink;
+  if ((e = avfilter_graph_parse_ptr(g, chain, &in, &ou, NULL)) < 0 || (e = avfilter_graph_config(g, NULL)) < 0) FAIL("ffmpeg refused the sound filter %.200s: %s", fl, av_err2str(e));
+  AVPacket *pk = av_packet_alloc();
+  AVFrame *a = av_frame_alloc(), *o = av_frame_alloc();
+  Sound *out = calloc(1, sizeof *out);
+  double base = s->start_time == AV_NOPTS_VALUE ? 0 : s->start_time * av_q2d(s->time_base);
+  if (f->start_time != AV_NOPTS_VALUE && f->start_time / 1e6 < base) base = f->start_time / 1e6;
+  int done = 0;
+  while (!done) {
+    e = av_read_frame(f, pk);
+    if (e >= 0 && pk->stream_index != st) { av_packet_unref(pk); continue; }
+    avcodec_send_packet(c, e < 0 ? NULL : pk);
+    av_packet_unref(pk);
+    while (avcodec_receive_frame(c, a) == 0) {
+      double t = a->best_effort_timestamp == AV_NOPTS_VALUE ? 0 : a->best_effort_timestamp * av_q2d(s->time_base) - base;
+      a->pts = llround(t * c->sample_rate);
+      if (len >= 0 && t > from + len + 1) done = 1;
+      if (av_buffersrc_add_frame(src, a) < 0) { done = 1; break; }
+      if (sink_all(sink, o, out) < 0) { done = 1; break; }
+    }
+    if (e < 0) done = 1;
+  }
+  if (av_buffersrc_add_frame(src, NULL) >= 0) sink_all(sink, o, out);
+  av_packet_free(&pk); av_frame_free(&a); av_frame_free(&o);
+  avfilter_graph_free(&g); avcodec_free_context(&c); avformat_close_input(&f);
+  avfilter_inout_free(&in); avfilter_inout_free(&ou);
+  free(p); free(fl);
+  return H(out);
+}
+
+uint64_t blot_audio_len(int64_t h) { return ((Sound *)P(h))->n / 2; }
+
+void blot_audio_take(int64_t h, float *out, size_t n) {
+  Sound *s = P(h);
+  memcpy(out, s->s, (n < s->n ? n : s->n) * sizeof(float));
+  free(s->s); free(s);
+}
+
+// ---------------------------------------------------------------- type
+
+static FT_Library ft;
+typedef struct { FT_Face face; hb_font_t *hb; double size, weight; } Face;
+
+int64_t blot_font_open(const uint8_t *path, size_t n) {
+  if (!ft && FT_Init_FreeType(&ft)) FAIL("FreeType would not start");
+  char *p = text_of(path, n);
+  Face *f = calloc(1, sizeof *f);
+  if (FT_New_Face(ft, p, 0, &f->face)) FAIL("cannot open font %.300s", p);
+  free(p);
+  f->hb = hb_ft_font_create_referenced(f->face);
+  hb_ft_font_set_load_flags(f->hb, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP);
+  return H(f);
+}
+
+// Size in pixels, and a weight for fonts that hold a range of them.
+static void face_set(Face *f, double size, double weight) {
+  if (f->size == size && f->weight == weight) return;
+  if (FT_IS_SCALABLE(f->face)) FT_Set_Char_Size(f->face, 0, (FT_F26Dot6)lround(size * 64), 72, 72);
+  FT_MM_Var *mm = NULL;
+  if (weight > 0 && FT_HAS_MULTIPLE_MASTERS(f->face) && !FT_Get_MM_Var(f->face, &mm)) {
+    FT_Fixed at[16];
+    for (FT_UInt i = 0; i < mm->num_axis && i < 16; i++) {
+      FT_Var_Axis *x = &mm->axis[i];
+      at[i] = x->def;
+      double v = x->tag == FT_MAKE_TAG('w', 'g', 'h', 't') ? weight : x->tag == FT_MAKE_TAG('o', 'p', 's', 'z') ? size : x->def / 65536.0;
+      FT_Fixed w = (FT_Fixed)(v * 65536);
+      at[i] = w < x->minimum ? x->minimum : w > x->maximum ? x->maximum : w;
+    }
+    FT_Set_Var_Design_Coordinates(f->face, mm->num_axis, at);
+    FT_Done_MM_Var(ft, mm);
+  }
+  hb_ft_font_changed(f->hb);
+  f->size = size; f->weight = weight;
+}
+
+// Ascent and descent in pixels.
+int32_t blot_font_box(int64_t h, double size, double weight, double *out, size_t n) {
+  Face *f = P(h);
+  if (n < 3) return -1;
+  face_set(f, size, weight);
+  double k = f->face->units_per_EM ? size / f->face->units_per_EM : 0;
+  out[0] = f->face->ascender * k; out[1] = -f->face->descender * k; out[2] = f->face->height * k;
+  return 0;
+}
+
+// Shapes a line. For every glyph: its number, x, y and the byte of the text it came from. Returns how many, and the line's width in the last slot.
+int64_t blot_shape(int64_t h, double size, double weight, double tracking, const uint8_t *s, size_t n, double *out, size_t cap) {
+  Face *f = P(h);
+  face_set(f, size, weight);
+  hb_buffer_t *b = hb_buffer_create();
+  hb_buffer_add_utf8(b, (const char *)s, (int)n, 0, (int)n);
+  hb_buffer_guess_segment_properties(b);
+  // CSS turns ligatures off when letters are spaced.
+  hb_feature_t off[2] = {{HB_TAG('l', 'i', 'g', 'a'), 0, 0, (unsigned)-1}, {HB_TAG('c', 'l', 'i', 'g'), 0, 0, (unsigned)-1}};
+  hb_shape(f->hb, b, off, tracking != 0 ? 2 : 0);
+  unsigned k = 0;
+  hb_glyph_info_t *g = hb_buffer_get_glyph_infos(b, &k);
+  hb_glyph_position_t *p = hb_buffer_get_glyph_positions(b, &k);
+  if (cap < (size_t)k * 4 + 1) { hb_buffer_destroy(b); FAIL("the line is too long"); }
+  double x = 0;
+  for (unsigned i = 0; i < k; i++) {
+    out[i * 4] = g[i].codepoint;
+    out[i * 4 + 1] = x + p[i].x_offset / 64.0;
+    out[i * 4 + 2] = -p[i].y_offset / 64.0;
+    out[i * 4 + 3] = g[i].cluster;
+    x += p[i].x_advance / 64.0;
+    if (i + 1 == k || g[i + 1].cluster != g[i].cluster) x += tracking;
+  }
+  out[cap - 1] = x;
+  hb_buffer_destroy(b);
+  return k;
+}
+
+// Adds one glyph's coverage to a mask, its origin at (x, y).
+int32_t blot_glyph(int64_t h, double size, double weight, uint32_t glyph, double x, double y, uint8_t *mask, size_t n, uint32_t w, uint32_t hh) {
+  Face *f = P(h);
+  face_set(f, size, weight);
+  if ((size_t)w * hh > n || FT_Load_Glyph(f->face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)) return -1;
+  if (f->face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) return -1;
+  FT_Outline *o = &f->face->glyph->outline;
+  double fx = floor(x), fy = floor(y);
+  FT_Outline_Translate(o, lround((x - fx) * 64), -lround((y - fy) * 64));
+  if (FT_Render_Glyph(f->face->glyph, FT_RENDER_MODE_NORMAL)) return -1;
+  FT_Bitmap *b = &f->face->glyph->bitmap;
+  int left = (int)fx + f->face->glyph->bitmap_left, top = (int)fy - f->face->glyph->bitmap_top;
+  for (int j = 0; j < (int)b->rows; j++) {
+    int r = top + j;
+    if (r < 0 || r >= (int)hh) continue;
+    for (int i = 0; i < (int)b->width; i++) {
+      int c = left + i;
+      if (c < 0 || c >= (int)w) continue;
+      unsigned v = mask[(size_t)r * w + c] + b->buffer[j * b->pitch + i];
+      mask[(size_t)r * w + c] = v > 255 ? 255 : v;
+    }
+  }
+  return 0;
+}
+
+typedef struct { double *d; size_t n, cap; double x, y; int over; } Pen;
+static void pen(Pen *p, int k, const FT_Vector *a, const FT_Vector *b, const FT_Vector *c) {
+  if (p->n + 7 > p->cap) { p->over = 1; return; }
+  double *d = p->d + p->n;
+  const FT_Vector *v[3] = {a, b, c};
+  d[0] = k;
+  for (int i = 0; i < 3; i++) { d[1 + i * 2] = v[i] ? p->x + v[i]->x / 64.0 : 0; d[2 + i * 2] = v[i] ? p->y - v[i]->y / 64.0 : 0; }
+  p->n += 7;
+}
+static int pen_m(const FT_Vector *a, void *u) { pen(u, 0, a, 0, 0); return 0; }
+static int pen_l(const FT_Vector *a, void *u) { pen(u, 1, a, 0, 0); return 0; }
+static int pen_q(const FT_Vector *a, const FT_Vector *b, void *u) { pen(u, 2, a, b, 0); return 0; }
+static int pen_c(const FT_Vector *a, const FT_Vector *b, const FT_Vector *c, void *u) { pen(u, 3, a, b, c); return 0; }
+
+// A glyph's outline as steps of seven numbers: move 0, line 1, quad 2 or cubic 3, then up to three points.
+int64_t blot_outline(int64_t h, double size, double weight, uint32_t glyph, double x, double y, double *out, size_t cap) {
+  Face *f = P(h);
+  face_set(f, size, weight);
+  if (FT_Load_Glyph(f->face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) || f->face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) return 0;
+  FT_Outline_Funcs fn = {pen_m, pen_l, pen_q, pen_c, 0, 0};
+  Pen p = {out, 0, cap, x, y, 0};
+  FT_Outline_Decompose(&f->face->glyph->outline, &fn, &p);
+  if (p.over) FAIL("the outline is too long");
+  return p.n / 7;
+}
+
+// A colour glyph, such as an emoji, as straight RGBA at the size the font holds. Writes width, height, left and top into `dim`.
+int64_t blot_emoji(int64_t h, uint32_t glyph, uint8_t *out, size_t cap, int32_t *dim, size_t dn) {
+  Face *f = P(h);
+  if (dn < 5) return -1;
+  if (FT_HAS_FIXED_SIZES(f->face)) FT_Select_Size(f->face, f->face->num_fixed_sizes - 1); else FT_Set_Pixel_Sizes(f->face, 0, 128);
+  f->size = -1;
+  if (FT_Load_Glyph(f->face, glyph, FT_LOAD_COLOR | FT_LOAD_RENDER)) FAIL("the font can't draw this emoji");
+  FT_GlyphSlot g = f->face->glyph;
+  if (g->bitmap.pixel_mode != FT_PIXEL_MODE_BGRA) FAIL("this font has no colour");
+  size_t w = g->bitmap.width, r = g->bitmap.rows;
+  if (w * r * 4 > cap) FAIL("the emoji is too large");
+  for (size_t j = 0; j < r; j++) for (size_t i = 0; i < w; i++) {
+    const uint8_t *s = g->bitmap.buffer + j * g->bitmap.pitch + i * 4;
+    uint8_t *d = out + (j * w + i) * 4;
+    unsigned a = s[3];
+    for (int c = 0; c < 3; c++) d[c] = a ? (s[2 - c] * 255 + a / 2) / a : 0;
+    d[3] = a;
+  }
+  dim[0] = w; dim[1] = r; dim[2] = g->bitmap_left; dim[3] = g->bitmap_top; dim[4] = f->face->size->metrics.y_ppem;
+  return w * r * 4;
+}
+
+// ---------------------------------------------------------------- workers
+
+// Counters that parent and children share.
+int64_t blot_shared(void) {
+  int64_t *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (m == MAP_FAILED) FAIL("no shared memory: %s", strerror(errno));
+  return H(m);
+}
+int64_t blot_add(int64_t h, uint32_t slot, int64_t by) { return slot < 512 ? __atomic_fetch_add((int64_t *)P(h) + slot, by, __ATOMIC_SEQ_CST) : -1; }
+
+// 0 in the child. A child dies with its parent.
+int64_t blot_fork(void) {
+  fflush(NULL);
+  pid_t me = getpid(), p = fork();
+  if (p < 0) FAIL("no worker process: %s", strerror(errno));
+  if (p == 0) { prctl(PR_SET_PDEATHSIG, SIGTERM); if (getppid() != me) _exit(1); }
+  return p;
+}
+void blot_leave(int32_t code) { fflush(NULL); _exit(code); }
+
+// Waits for every worker. The number that failed.
+int32_t blot_gather(void) {
+  int s, bad = 0;
+  pid_t p;
+  while ((p = waitpid(-1, &s, 0)) > 0 || errno == EINTR) if (p > 0 && !(WIFEXITED(s) && WEXITSTATUS(s) == 0)) bad++;
+  return bad;
+}
+
+uint32_t blot_cores(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? n : 1; }
+int32_t blot_tty(void) { return isatty(2); }
+
+// A new directory for the parts, next to the output so nothing big lands in memory.
+int64_t blot_workdir(const uint8_t *near, size_t n, uint8_t *out, size_t cap) {
+  char *p = text_of(near, n), *cut = strrchr(p, '/'), t[600];
+  if (cut) *cut = 0;
+  snprintf(t, sizeof t, "%.500s/.blotion.XXXXXX", cut ? (*p ? p : "/") : ".");
+  free(p);
+  if (!mkdtemp(t)) FAIL("cannot make %.300s: %s", t, strerror(errno));
+  size_t k = strlen(t);
+  if (k > cap) FAIL("the path is too long");
+  memcpy(out, t, k);
+  return k;
+}
+void blot_unlink(const uint8_t *path, size_t n) { char *p = text_of(path, n); if (remove(p)) { /* already gone */ } free(p); }

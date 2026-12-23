@@ -1,0 +1,87 @@
+namespace blotion
+
+/// What the program was asked to do. `args` is everything after `--`, `props` the JSON given with `--props`.
+pub struct Cli {
+    pub verb: str
+    pub out: str
+    pub args: Vec<str>
+    pub props: str
+    pub comp: str
+    at: u64
+    jobs: u64
+    threads: u64
+    codec: str
+    crf: str
+    preset: str
+    pixels: str
+    extra: str
+    audio: str
+    audio_codec: str
+    audio_bits: u64
+    first: u64
+    last: Option<u64>
+    every: u64
+    scale: f64
+    quality: u64
+    clear: bool
+    muted: bool
+    port: u64
+    kind: str
+}
+
+const HELP: str = "render OUT | still FRAME OUT | sequence FOLDER | studio | info   [--frames A-B] [--props JSON|FILE] [--comp NAME] [--codec h264|h265|vp8|vp9|av1|prores] [--crf N] [--preset NAME] [--pixel-format NAME] [--encoder-options k=v:k=v] [--jobs N] [--threads N] [--every-nth-frame N] [--scale N] [--quality N] [--image-format png|jpeg|webp] [--transparent] [--muted] [--audio FILE] [--audio-codec NAME] [--audio-bitrate N] [--port N] [-- PROGRAM'S OWN ARGUMENTS]"
+
+fn number(s: str, what: str) -> u64 fails { Refused } { std.num.parse_u64(s) catch { _ => fail Refused { why: "$what needs a whole number, not $s" } } }
+
+/// Reads the command line. Call it first.
+pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    let a = std.os.args()
+    if a.len() == 0 { fail Refused { why: HELP } }
+    let c = Cli { verb: a[0].clone(), out: "", args: [], props: "{}", comp: "", at: 0, jobs: 0, threads: 0, codec: "", crf: "", preset: "", pixels: "", extra: "", audio: "", audio_codec: "", audio_bits: 320000, first: 0, last: .None, every: 1, scale: 1.0, quality: 90, clear: false, muted: false, port: 3000, kind: "" }
+    let i: u64 = 1
+    if c.verb == "still" { if a.len() < 3 { fail Refused { why: HELP } }; c.at = number(a[1], "still")?; c.out = a[2].clone(); i = 3 }
+    else if c.verb == "render" || c.verb == "sequence" { if a.len() < 2 { fail Refused { why: HELP } }; c.out = a[1].clone(); i = 2 }
+    else if c.verb != "info" && c.verb != "studio" { fail Refused { why: HELP } }
+    while i < a.len() {
+        let raw = a[i].clone()
+        let k = raw.clone()
+        i += 1
+        if k == "--" { while i < a.len() { c.args.push(a[i].clone()); i += 1 }; break }
+        if k == "--muted" { c.muted = true; continue }
+        if k == "--transparent" { c.clear = true; continue }
+        // Remotion writes --crf=18, so that works too.
+        let v = ""
+        let cut = raw.find("=") catch { _ => raw.len() }
+        if cut < raw.len() { v = "${raw[cut + 1..raw.len()]}"; k = "${raw[0..cut]}" }
+        else { if i >= a.len() { fail Refused { why: "$k needs a value" } }; v = a[i].clone(); i += 1 }
+        if k == "--frames" {
+            let p = v.split("-")
+            c.first = number(p[0], k)?
+            c.last = .Some(number(p[p.len() - 1], k)? + 1)
+        }
+        else if k == "--props" { c.props = if v.trim().starts_with("{") || v.trim().starts_with("[") { v.clone() } else { std.sys.Fs.read_text(v) catch { _ => fail Refused { why: "cannot read props from $v" } } } }
+        else if k == "--comp" { c.comp = v.clone() }
+        else if k == "--jobs" || k == "--concurrency" { c.jobs = number(v, k)? }
+        else if k == "--threads" { c.threads = number(v, k)? }
+        else if k == "--codec" { c.codec = v.clone() }
+        else if k == "--crf" { c.crf = v.clone() }
+        else if k == "--preset" || k == "--x264-preset" { c.preset = v.clone() }
+        else if k == "--pixel-format" { c.pixels = v.clone() }
+        else if k == "--encoder-options" { c.extra = v.clone() }
+        else if k == "--audio" { c.audio = v.clone() }
+        else if k == "--audio-codec" { c.audio_codec = v.clone() }
+        else if k == "--audio-bitrate" { c.audio_bits = number(v.replace("k", "000").replace("K", "000"), k)? }
+        else if k == "--every-nth-frame" { c.every = std.num.max(number(v, k)?, 1) }
+        else if k == "--scale" { c.scale = std.num.parse_f64(v) catch { _ => fail Refused { why: "--scale needs a number" } } }
+        else if k == "--quality" || k == "--jpeg-quality" { c.quality = number(v, k)? }
+        else if k == "--image-format" { c.kind = v.clone() }
+        else if k == "--port" { c.port = number(v, k)? }
+        else { fail Refused { why: "unknown option $k" } }
+    }
+    c
+}
+
+fn ending(p: str) -> str {
+    let d = p.split(".")
+    if d.len() < 2 { "" } else { d[d.len() - 1].clone() }
+}

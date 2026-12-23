@@ -1,5 +1,7 @@
 namespace blotion
 
+pub const PI: f64 = 3.141592653589793
+
 /// A colour as video stores it: BT.709, limited range.
 @derive(Copy, Eq)
 pub struct Ink { pub y: u8, pub u: u8, pub v: u8 }
@@ -13,46 +15,225 @@ pub fn ink(rgb: u32) -> Ink {
     Ink { y: (16.5 + 219.0 * y).to_u8(), u: (128.5 + 224.0 * (b - y) / 1.8556).to_u8(), v: (128.5 + 224.0 * (r - y) / 1.5748).to_u8() }
 }
 
+/// Where a box sits, in pixels from the top left. It can start and end between pixels.
+@derive(Copy)
+pub struct Place { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// A box as whole numbers.
+pub fn place(x: u64, y: u64, w: u64, h: u64) -> Place { Place { x: x.to_f64(), y: y.to_f64(), w: w.to_f64(), h: h.to_f64() } }
+
+/// `n` pixels smaller on every side, or larger when `n` is below zero.
+pub fn Place.inset(p: Place, n: f64) -> Place { Place { x: p.x + n, y: p.y + n, w: p.w - 2.0 * n, h: p.h - 2.0 * n } }
+
+/// How a `w` by `h` picture fills this box and keeps its shape: `cover` cuts the overhang, otherwise it all shows.
+pub fn Place.fit(p: Place, w: u64, h: u64, cover: bool) -> Place {
+    let kx = p.w / w.to_f64()
+    let ky = p.h / h.to_f64()
+    let k = if (kx > ky) == cover { kx } else { ky }
+    let nw = w.to_f64() * k
+    let nh = h.to_f64() * k
+    Place { x: p.x + (p.w - nw) / 2.0, y: p.y + (p.h - nh) / 2.0, w: nw, h: nh }
+}
+
+/// Zoomed by `z` around the point `at` of the box, as parts of its width and height.
+pub fn Place.zoom(p: Place, z: f64, at_x: f64, at_y: f64) -> Place { Place { x: p.x - p.w * (z - 1.0) * at_x, y: p.y - p.h * (z - 1.0) * at_y, w: p.w * z, h: p.h * z } }
+
+/// How something is laid on the frame. Leave out what you don't need: a plain look costs nothing.
+@derive(Copy)
+pub struct Look {
+    /// 0 is nothing, 1 is solid.
+    pub opacity: f64 = 1.0
+    /// Round corners, in pixels.
+    pub radius: f64 = 0.0
+    /// Shown only inside this box. Its corners take `radius`.
+    pub inside: Option<Place> = .None
+    /// Turns, tilts or skews it, in frame pixels.
+    pub matrix: Option<Matrix> = .None
+    pub blend: Blend = .Normal
+}
+
+/// Working memory, kept between frames so drawing allocates nothing.
+pub struct Scratch { ix: Vec<u32>, fx: Vec<u16>, a: Vec<u16>, b: Vec<u16>, ca: Vec<u16>, cb: Vec<u16>, row: Vec<u8>, cov: Vec<u8>, keep: Vec<u8> }
+
+fn Scratch.new() -> Scratch { Scratch { ix: [], fx: [], a: [], b: [], ca: [], cb: [], row: [], cov: [], keep: [] } }
+
 /// One picture in planar 4:2:0, the layout decoders give and encoders want. Both sides are even.
-pub struct Frame { pub w: u64, pub h: u64, pub px: Vec<u8> }
+/// With transparency, `alpha` holds a byte a pixel and colours are already multiplied by it, over black.
+pub struct Frame {
+    pub w: u64
+    pub h: u64
+    pub px: Vec<u8>
+    pub alpha: Vec<u8>
+    s: Scratch
+    /// Set on the dry run that comes first: drawing only takes notes.
+    pub plan: bool
+    /// How far ahead footage may look, in seconds: half a frame, so rounding never shows the picture before.
+    lean: f64
+    mark: u64
+    cues: Vec<Cue>
+    sounds: Vec<Heard>
+    feeds: Vec<Feed>
+    spare: Vec<Frame>
+}
 
 pub fn bytes_of(w: u64, h: u64) -> u64 { w * h * 3 / 2 }
 
 pub fn Frame.new(w: u64, h: u64) -> Frame requires w % 2 == 0 && h % 2 == 0 {
-    Frame { w, h, px: std.Vec.filled<u8>(bytes_of(w, h), 0u8) }
+    let f = Frame { w, h, px: std.Vec.filled<u8>(bytes_of(w, h), 128u8), alpha: [], s: Scratch.new(), plan: false, lean: 0.0, mark: 0, cues: [], sounds: [], feeds: [], spare: [] }
+    f.clear(ink(0))
+    f
+}
+
+/// A frame that starts out see-through, for layers and transparent videos.
+pub fn Frame.glass(w: u64, h: u64) -> Frame requires w % 2 == 0 && h % 2 == 0 {
+    let f = Frame.new(w, h)
+    f.alpha = std.Vec.filled<u8>(w * h, 0u8)
+    f
 }
 
 /// Where the two colour planes start.
 fn Frame.at_u(f: Frame) -> u64 { f.w * f.h }
 fn Frame.at_v(f: Frame) -> u64 { f.w * f.h * 5 / 4 }
 
+/// On the dry run, notes what would be drawn and answers true, so the caller stops there. Frames with the same notes look the same.
+fn Frame.noted(mut f: Frame, what: u64, n: [f64]) -> bool {
+    if !f.plan { return false }
+    let m = std.hash.wymix(f.mark ^ 0x9E37_79B9_7F4A_7C15, what ^ 0xD6E8_FEB8_6659_FD93)
+    for x in n { m = std.hash.wymix(m ^ 0xA076_1D64_78BD_642F, x.to_bits() ^ 0xE703_7ED1_A0B4_28DB) }
+    f.mark = m
+    true
+}
+
+/// For your own drawing straight into `px`: `Frame.custom(n)` says what this frame's result depends on, and is true when there's nothing to draw yet.
+pub fn Frame.custom(mut f: Frame, depends: [f64]) -> bool { f.noted(1, depends) }
+
+fn look_notes(k: Look) -> [f64; 20] {
+    let m = k.matrix ?? Matrix {}
+    let p = k.inside ?? Place { x: 0.0, y: 0.0, w: -1.0, h: -1.0 }
+    [k.opacity, k.radius, p.x, p.y, p.w, p.h, m.a, m.b, m.c, m.d, m.e, m.f, m.g, m.h, m.i, k.blend.tag(), if k.matrix is .Some(_) { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]
+}
+
+fn copy(mut d: [u8], s: [u8]) { let _ = std.slice.copy_bytes(mut d, s) }
 fn fill(mut d: [u8], v: u8) { for x in mut d { x = v } }
 
 /// Paints the whole picture.
 pub fn Frame.clear(mut f: Frame, c: Ink) {
+    if f.noted(2, [c.y.to_f64(), c.u.to_f64(), c.v.to_f64()]) { return }
     let a = f.at_u()
     let b = f.at_v()
     let n = f.px.len()
     fill(mut f.px.items.slice_mut(0, a), c.y)
     fill(mut f.px.items.slice_mut(a, b), c.u)
     fill(mut f.px.items.slice_mut(b, n), c.v)
+    let m = f.alpha.len()
+    if m > 0 { fill(mut f.alpha.items.slice_mut(0, m), 255) }
 }
 
-/// Whole pixels, from the top left. Kept even by `Box.even`, so colour lines up with light.
-@derive(Copy, Eq)
-pub struct Box { pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+/// Makes a see-through frame empty again.
+pub fn Frame.wipe(mut f: Frame) {
+    f.clear(ink(0))
+    if f.plan { return }
+    let m = f.alpha.len()
+    if m > 0 { fill(mut f.alpha.items.slice_mut(0, m), 0) }
+}
 
-pub fn Box.even(b: Box) -> Box { Box { x: b.x / 2 * 2, y: b.y / 2 * 2, w: b.w / 2 * 2, h: b.h / 2 * 2 } }
-fn Box.half(b: Box) -> Box { Box { x: b.x / 2, y: b.y / 2, w: b.w / 2, h: b.h / 2 } }
+// ---- edges
 
-/// A placement that can sit between pixels.
+/// A box with round corners, in the coordinates of one plane.
 @derive(Copy)
-pub struct Place { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+struct Edge { x0: f64, y0: f64, x1: f64, y1: f64, r: f64 }
 
-/// Working memory for `Frame.clip`, kept between frames so nothing is allocated while rendering.
-pub struct Scratch { ix: Vec<u32>, fx: Vec<u16>, a: Vec<u16>, b: Vec<u16>, corners: Vec<u8> }
+fn edge_of(p: Place, r: f64) -> Edge {
+    let most = std.num.min(p.w, p.h) / 2.0
+    Edge { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h, r: std.num.max(0.0, std.num.min(r, most)) }
+}
 
-pub fn Scratch.new() -> Scratch { Scratch { ix: [], fx: [], a: [], b: [], corners: [] } }
+/// The same box on a colour plane.
+fn Edge.half(e: Edge) -> Edge { Edge { x0: e.x0 / 2.0, y0: e.y0 / 2.0, x1: e.x1 / 2.0, y1: e.y1 / 2.0, r: e.r / 2.0 } }
+
+/// Only what both boxes share. Round corners stay with `e`.
+fn Edge.within(e: Edge, b: Edge) -> Edge { Edge { x0: std.num.max(e.x0, b.x0), y0: std.num.max(e.y0, b.y0), x1: std.num.min(e.x1, b.x1), y1: std.num.min(e.y1, b.y1), r: e.r } }
+
+fn unit(x: f64) -> f64 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x } }
+
+/// How much of the pixel at (`x`, `y`) the box covers, 0 to 255.
+fn Edge.at(e: Edge, x: u64, y: u64) -> u32 {
+    let px = x.to_f64()
+    let py = y.to_f64()
+    let flat = unit(std.num.min(px + 1.0, e.x1) - std.num.max(px, e.x0)) * unit(std.num.min(py + 1.0, e.y1) - std.num.max(py, e.y0))
+    if e.r <= 0.25 { return (flat * 255.0 + 0.5).to_u32() }
+    let cx = px + 0.5
+    let cy = py + 0.5
+    let dx = std.num.max(e.x0 + e.r - cx, cx - e.x1 + e.r)
+    let dy = std.num.max(e.y0 + e.r - cy, cy - e.y1 + e.r)
+    if dx <= 0.0 || dy <= 0.0 { return (flat * 255.0 + 0.5).to_u32() }
+    (unit(e.r - std.f64.sqrt(dx * dx + dy * dy) + 0.5) * 255.0 + 0.5).to_u32()
+}
+
+/// The pixels it touches, and how many on each side may be partly covered.
+@derive(Copy)
+struct Span { x: u64, y: u64, w: u64, h: u64, rim: u64 }
+
+fn Edge.span(e: Edge, w: u64, h: u64) -> Span {
+    let x0 = std.f64.floor(std.num.max(e.x0, 0.0)).to_u64()
+    let y0 = std.f64.floor(std.num.max(e.y0, 0.0)).to_u64()
+    let x1 = std.num.min(std.f64.ceil(std.num.max(e.x1, 0.0)).to_u64(), w)
+    let y1 = std.num.min(std.f64.ceil(std.num.max(e.y1, 0.0)).to_u64(), h)
+    if x1 <= x0 || y1 <= y0 || e.x1 <= e.x0 || e.y1 <= e.y0 { return Span { x: 0, y: 0, w: 0, h: 0, rim: 0 } }
+    let whole = e.r <= 0.25 && std.f64.floor(e.x0) == e.x0 && std.f64.floor(e.x1) == e.x1
+    let rim = if whole { 0 } else { std.f64.ceil(e.r).to_u64() + 1 }
+    Span { x: x0, y: y0, w: x1 - x0, h: y1 - y0, rim: std.num.min(rim, (x1 - x0 + 1) / 2) }
+}
+
+// ---- rows
+
+@inline
+fn clamp8(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+
+@inline
+@overflow(wrap)
+fn mix(d: u8, c: u8, a: u32) -> u8 { ((d.to_u32() * (255 - a) + c.to_u32() * a + 127) / 255).to_u8() }
+
+/// One colour over a run of pixels.
+@overflow(wrap)
+fn run_flat(mut d: [u8], c: u8, a: u32) {
+    if a >= 255 { fill(mut d, c); return }
+    if a == 0 { return }
+    let k = 255 - a
+    let add = c.to_u32() * a + 127
+    for x in mut d { x = ((x.to_u32() * k + add) / 255).to_u8() }
+}
+
+/// One colour over a run, through a mask.
+@overflow(wrap)
+fn run_mask(mut d: [u8], c: u8, m: [u8]) requires m.len == d.len {
+    let k = c.to_u32()
+    for i in 0..d.len {
+        let a = m[i].to_u32()
+        d[i] = ((d[i].to_u32() * (255 - a) + k * a + 127) / 255).to_u8()
+    }
+}
+
+/// Pixels over pixels, all as see-through as each other.
+@overflow(wrap)
+fn run_fade(mut d: [u8], s: [u8], a: u32) requires s.len == d.len {
+    let k = 255 - a
+    for i in 0..d.len { d[i] = ((d[i].to_u32() * k + s[i].to_u32() * a + 127) / 255).to_u8() }
+}
+
+/// Pixels already multiplied by their transparency, over pixels. `base` is what the plane calls nothing.
+@overflow(wrap)
+fn run_over(mut d: [u8], s: [u8], m: [u8], base: i32, a: i32) requires s.len == d.len && m.len == d.len {
+    for i in 0..d.len {
+        let k = 65025 - m[i].to_i32() * a
+        let v = (d[i].to_i32() - base) * k + (s[i].to_i32() - base) * a * 255 + base * 65025 + 32512
+        d[i] = clamp8(v / 65025)
+    }
+}
+
+/// A mask made fainter.
+@overflow(wrap)
+fn run_dim(mut m: [u8], a: u32) { if a < 255 { for x in mut m { x = ((x.to_u32() * a + 127) / 255).to_u8() } } }
 
 /// One source row squeezed or stretched to the output's columns, 8 fraction bits kept.
 @overflow(wrap)
@@ -77,95 +258,177 @@ fn split(p: f64, n: u64) -> (u64, u32) {
     if p <= 0.0 { return (0, 0) }
     if p >= top + 1.0 { return (n - 2, 256) }
     let i = std.f64.floor(p)
-    (i.to_u64(), ((p - i) * 256.0).to_u32())
+    (i.to_u64(), ((p - i) * 256.0 + 0.5).to_u32())
 }
 
-/// Bilinear, plane by plane. Output sample `i` reads source position `i * step + from`.
-fn plane(src: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, box: Box, sx: f64, x0: f64, sy: f64, y0: f64, mut s: Scratch) {
-    s.ix.clear()
-    s.fx.clear()
-    for i in 0..box.w {
-        let (at, part) = split((box.x + i).to_f64() * sx + x0, sw)
-        s.ix.push(at.to_u32())
-        s.fx.push(part.to_u16())
+fn room16(mut v: Vec<u16>, n: u64) { while v.len() < n { v.push(0) } }
+fn room8(mut v: Vec<u8>, n: u64) { while v.len() < n { v.push(0) } }
+
+/// Fetches sampled rows of one plane, in order, keeping the last two so none is stretched twice.
+struct Rows { a: u64, b: u64 }
+
+fn Rows.new() -> Rows { Rows { a: std.u64.MAX, b: std.u64.MAX } }
+
+fn Rows.get(mut r: Rows, src: [u8], sw: u64, row: u64, g: u32, ix: [u32], fx: [u16], mut a: Vec<u16>, mut b: Vec<u16>, mut out: [u8]) {
+    let w = out.len
+    if r.a != row {
+        if r.b == row { std.mem.swap(mut a, mut b); r.a = row; r.b = std.u64.MAX }
+        else { across(src[row * sw..(row + 1) * sw], ix, fx, mut a.items.slice_mut(0, w)); r.a = row }
     }
-    while s.a.len() < box.w { s.a.push(0); s.b.push(0) }
-    let none = std.u64.MAX
-    let in_a = none
-    let in_b = none
-    for j in 0..box.h {
-        let (row, g) = split((box.y + j).to_f64() * sy + y0, sh)
-        // Rows come in order, so the lower row of one line is often the upper row of the next.
-        if in_a != row {
-            if in_b == row { std.mem.swap(mut s.a, mut s.b); in_a = row; in_b = none }
-            else { across(src[row * sw..(row + 1) * sw], s.ix.view_of(), s.fx.view_of(), mut s.a.items.slice_mut(0, box.w)); in_a = row }
-        }
-        if in_b != row + 1 { across(src[(row + 1) * sw..(row + 2) * sw], s.ix.view_of(), s.fx.view_of(), mut s.b.items.slice_mut(0, box.w)); in_b = row + 1 }
-        let at = (box.y + j) * dw + box.x
-        down(s.a.view_of()[0..box.w], s.b.view_of()[0..box.w], g, mut dst[at..at + box.w])
-    }
+    if r.b != row + 1 { across(src[(row + 1) * sw..(row + 2) * sw], ix, fx, mut b.items.slice_mut(0, w)); r.b = row + 1 }
+    down(a.view_of()[0..w], b.view_of()[0..w], g, mut out)
 }
 
-/// How much of the pixel at (`x`, `y`) lies inside a corner of `r`, 0 to 255. Distances from the box's edges.
-fn corner(x: u64, y: u64, r: f64) -> u32 {
-    let dx = r - x.to_f64() - 0.5
-    let dy = r - y.to_f64() - 0.5
-    if dx <= 0.0 || dy <= 0.0 { return 255 }
-    let c = r - std.f64.sqrt(dx * dx + dy * dy) + 0.5
-    if c <= 0.0 { 0 } else if c >= 1.0 { 255 } else { (c * 255.0).to_u32() }
-}
+/// Where output sample `i` reads its source: `i * k + at`, across and down.
+@derive(Copy)
+struct Map { kx: f64, x: f64, ky: f64, y: f64 }
 
-/// Copies the four corner blocks out, or mixes them back in where the corner is round.
-@overflow(wrap)
-fn corners(mut d: [u8], dw: u64, b: Box, r: f64, mut keep: Vec<u8>, save: bool) {
-    let n = std.f64.ceil(r).to_u64()
-    if save { keep.clear() }
-    let at: u64 = 0
-    for j in 0..n {
-        for i in 0..n {
-            let cov = corner(i, j, r)
-            for q in 0..4u64 {
-                let x = if q % 2 == 0 { b.x + i } else { b.x + b.w - 1 - i }
-                let y = if q < 2 { b.y + j } else { b.y + b.h - 1 - j }
-                let p = y * dw + x
-                if save { keep.push(d[p]) } else {
-                    d[p] = ((d[p].to_u32() * cov + keep[at].to_u32() * (255 - cov) + 127) / 255).to_u8()
-                    at += 1
-                }
-            }
-        }
-    }
-}
-
-/// Draws footage: all of `src` laid over `to`, cut to `box` with corners of `radius`.
-pub fn Frame.clip(mut f: Frame, src: [u8], sw: u64, sh: u64, to: Place, box: Box, radius: f64, mut s: Scratch) requires sw >= 4 && sh >= 4 {
-    let b = box.even()
-    let c = b.half()
+fn map_of(to: Place, sw: u64, sh: u64) -> Map {
     let kx = sw.to_f64() / to.w
     let ky = sh.to_f64() / to.h
-    let a = f.at_u()
-    let e = f.at_v()
+    Map { kx, x: (0.5 - to.x) * kx - 0.5, ky, y: (0.5 - to.y) * ky - 0.5 }
+}
+
+/// The same for the colour planes.
+fn Map.half(m: Map) -> Map { Map { kx: m.kx, x: m.x / 2.0, ky: m.ky, y: (m.y + 0.5 + m.ky * 0.5 - 1.0) / 2.0 } }
+
+/// What a plane is painted with: samples, samples with their own transparency, or one colour through a mask.
+@derive(Copy)
+struct Paint { flat: bool, c: u8, base: i32, a: u32 }
+
+/// Lays one plane, bilinear, inside `e`. `src` or `sa` can be empty, not both.
+fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e: Edge, m: Map, p: Paint, mut s: Scratch) {
+    let b = e.span(dw, dh)
+    if b.w == 0 || p.a == 0 { return }
+    let unit = m.kx == 1.0 && m.ky == 1.0 && std.f64.floor(m.x) == m.x && std.f64.floor(m.y) == m.y
+        && b.x.to_f64() + m.x >= 0.0 && b.y.to_f64() + m.y >= 0.0 && (b.x + b.w).to_f64() + m.x <= sw.to_f64() && (b.y + b.h).to_f64() + m.y <= sh.to_f64()
+    if !unit {
+        s.ix.clear()
+        s.fx.clear()
+        for i in 0..b.w {
+            let (at, part) = split((b.x + i).to_f64() * m.kx + m.x, sw)
+            s.ix.push(at.to_u32())
+            s.fx.push(part.to_u16())
+        }
+        room16(mut s.a, b.w); room16(mut s.b, b.w)
+        if sa.len > 0 { room16(mut s.ca, b.w); room16(mut s.cb, b.w) }
+    }
+    room8(mut s.row, b.w); room8(mut s.cov, b.w); room8(mut s.keep, b.w)
+    let mid = b.x + b.w / 2
+    let rows = Rows.new()
+    let covs = Rows.new()
+    for j in 0..b.h {
+        let y = b.y + j
+        let at = y * dw + b.x
+        let full = e.at(mid, y)
+        if full == 0 { continue }
+        let (row, g) = if unit { ((y.to_f64() + m.y).to_u64(), 0u32) } else { split(y.to_f64() * m.ky + m.y, sh) }
+        let from = if unit { row * sw + (b.x.to_f64() + m.x).to_u64() } else { 0 }
+        if sa.len == 0 {
+            // Opaque samples go straight to the frame. Only the rim, or all of it when faint, needs what was there.
+            let a = full * p.a / 255
+            let edge = if a < 255 { b.w } else { b.rim }
+            if a < 255 { copy(mut s.keep.items.slice_mut(0, b.w), dst[at..at + b.w]) }
+            else if edge > 0 {
+                copy(mut s.keep.items.slice_mut(0, edge), dst[at..at + edge])
+                copy(mut s.keep.items.slice_mut(b.w - edge, b.w), dst[at + b.w - edge..at + b.w])
+            }
+            if unit { copy(mut dst[at..at + b.w], src[from..from + b.w]) }
+            else { rows.get(src, sw, row, g, s.ix.view_of(), s.fx.view_of(), mut s.a, mut s.b, mut dst[at..at + b.w]) }
+            if a < 255 {
+                let inner = b.w - 2 * b.rim
+                if inner > 0 { run_fade(mut dst[at + b.rim..at + b.rim + inner], s.keep.view_of()[b.rim..b.rim + inner], 255 - a) }
+            }
+            for i in 0..b.rim {
+                let l = e.at(b.x + i, y) * p.a / 255
+                dst[at + i] = mix(s.keep[i], dst[at + i], l)
+                let q = b.w - 1 - i
+                if q > i { dst[at + q] = mix(s.keep[q], dst[at + q], e.at(b.x + q, y) * p.a / 255) }
+            }
+            continue
+        }
+        if unit { copy(mut s.cov.items.slice_mut(0, b.w), sa[from..from + b.w]) }
+        else { covs.get(sa, sw, row, g, s.ix.view_of(), s.fx.view_of(), mut s.ca, mut s.cb, mut s.cov.items.slice_mut(0, b.w)) }
+        if p.flat {
+            shade(mut s.cov, e, b, y, full * p.a / 255, p.a)
+            run_mask(mut dst[at..at + b.w], p.c, s.cov.view_of()[0..b.w])
+            continue
+        }
+        if unit { copy(mut s.row.items.slice_mut(0, b.w), src[from..from + b.w]) }
+        else { rows.get(src, sw, row, g, s.ix.view_of(), s.fx.view_of(), mut s.a, mut s.b, mut s.row.items.slice_mut(0, b.w)) }
+        let rim = b.rim
+        if b.w > 2 * rim { run_over(mut dst[at + rim..at + b.w - rim], s.row.view_of()[rim..b.w - rim], s.cov.view_of()[rim..b.w - rim], p.base, (full * p.a / 255).to_i32()) }
+        for i in 0..rim {
+            let l = (e.at(b.x + i, y) * p.a / 255).to_i32()
+            run_over(mut dst[at + i..at + i + 1], s.row.view_of()[i..i + 1], s.cov.view_of()[i..i + 1], p.base, l)
+            let q = b.w - 1 - i
+            if q > i { run_over(mut dst[at + q..at + q + 1], s.row.view_of()[q..q + 1], s.cov.view_of()[q..q + 1], p.base, (e.at(b.x + q, y) * p.a / 255).to_i32()) }
+        }
+    }
+}
+
+/// Cuts a row of a mask to the box and makes it as faint as asked.
+fn shade(mut m: Vec<u8>, e: Edge, b: Span, y: u64, mid: u32, a: u32) {
+    if b.w > 2 * b.rim { run_dim(mut m.items.slice_mut(b.rim, b.w - b.rim), mid) }
+    for i in 0..b.rim {
+        m[i] = (m[i].to_u32() * (e.at(b.x + i, y) * a / 255) / 255).to_u8()
+        let q = b.w - 1 - i
+        if q > i { m[q] = (m[q].to_u32() * (e.at(b.x + q, y) * a / 255) / 255).to_u8() }
+    }
+}
+
+fn faint(o: f64) -> u32 { (unit(o) * 255.0 + 0.5).to_u32() }
+
+/// Lays planar 4:2:0 pixels, with or without transparency, over `to`.
+fn Frame.lay_picture(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8], to: Place, e: Edge, a: u32) requires w >= 4 && h >= 4 {
+    let m = map_of(to, w, h)
+    let c = m.half()
+    let n = w * h
+    let u = f.at_u()
+    let v = f.at_v()
+    let end = f.px.len()
+    let fw = f.w
+    let fh = f.h
+    let half = e.half()
+    lay(px[0..n], al, w, h, mut f.px.items.slice_mut(0, u), fw, fh, e, m, Paint { flat: false, c: 0, base: 16, a }, mut f.s)
+    lay(px[n..n * 5 / 4], ah, w / 2, h / 2, mut f.px.items.slice_mut(u, v), fw / 2, fh / 2, half, c, Paint { flat: false, c: 0, base: 128, a }, mut f.s)
+    lay(px[n * 5 / 4..n * 3 / 2], ah, w / 2, h / 2, mut f.px.items.slice_mut(v, end), fw / 2, fh / 2, half, c, Paint { flat: false, c: 0, base: 128, a }, mut f.s)
+    if f.alpha.len() > 0 {
+        if al.len > 0 { lay(al[0..0], al, w, h, mut f.alpha.items.slice_mut(0, u), fw, fh, e, m, Paint { flat: true, c: 255, base: 0, a }, mut f.s) }
+        else { slab(mut f.alpha.items.slice_mut(0, u), fw, fh, e, 255, a) }
+    }
+}
+
+/// One colour inside a box.
+fn slab(mut d: [u8], dw: u64, dh: u64, e: Edge, c: u8, a: u32) {
+    let b = e.span(dw, dh)
+    for j in 0..b.h {
+        let y = b.y + j
+        let at = y * dw + b.x
+        if b.w > 2 * b.rim { run_flat(mut d[at + b.rim..at + b.w - b.rim], c, e.at(b.x + b.w / 2, y) * a / 255) }
+        for i in 0..b.rim {
+            d[at + i] = mix(d[at + i], c, e.at(b.x + i, y) * a / 255)
+            let q = b.w - 1 - i
+            if q > i { d[at + q] = mix(d[at + q], c, e.at(b.x + q, y) * a / 255) }
+        }
+    }
+}
+
+/// A filled box. `look.radius` rounds it and `look.opacity` lets what's behind show.
+pub fn Frame.rect(mut f: Frame, at: Place, c: Ink, look: Look) {
+    if f.noted(3, [at.x, at.y, at.w, at.h, c.y.to_f64(), c.u.to_f64(), c.v.to_f64()]) { let _ = f.noted(3, look_notes(look)); return }
+    if at.w <= 0.0 || at.h <= 0.0 { return }
+    if look.matrix is .Some(_) || !(look.blend is .Normal) { f.warp_flat(at, c, look); return }
+    let e = edge_of(at, look.radius)
+    if look.inside is .Some(p) { e = e.within(edge_of(p, 0.0)) }
+    let a = faint(look.opacity)
+    let u = f.at_u()
+    let v = f.at_v()
     let n = f.px.len()
-    let sa = sw * sh
-    let se = sa * 5 / 4
-    let bx = (0.5 - to.x) * kx - 0.5
-    let by = (0.5 - to.y) * ky - 0.5
-    let cx = bx / 2.0
-    // Colour sits level with light sideways and halfway between two lines downwards.
-    let cy = ((1.0 - to.y) * ky - 1.0) / 2.0
     let w = f.w
-    let round = radius > 0.5
-    {
-        let d = f.px.items.slice_mut(0, a)
-        if round { corners(mut d, w, b, radius, mut s.corners, true) }
-        plane(src[0..sa], sw, sh, mut d, w, b, kx, bx, ky, by, mut s)
-        if round { corners(mut d, w, b, radius, mut s.corners, false) }
-    }
-    for q in 0..2u64 {
-        let d = if q == 0 { f.px.items.slice_mut(a, e) } else { f.px.items.slice_mut(e, n) }
-        let from = if q == 0 { src[sa..se] } else { src[se..sa * 3 / 2] }
-        if round { corners(mut d, w / 2, c, radius / 2.0, mut s.corners, true) }
-        plane(from, sw / 2, sh / 2, mut d, w / 2, c, kx, cx, ky, cy, mut s)
-        if round { corners(mut d, w / 2, c, radius / 2.0, mut s.corners, false) }
-    }
+    let h = f.h
+    slab(mut f.px.items.slice_mut(0, u), w, h, e, c.y, a)
+    slab(mut f.px.items.slice_mut(u, v), w / 2, h / 2, e.half(), c.u, a)
+    slab(mut f.px.items.slice_mut(v, n), w / 2, h / 2, e.half(), c.v, a)
+    if f.alpha.len() > 0 { slab(mut f.alpha.items.slice_mut(0, u), w, h, e, 255, a) }
 }
