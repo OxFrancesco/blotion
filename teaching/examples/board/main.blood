@@ -45,15 +45,18 @@ fn parts() -> Vec<Part> {
 fn camera(t: f64) -> (f64, f64, f64) {
     let out = blotion.bezier(0.6, 0.0, 0.2, 1.0)
     let k = blotion.track(t, [0.0, 0.5, 3.4], [0.0, 0.02, 1.0], out)
-    let scale = std.f64.exp(std.f64.ln(3000.0) + (std.f64.ln(452.0) - std.f64.ln(3000.0)) * k)
-    (scale, 0.62 + (2.1 - 0.62) * (1.0 - scale / 3000.0) / (1.0 - 452.0 / 3000.0), 0.36 + (0.70 - 0.36) * (1.0 - scale / 3000.0) / (1.0 - 452.0 / 3000.0))
+    let scale = std.f64.exp(std.f64.ln(3000.0) + (std.f64.ln(430.0) - std.f64.ln(3000.0)) * k)
+    (scale, 0.62 + (2.1 - 0.62) * (1.0 - scale / 3000.0) / (1.0 - 430.0 / 3000.0), 0.36 + (0.70 - 0.36) * (1.0 - scale / 3000.0) / (1.0 - 430.0 / 3000.0))
 }
 
 fn draw(mut f: blotion.Frame, mut m: teaching.ChalkMask, b: teaching.ChalkBoard, p: Vec<Part>, wipe: teaching.ChalkLines, t: f64) {
     let (scale, cu, cv) = camera(t)
     let x = 960.0 - cu * scale
     let y = 540.0 - cv * scale
-    f.clear(blotion.ink(0x1b150f))
+    // The wall, and a wooden frame with a ledge for the chalk.
+    f.clear(blotion.ink(0x3a4632))
+    f.rect(blotion.Place { x: x - 0.06 * scale, y: y - 0.06 * scale, w: (WIDE + 0.12) * scale, h: (HIGH + 0.12) * scale }, blotion.ink(0x5a3419), blotion.Look {})
+    f.rect(blotion.Place { x: x - 0.09 * scale, y: y + (HIGH + 0.035) * scale, w: (WIDE + 0.18) * scale, h: 0.05 * scale }, blotion.ink(0x7a4a26), blotion.Look {})
     let view = b.show(mut f, x, y, scale)
     let white = b.lit(mut f, x, y, scale)
     if f.custom([t, 1.0]) { m.show(mut f, move white); return }

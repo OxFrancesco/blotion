@@ -10,6 +10,7 @@ namespace teaching
 // Places and sizes are metres on the board and moments are seconds of the video. An item can have:
 //   text, tally, path, circle [u, v, r], swirl {..}: what it is        beats: [[letter, second], ..] instead of `from` and `to`, see `paced`
 //   wide: how wide the text should come out                          width: how thick the line is (a twentieth of `size`)
+//   haze: how much dust lies beside it, from 0                      rough: how broken its edge is
 //   press, opacity, dash [on, off], arrow: how it looks                pen: false when no stick should follow it
 //   fall: the second it turns to dust                                  keep: true when the wiper doesn't touch it
 // A shot can have:
@@ -109,7 +110,7 @@ fn chalk_item(o: blotion.Options, hand: ChalkHand, seed: u64) -> ChalkItem {
     let end = l.seconds()
     ChalkItem {
         lines: move l, size, from: begin, to: end, pen: o.on("pen", true), keep: o.on("keep", false), fall: o.num("fall", 1.0e18), dust: o.on("dust", true),
-        look: ChalkLook { width: o.num("width", size * 0.043), press: o.num("press", 1.0), opacity: o.num("opacity", 1.0), rough: o.num("rough", 1.0), dust: o.num("haze", 1.0), seed },
+        look: ChalkLook { width: o.num("width", size * 0.043), press: o.num("press", 1.0), opacity: o.num("opacity", 1.0), rough: o.num("rough", 1.0), dust: o.num("haze", 1.0), double: o.num("haze", 1.0), seed },
     }
 }
 
@@ -209,7 +210,7 @@ pub fn ChalkShot.draw(s: ChalkShot, mut m: ChalkMask, c: ChalkView, t: f64, sun:
     if t > s.clean { m.wipe(s.wipe, s.wiped, c, t) }
     for q in s.items { if q.keep && q.from <= t && t < q.fall { m.draw(q.lines, q.look, c, t) } }
     for q in s.items { if q.dust && q.from <= t && t < q.to + 1.2 && t < q.fall { m.dust_from(q.lines, c, t, q.from, ChalkDust.of(q.size, q.lines.seed)) } }
-    for p in s.puffs { if t >= p[0] { m.burst(c, p[1], p[2], t - p[0], p[3].to_u64(), ChalkDust { life: 0.7, shutter: 0.03, spread: p[4] * 1.1, fall: p[4] * 3.0, size: p[4] * 0.0026, opacity: 0.7, seed: 77 }) } }
+    for p in s.puffs { if t >= p[0] { m.burst(c, p[1], p[2], t - p[0], p[3].to_u64(), ChalkDust { life: 0.7, shutter: 0.014, spread: p[4] * 0.8, fall: p[4] * 3.0, size: p[4] * 0.0011, opacity: 0.6, seed: 77 }) } }
     if s.stick is .Some(k) { if s.pen(t) is .Some(p) { m.stick(c, p, ChalkStick { shadow: 0.88 * sun, ..k }, 0.0) } }
     if t > s.clean && t < s.wipe.seconds() + 0.05 {
         let p = s.wipe.pen(t)

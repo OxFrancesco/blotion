@@ -155,24 +155,62 @@ fn ChalkMask.piece(mut m: ChalkMask, c: ChalkView, p: ChalkPiece, reach: f64) {
     for y in b.y0..b.y1 {
         let dy = (y.to_f64() + 0.5 - ym).to_f32()
         let dx = (b.x0.to_f64() + 0.5 - xm).to_f32()
+        // The part of the row the piece can reach: a band along it, cut off past both ends.
+        let (s0, a0) = (sx * dx + sy * dy, ax * dx + ay * dy)
+        let (n0, n1) = chalk_reach(s0, sx, reach.to_f32(), (b.x1 - b.x0).to_f32())
+        let (e0, e1) = chalk_reach(a0, ax, half + reach.to_f32(), (b.x1 - b.x0).to_f32())
+        let x0 = b.x0 + (if n0 > e0 { n0 } else { e0 })
+        let x1 = std.num.min(b.x1, b.x0 + (if n1 < e1 { n1 } else { e1 }))
+        if x1 <= x0 { continue }
         let q = y * m.w
-        chalk_row(mut m.near.items.slice_mut(q + b.x0, q + b.x1), mut m.along.items.slice_mut(q + b.x0, q + b.x1), mut m.side.items.slice_mut(q + b.x0, q + b.x1), mut m.force.items.slice_mut(q + b.x0, q + b.x1),
-            ChalkRow { a: ax * dx + ay * dy, da: ax, s: sx * dx + sy * dy, ds: sx, half, mid, k, low })
+        let skip = (x0 - b.x0).to_f32()
+        chalk_row(mut m.near.items.slice_mut(q + x0, q + x1), mut m.along.items.slice_mut(q + x0, q + x1), mut m.side.items.slice_mut(q + x0, q + x1), mut m.force.items.slice_mut(q + x0, q + x1),
+            ChalkRow { a: a0 + ax * skip, da: ax, s: s0 + sx * skip, ds: sx, half, mid, k, low })
     }
+}
+
+/// The whole steps `i` of 0 to `n` at which `at + by * i` is within `most` of 0.
+fn chalk_reach(at: f32, by: f32, most: f32, n: f32) -> (u64, u64) {
+    if std.f32.abs(by) < 0.0000001 { return if std.f32.abs(at) <= most { (0, n.to_u64()) } else { (0, 0) } }
+    let p = (0.0 - most - at) / by
+    let q = (most - at) / by
+    let low = if p < q { p } else { q }
+    let high = if p < q { q } else { p }
+    if high < 0.0 || low > n { return (0, 0) }
+    ((if low > 0.0 { std.f32.floor(low) } else { 0.0 }).to_u64(), (if high < n { std.f32.floor(high) + 1.0 } else { n }).to_u64())
 }
 
 @derive(Copy)
 struct ChalkRow { a: f32, da: f32, s: f32, ds: f32, half: f32, mid: f32, k: f32, low: f32 }
 
 fn chalk_row(mut near: [f32], mut along: [f32], mut side: [f32], mut force: [f32], r: ChalkRow) requires along.len == near.len && side.len == near.len && force.len == near.len {
-    for i in 0..near.len {
+    let n = near.len
+    let i: u64 = 0
+    let steps = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    let zero = std.simd.f32x8.splat(0.0)
+    while i + 8 <= n {
+        let f = steps + std.simd.f32x8.splat(i.to_f32())
+        let a = std.simd.f32x8.splat(r.a) + std.simd.f32x8.splat(r.da) * f
+        let s = std.simd.f32x8.splat(r.s) + std.simd.f32x8.splat(r.ds) * f
+        let e = std.simd.f32x8.max(std.simd.f32x8.abs(a) - std.simd.f32x8.splat(r.half), zero)
+        let c = std.simd.f32x8.splat(1.0) - std.simd.f32x8.sqrt(e * e + s * s)
+        let was = std.simd.f32x8.load_slice(near, i)
+        let hit = c > std.simd.f32x8.max(was, std.simd.f32x8.splat(r.low))
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(hit, c, was), mut near, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(hit, a + std.simd.f32x8.splat(r.mid), std.simd.f32x8.load_slice(along, i)), mut along, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(hit, s, std.simd.f32x8.load_slice(side, i)), mut side, i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(hit, std.simd.f32x8.splat(r.k), std.simd.f32x8.load_slice(force, i)), mut force, i)
+        i += 8
+    }
+    while i < n {
         let f = i.to_f32()
         let a = r.a + r.da * f
         let s = r.s + r.ds * f
         let over = std.f32.abs(a) - r.half
         let e = if over > 0.0 { over } else { 0.0 }
-        let n = 1.0 - std.f32.sqrt(e * e + s * s)
-        if n > near[i] && n > r.low { near[i] = n; along[i] = r.mid + a; side[i] = s; force[i] = r.k }
+        let c = 1.0 - std.f32.sqrt(e * e + s * s)
+        if c > near[i] && c > r.low { near[i] = c; along[i] = r.mid + a; side[i] = s; force[i] = r.k }
+        i += 1
     }
 }
 
@@ -186,11 +224,19 @@ fn ChalkMask.shape(mut m: ChalkMask, l: ChalkLines, c: ChalkView, half: f64, rea
         let a = l.at[i]
         if a.start { number += 1.0 }
         if l.at[i + 1].start || a.t >= to { i += 1; if a.t >= to { break }; continue }
-        // Points closer than a pixel are passed over.
+        // Points close together are passed over as long as the line hardly turns.
         let j = i + 1
         let near = c.scale(a.u, a.v)
-        let step = std.num.min(0.8 / std.num.max(near, 0.000001), half * 0.5)
-        while j + 1 < n && !l.at[j + 1].start && l.at[j + 1].t <= to && l.at[j + 1].s - a.s < step { j += 1 }
+        let pixel = 1.0 / std.num.max(near, 0.000001)
+        let step = std.num.max(0.8 * pixel, half * 1.5)
+        let (au, av) = (l.at[j].u - a.u, l.at[j].v - a.v)
+        let first = std.f64.hypot(au, av)
+        while j + 1 < n && !l.at[j + 1].start && l.at[j + 1].t <= to && l.at[j + 1].s - a.s < step {
+            let (bu, bv) = (l.at[j + 1].u - a.u, l.at[j + 1].v - a.v)
+            // How far the points passed over would be off the straight line.
+            if first > 0.0 && std.f64.abs(au * bv - av * bu) / first > 0.35 * pixel && l.at[j + 1].s - a.s > 0.8 * pixel { break }
+            j += 1
+        }
         let b = l.at[j]
         i = j
         if b.t <= from { continue }
@@ -266,7 +312,10 @@ fn chalk_grain_row(t: [f32], g: ChalkGrain, x0: u64, y: u64, mut near: [f32], al
     let soft = std.f32.sqrt(0.036 + (0.30 + 1.6 * chalk_ease(6.0, 26.0, wide)) / (wide * wide) + lost * lost * 0.35)
     let gain = 0.5 / soft
     let press = g.look.press.to_f32()
-    let inv = (1.0 / g.cell)
+    let inv = 1.0 / g.cell
+    // Straight on, every pixel of a row is as far away as the next.
+    let slant = std.f64.abs(k.g) > 0.0
+    let level = inv / (k.h * py + k.i)
     let light = g.look.opacity.to_f32()
     let dust = g.look.dust.to_f32()
     let double = g.look.double.to_f32()
@@ -275,10 +324,10 @@ fn chalk_grain_row(t: [f32], g: ChalkGrain, x0: u64, y: u64, mut near: [f32], al
         if n <= CHALK_FAR { continue }
         near[i] = CHALK_FAR
         let px = (x0 + i).to_f64() + 0.5
-        let w = k.g * px + k.h * py + k.i
         // Grain coordinates. The grain is a little taller than wide, the way boards are washed.
-        let u = ((k.a * px + k.b * py + k.c) / w * inv).to_f32()
-        let v = ((k.d * px + k.e * py + k.f) / w * inv).to_f32()
+        let per = if slant { inv / (k.g * px + k.h * py + k.i) } else { level }
+        let u = ((k.a * px + k.b * py + k.c) * per).to_f32()
+        let v = ((k.d * px + k.e * py + k.f) * per).to_f32()
         let gu = u + v * 0.06 + g.seed
         let gv = v * 0.30 - u * 0.02
         let f = if fine > 0.0 { chalk_noise(t, gu * 1.13, gv * 1.13) * fine } else { 0.0 }
