@@ -737,6 +737,9 @@ fn Tree.shorten(t: Tree, mut w: Web, mut line: Vec<Bit>, i: u64, room: f64, full
     // The dots stand right after the last letter.
     while line.len() > 0 && line[line.len() - 1].text == "" && !line[line.len() - 1].atom { used -= line[line.len() - 1].w + line[line.len() - 1].space; line.truncate(line.len() - 1) }
     let level: u8 = if t.nodes[i].style.rtl { 1 } else { 0 }
+    // A space before the dots stays only when both fit.
+    let n = line.len()
+    if n > 0 && used + dw > room + 0.01 { used -= line[n - 1].space; line[n - 1].space = 0.0 }
     line.push(Bit { node: i, text: dots.clone(), w: dw, level, gap: level })
     used + dw
 }

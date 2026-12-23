@@ -253,7 +253,7 @@ fn Style.copy_from(mut s: Style, n: str, p: Style) {
     else if n == "border-radius" { s.radius = p.radius; s.radius_y = p.radius_y }
     else if n == "padding" { s.padding = p.padding } else if n == "margin" { s.margin = p.margin }
     else if n == "width" { s.width = p.width } else if n == "height" { s.height = p.height } else if n == "min-width" { s.min_w = p.min_w } else if n == "min-height" { s.min_h = p.min_h } else if n == "max-width" { s.max_w = p.max_w } else if n == "max-height" { s.max_h = p.max_h }
-    else if n == "font" { s.family = p.family.clone(); s.size = p.size; s.weight = p.weight; s.slant = p.slant; s.line = p.line }
+    else if n == "font" { s.family = p.family.clone(); s.weight = p.weight; s.slant = p.slant; s.line = p.line }
     else if n == "font-family" { s.family = p.family.clone() } else if n == "font-size" { s.size = p.size } else if n == "font-weight" { s.weight = p.weight } else if n == "font-style" { s.slant = p.slant } else if n == "line-height" { s.line = p.line } else if n == "letter-spacing" { s.tracking = p.tracking }
     else if n == "font-feature-settings" { s.features = p.features.clone() } else if n == "font-variation-settings" { s.axes = p.axes.clone() } else if n == "font-variant-numeric" { s.figures = p.figures.clone() }
     else if n == "text-align" { s.align = p.align } else if n == "text-transform" { s.casing = p.casing } else if n == "text-indent" { s.indent = p.indent } else if n == "text-shadow" { s.text_shadows = p.text_shadows.clone() } else if n == "white-space" { s.pre = p.pre; s.no_wrap = p.no_wrap; s.keep_lines = p.keep_lines }
@@ -292,6 +292,7 @@ fn Style.take(mut s: Style, list: Vec<(str, str)>, base: Units, p: Style) {
     let small = if family == "monospace" && p.family != "monospace" && (given == "" || given.ends_with("em") && !given.ends_with("rem") || given.ends_with("%")) { 0.8125 } else if family != "" && family != "monospace" && family != "inherit" && p.family == "monospace" && given == "" { 1.0 / 0.8125 } else { 1.0 }
     for d in all {
         if d.0 == "font-size" { if d.1 == "inherit" || d.1 == "unset" { s.size = p.size } else if d.1 == "initial" { s.size = 16.0 } else { s.set_size(d.1, base) } }
+        else if d.0 == "font" && (d.1 == "inherit" || d.1 == "unset") { s.size = p.size }
         else if d.0 == "font" { for w in css_split(d.1, ' ') { if is_size(w) { s.set_size(css_first(w, '/'), base); break } } }
         else if d.0 == "color" { if d.1 == "inherit" || d.1 == "unset" { s.color = p.color } else if css_color(d.1, p.color) is .Some(c) { s.color = c } }
         else if d.0 == "direction" { s.rtl = d.1 == "rtl" || d.1 == "inherit" && p.rtl }
@@ -301,6 +302,9 @@ fn Style.take(mut s: Style, list: Vec<(str, str)>, base: Units, p: Style) {
     let k = Units { em: s.size, ..base }
     for d in all {
         let v = d.1
+        // These have been settled above, in their order.
+        if d.0 == "font-size" || d.0 == "color" || d.0 == "direction" || d.0 == "writing-mode" { continue }
+        if d.0 == "font-weight" && (v == "bolder" || v == "lighter") { s.weight = p.weight }
         if v == "inherit" || v == "unset" && is_passed_on(d.0) { s.copy_from(d.0, p); continue }
         if v == "initial" || v == "unset" || v == "revert" || v == "revert-layer" { let bare = Style.root(); bare.show = .Inline; s.copy_from(d.0, bare); continue }
         s.set(d.0, v, k)
