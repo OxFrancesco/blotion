@@ -1,0 +1,931 @@
+namespace blotion
+
+// Style sheets: which rules match an element, in which order they count, what variables stand for, and what animations make of it all
+// at one moment.
+
+/// An element of HTML or SVG as it was written, or a piece of text when `tag` is `#text`. `names` are its classes.
+struct Tag { tag: str, attrs: Vec<(str, str)>, kids: Vec<u64>, text: str, up: u64 = 0, names: Vec<str> = [], vector: bool = false }
+/// Everything that was read. Element 0 stands for the page itself.
+struct Dom { marks: Vec<Tag> }
+
+/// One `name: value`. `vars` says whether the value has to be filled in first.
+struct Decl { name: str, value: str, hard: bool, vars: bool }
+/// A condition on an element. `of` holds selectors for `:not()`, `:is()`, `:has()` and `:nth-child(… of …)`.
+struct Test { kind: u8, name: str = "", value: str = "", op: u8 = 0, a: i64 = 0, b: i64 = 0, any_case: bool = false, of: Vec<Pick> = [] }
+/// One element of a selector. `join` says how it stands to the next one: a space, `>`, `+` or `~`.
+struct Part { tag: str, id: str, names: Vec<str>, tests: Vec<Test>, join: u8 }
+/// A whole selector. `weight` is its specificity and `side` the pseudo-element it's for: 1 before, 2 after, 3 marker, 4 first letter, 5 placeholder, 9 one that never shows.
+struct Pick { parts: Vec<Part>, weight: u64, side: u8 }
+
+struct Rule { picks: Vec<Pick>, list: Vec<Decl>, layer: u64, start: bool }
+struct Key { at: f64, list: Vec<Decl>, ease: str }
+struct Known { inherits: bool, initial: str }
+struct FontFace { family: str, src: str, low: f64, high: f64, slant: bool }
+/// A style sheet, ready to be asked. Rules are found by the class, id or tag their last part needs.
+struct Rules { rules: Vec<Rule>, by_name: Map<str, Vec<(u64, u64)>>, by_id: Map<str, Vec<(u64, u64)>>, by_tag: Map<str, Vec<(u64, u64)>>, any: Vec<(u64, u64)>, layers: Vec<str>, moves: Map<str, Vec<Key>>, known: Map<str, Known>, faces: Vec<FontFace>, starts: bool, sides: bool, key: u64, ranks: Vec<u64> }
+
+fn Rules.new() -> Rules { Rules { ranks: [], rules: [], by_name: Map.new(), by_id: Map.new(), by_tag: Map.new(), any: [], layers: [], moves: Map.new(), known: Map.new(), faces: [], starts: false, sides: false, key: 0 } }
+
+fn Tag.get(m: Tag, name: str) -> str { for a in m.attrs { if a.0 == name { return a.1.clone() } }; "" }
+fn Tag.has(m: Tag, name: str) -> bool { for a in m.attrs { if a.0 == name { return true } }; false }
+
+// ---- reading
+
+/// Without comments.
+fn plain_css(s: str) -> str {
+    if !s.contains("/*") { return s.clone() }
+    let o = ""
+    let at: u64 = 0
+    while at < s.len() {
+        let a = s.find_from("/*", at) catch { _ => s.len() }
+        o.push(s[at..a])
+        if a >= s.len() { break }
+        at = (s.find_from("*/", a + 2) catch { _ => s.len() - 2 }) + 2
+    }
+    o
+}
+/// Where the piece that starts at `i` ends: at a `;`, `{` or `}` outside brackets and quotes.
+fn css_stop(s: str, from: u64) -> u64 {
+    let i = from
+    let depth: i64 = 0
+    let quote: u8 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' { i += 2; continue }
+        if quote != 0 { if c == quote { quote = 0 } }
+        else if c == '"' || c == '\'' { quote = c } else if c == '(' || c == '[' { depth += 1 } else if c == ')' || c == ']' { depth -= 1 }
+        else if depth <= 0 && (c == ';' || c == '{' || c == '}') { return i }
+        i += 1
+    }
+    s.len()
+}
+/// The `}` that closes the `{` at `from`.
+fn css_close(s: str, from: u64) -> u64 {
+    let i = from + 1
+    let deep: u64 = 1
+    let quote: u8 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' { i += 2; continue }
+        if quote != 0 { if c == quote { quote = 0 } } else if c == '"' || c == '\'' { quote = c } else if c == '{' { deep += 1 } else if c == '}' { deep -= 1; if deep == 0 { return i } }
+        i += 1
+    }
+    s.len()
+}
+
+fn read_decl(d: str, mut o: Vec<Decl>) {
+    let at: u64 = 0
+    while at < d.len() && d.byte(at) != ':' { at += 1 }
+    if at >= d.len() { return }
+    let v = "${d[at + 1..d.len()]}".trim()
+    let hard = false
+    if v.contains("!") { let q = v.find("!important") catch { _ => v.find("! important") catch { _ => v.len() } }; if q < v.len() { hard = true; v = "${v[0..q]}".trim() } }
+    let vars = v.contains("var(") || v.contains("env(")
+    o.push(Decl { name: css_name("${d[0..at]}"), value: move v, hard, vars })
+}
+/// `name: value; name: value`.
+fn read_decls(s: str) -> Vec<Decl> { let o: Vec<Decl> = []; for d in css_split(s, ';') { read_decl(d, mut o) }; o }
+
+/// Reads a sheet for a frame of the size in `k`, so questions about the screen are answered once.
+fn Rules.read(css: str, k: Units) -> Rules {
+    let o = Rules.new()
+    read_block(mut o, plain_css(css), "", "", false, k)
+    // Layers count in the order they were first named, and a layer's own rules after those of the layers inside it.
+    for l in 0..o.layers.len() + 1 { let v = o.rank(l); o.ranks.push(v) }
+    for r in 0..o.rules.len() {
+        let rule = o.rules[r]
+        if rule.start { o.starts = true }
+        for p in 0..rule.picks.len() {
+            let pick = rule.picks[p]
+            if pick.side > 0 { o.sides = true }
+            if pick.parts.len() == 0 || pick.side == 9 { continue }
+            let last = pick.parts[pick.parts.len() - 1]
+            if last.id != "" { put_in(mut o.by_id, last.id, r, p) } else if last.names.len() > 0 { put_in(mut o.by_name, last.names[0], r, p) } else if last.tag != "" { put_in(mut o.by_tag, last.tag, r, p) } else { o.any.push((r, p)) }
+        }
+    }
+    o
+}
+fn put_in(mut m: Map<str, Vec<(u64, u64)>>, k: str, r: u64, p: u64) { let v = m.lookup(k) ?? []; v.push((r, p)); m.insert(k.clone(), move v) }
+
+/// The number of a layer, putting it in its place when it's new.
+fn Rules.layer_of(mut o: Rules, name: str) -> u64 {
+    if name == "" { return 0 }
+    for i in 0..o.layers.len() { if o.layers[i] == name { return i + 1 } }
+    o.layers.push(name.clone())
+    o.layers.len()
+}
+/// How late a layer counts: names in order, inner ones before the outer one, and rules without a layer last.
+fn Rules.rank(o: Rules, layer: u64) -> u64 {
+    if layer == 0 { return 4000 }
+    let me = o.layers[layer - 1].clone()
+    let n: u64 = 0
+    for l in o.layers {
+        if l == me { continue }
+        if l.starts_with("$me.") { n += 1; continue }
+        if me.starts_with("$l.") { continue }
+        // The two part ways somewhere: what counts is which of those names came first.
+        let (a, b) = (css_split(me, '.'), css_split(l, '.'))
+        let q: u64 = 0
+        while q < a.len() && q < b.len() && a[q] == b[q] { q += 1 }
+        let (x, y) = (first_with(o.layers, a, q), first_with(o.layers, b, q))
+        if y < x { n += 1 }
+    }
+    n
+}
+fn first_with(all: Vec<str>, p: Vec<str>, q: u64) -> u64 {
+    let head = ""
+    for i in 0..q + 1 { if i < p.len() { head = if head == "" { p[i].clone() } else { "$head.${p[i]}" } } }
+    for i in 0..all.len() { if all[i] == head || all[i].starts_with("$head.") { return i } }
+    all.len()
+}
+
+/// Reads rules one after another. Inside of a rule `parent` is its selector, and plain declarations belong to that.
+fn read_block(mut o: Rules, s: str, parent: str, layer: str, start: bool, k: Units) {
+    let at: u64 = 0
+    let list: Vec<Decl> = []
+    while at < s.len() {
+        while at < s.len() && (s.byte(at) <= ' ' || s.byte(at) == ';' || s.byte(at) == '}') { at += 1 }
+        if at >= s.len() { break }
+        let e = css_stop(s, at)
+        let head = "${s[at..e]}".trim()
+        if e >= s.len() || s.byte(e) != '{' {
+            if head.starts_with("@layer") { for n in css_split("${head[6..head.len()]}", ',') { let _ = o.layer_of(if layer == "" { n.clone() } else { "$layer.$n" }) } }
+            else if !head.starts_with("@") && parent != "" { read_decl(head, mut list) }
+            at = e + 1
+            continue
+        }
+        let z = css_close(s, e)
+        let body = "${s[e + 1..z]}"
+        at = z + 1
+        if list.len() > 0 { o.add_rule(parent, std.mem.take(mut list), layer, start) }
+        if !head.starts_with("@") {
+            read_block(mut o, body, if parent == "" { head } else { nested(parent, head) }, layer, start, k)
+            continue
+        }
+        let word = css_first(head.replace("(", " ("), ' ')
+        let rest = "${head[word.len()..head.len()]}".trim()
+        if word == "@media" || word == "@container" { if asks(rest, k, false) { read_block(mut o, body, parent, layer, start, k) } }
+        else if word == "@supports" { if asks(rest, k, true) { read_block(mut o, body, parent, layer, start, k) } }
+        else if word == "@layer" { let n = if rest == "" { "#${o.layers.len()}" } else { rest }; let full = if layer == "" { n } else { "$layer.$n" }; let _ = o.layer_of(full); read_block(mut o, body, parent, full, start, k) }
+        else if word == "@starting-style" { read_block(mut o, body, parent, layer, true, k) }
+        else if word == "@scope" { read_block(mut o, body, parent, layer, start, k) }
+        else if word == "@keyframes" || word == "@-webkit-keyframes" { o.moves.insert(unquote(rest), read_keys(body)) }
+        else if word == "@property" {
+            let p = Known { inherits: true, initial: "" }
+            for d in read_decls(body) { if d.name == "inherits" { p.inherits = d.value == "true" } else if d.name == "initial-value" { p.initial = d.value.clone() } }
+            o.known.insert(rest.clone(), move p)
+        }
+        else if word == "@font-face" {
+            let f = FontFace { family: "", src: "", low: 400.0, high: 400.0, slant: false }
+            for d in read_decls(body) {
+                if d.name == "font-family" { f.family = unquote(d.value) } else if d.name == "font-style" { f.slant = d.value != "normal" }
+                else if d.name == "font-weight" { let p = css_split(d.value, ' '); if p.len() > 0 { let one = [css_weight(p[0]), css_weight(p[p.len() - 1])]; f.low = one[0]; f.high = one[1] } }
+                else if d.name == "src" { for q in css_split(d.value, ',') { let (n, a) = css_call(css_first(q, ' ')); if n == "url" && f.src == "" { f.src = unquote(a) } } }
+            }
+            if f.src != "" { o.faces.push(move f) }
+        }
+    }
+    if list.len() > 0 { o.add_rule(parent, move list, layer, start) }
+}
+fn css_weight(s: str) -> f64 { if s == "bold" { 700.0 } else if s == "normal" { 400.0 } else { css_num(s, 400.0) } }
+fn Rules.add_rule(mut o: Rules, selector: str, move list: Vec<Decl>, layer: str, start: bool) {
+    let picks: Vec<Pick> = []
+    for q in css_split(selector, ',') { if read_pick(q) is .Some(p) { picks.push(p) } }
+    let n = o.layer_of(layer)
+    o.rules.push(Rule { picks: move picks, list: move list, layer: n, start })
+}
+/// A selector inside of another rule. `&` is the outer one, and stands in front when it isn't written.
+fn nested(parent: str, s: str) -> str {
+    let o = ""
+    for one in css_split(s, ',') {
+        let q = if one.contains("&") { one.replace("&", ":is($parent)") } else { ":is($parent) $one" }
+        o = if o == "" { q } else { "$o,$q" }
+    }
+    o
+}
+fn read_keys(s: str) -> Vec<Key> {
+    let o: Vec<Key> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let a = s.find_from("{", at) catch { _ => break }
+        let e = css_close(s, a)
+        for w in css_split(s[at..a], ',') {
+            let p = if w == "from" { 0.0 } else if w == "to" { 1.0 } else { css_num(w, 0.0) }
+            let ease = ""
+            let list = read_decls(s[a + 1..e])
+            for d in list { if d.name == "animation-timing-function" { ease = d.value.clone() } }
+            o.push(Key { at: p, list: move list, ease })
+        }
+        at = e + 1
+    }
+    o.sort_by { x, y => if x.at < y.at { .Less } else if x.at > y.at { .Greater } else { .Equal } }
+    o
+}
+
+// ---- questions about the screen, and about what's supported
+
+const PROPS: str = " accent-color align-content align-items align-self all animation animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background background-blend-mode background-clip background-color background-image background-origin background-position background-repeat background-size border border-color border-image border-radius border-style border-width bottom box-shadow box-sizing break-inside clear clip-path color column-count column-gap column-rule column-width columns contain content counter-increment counter-reset cursor direction display filter flex flex-basis flex-direction flex-grow flex-shrink flex-wrap float font font-family font-feature-settings font-kerning font-size font-style font-variant-numeric font-variation-settings font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-row grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens inset isolation justify-content justify-items justify-self left letter-spacing line-height list-style margin mask mask-composite mask-image mask-position mask-repeat mask-size max-height max-width min-height min-width mix-blend-mode object-fit object-position opacity order outline outline-offset overflow overflow-wrap padding perspective place-content place-items place-self pointer-events position right rotate row-gap scale tab-size table-layout text-align text-decoration text-indent text-overflow text-shadow text-transform text-wrap top transform transform-origin transform-style transition translate vertical-align visibility white-space width will-change word-break word-spacing writing-mode z-index -webkit-line-clamp -webkit-text-stroke -webkit-text-fill-color -webkit-backdrop-filter -webkit-mask-image -webkit-appearance "
+fn is_supported(n: str, v: str) -> bool {
+    if n.starts_with("--") { return true }
+    if !PROPS.contains(" $n ") { return false }
+    if n == "color" || n.ends_with("-color") { return css_is_color(v) }
+    if n == "display" { return " block inline inline-block flex inline-flex grid inline-grid table inline-table table-row table-cell none contents list-item flow-root -webkit-box ".contains(" $v ") }
+    true
+}
+
+/// Whether what `@media` or `@supports` asks is so.
+fn asks(s: str, k: Units, support: bool) -> bool {
+    let any = false
+    let pieces = css_split(s, ',')
+    if support { pieces = [s.clone()] }
+    for q in pieces {
+        let now = true
+        let flip = false
+        let or = false
+        for w in css_split(q.replace("(", " (").replace("selector (", "selector(").replace("font-tech (", "font-tech(").replace("calc (", "calc("), ' ') {
+            if w == "not" { flip = true; continue }
+            if w == "and" || w == "only" { or = false; continue }
+            if w == "or" { or = true; continue }
+            let v = if w.starts_with("(") {
+                let inner = "${w[1..std.num.max(1, w.len() - 1)]}".trim()
+                if inner.starts_with("(") || inner.starts_with("not ") || inner.starts_with("not(") { asks(inner, k, support) } else if support { let (a, b) = halves(inner); is_supported(css_name(a), b) } else { asks_one(inner, k) }
+            } else { w == "all" || w == "screen" || w.starts_with("selector(") || w.starts_with("font-") }
+            if flip { v = !v; flip = false }
+            now = if or { now || v } else { now && v }
+        }
+        any = any || now
+    }
+    any
+}
+fn halves(s: str) -> (str, str) { let q = s.find(":") catch { _ => return (s.trim(), "") }; ("${s[0..q]}".trim(), "${s[q + 1..s.len()]}".trim()) }
+fn asks_one(s: str, k: Units) -> bool {
+    let base = Units { em: 16.0, rem: 16.0, ..k }
+    // `400px <= width < 900px`, `width >= 40rem`.
+    if s.contains("<") || s.contains(">") {
+        let t = s.replace("<=", " l ").replace(">=", " g ").replace("<", " < ").replace(">", " > ")
+        let p = css_split(t, ' ')
+        let i: u64 = 0
+        let ok = p.len() > 2
+        while i + 2 < p.len() {
+            let (a, b) = (screen_num(p[i], base), screen_num(p[i + 2], base))
+            let c = p[i + 1].clone()
+            ok = ok && if c == "l" { a <= b } else if c == "g" { a >= b } else if c == "<" { a < b } else { a > b }
+            i += 2
+        }
+        return ok
+    }
+    let (n, v) = halves(s)
+    if v == "" { return n == "color" || n == "hover" || n == "pointer" || n == "width" || n == "height" || n == "grid" && false }
+    if n.starts_with("min-") || n.starts_with("max-") { let (a, b) = (screen_num("${n[4..n.len()]}", base), screen_num(v, base)); return if n.starts_with("min-") { a >= b - 0.001 } else { a <= b + 0.001 } }
+    if n.starts_with("-webkit-min-device") { return css_num(v, 1.0) <= 1.0 }
+    if n == "width" || n == "height" || n == "aspect-ratio" || n == "resolution" { return std.f64.abs(screen_num(n, base) - screen_num(v, base)) < 0.001 }
+    if n == "orientation" { return (v == "landscape") == (k.vw >= k.vh) }
+    if n == "prefers-color-scheme" { return v == "light" }
+    n == "hover" && v == "hover" || n == "any-hover" && v == "hover" || (n == "pointer" || n == "any-pointer") && v == "fine" || n.starts_with("prefers-") && v == "no-preference" || n == "scripting" && v == "enabled" || n == "update" && v == "fast" || n == "display-mode" && v == "browser" || n == "forced-colors" && v == "none"
+}
+fn screen_num(s: str, k: Units) -> f64 {
+    if s == "width" || s == "inline-size" || s == "device-width" { return k.vw }
+    if s == "height" || s == "block-size" || s == "device-height" { return k.vh }
+    if s == "aspect-ratio" { return k.vw / std.num.max(k.vh, 1.0) }
+    if s == "resolution" { return 1.0 }
+    if s.contains("/") { let p = css_split(s, '/'); if p.len() > 1 { return css_num(p[0], 1.0) / css_num(p[1], 1.0) } }
+    if s.ends_with("dppx") || s.ends_with("x") && !s.ends_with("px") { return css_num(s.replace("dppx", "").replace("x", ""), 1.0) }
+    css_len(s, k).px
+}
+
+// ---- selectors
+
+/// Reads a name with its escapes: `w-1\/2`, `\32xl`.
+fn read_name(s: str, mut i: u64) -> str {
+    let o = std.bytes.Bytes.new()
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' && i + 1 < s.len() {
+            i += 1
+            let v: u32 = 0
+            let n: u64 = 0
+            while i < s.len() && n < 6 && hex_of(s.byte(i)) < 16 { v = v * 16 + hex_of(s.byte(i)); i += 1; n += 1 }
+            if n > 0 { if i < s.len() && s.byte(i) == ' ' { i += 1 }; put_char(mut o, v) } else { o.push_byte(s.byte(i)); i += 1 }
+            continue
+        }
+        if !is_word(c) { break }
+        o.push_byte(c)
+        i += 1
+    }
+    std.text.from_utf8_lossy(o.view_of())
+}
+fn put_char(mut o: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { o.push_byte(c.to_u8()) } else if c < 0x800 { o.push_byte((0xC0 | (c >> 6)).to_u8()); o.push_byte((0x80 | (c & 63)).to_u8()) }
+    else if c < 0x10000 { o.push_byte((0xE0 | (c >> 12)).to_u8()); o.push_byte((0x80 | ((c >> 6) & 63)).to_u8()); o.push_byte((0x80 | (c & 63)).to_u8()) }
+    else { o.push_byte((0xF0 | (c >> 18)).to_u8()); o.push_byte((0x80 | ((c >> 12) & 63)).to_u8()); o.push_byte((0x80 | ((c >> 6) & 63)).to_u8()); o.push_byte((0x80 | (c & 63)).to_u8()) }
+}
+
+/// `2n+1`, `odd`, `-n + 3`, `5`.
+fn read_nth(raw: str) -> (i64, i64) {
+    let s = raw.replace(" ", "").replace("+", "")
+    if s == "odd" { return (2, 1) }
+    if s == "even" { return (2, 0) }
+    let q = s.find("n") catch { _ => return (0, css_num(s, 0.0).to_i64()) }
+    let a = "${s[0..q]}"
+    let b = "${s[q + 1..s.len()]}"
+    (if a == "" { 1 } else if a == "-" { -1 } else { css_num(a, 1.0).to_i64() }, if b == "" { 0 } else { css_num(b, 0.0).to_i64() })
+}
+fn picks_of(s: str) -> Vec<Pick> { let o: Vec<Pick> = []; for q in css_split(s, ',') { if read_pick(q) is .Some(p) { o.push(p) } }; o }
+fn heaviest(p: Vec<Pick>) -> u64 { let w: u64 = 0; for q in p { w = std.num.max(w, q.weight) }; w }
+
+/// Reads one selector, or `.None` when it's broken.
+fn read_pick(s: str) -> Option<Pick> {
+    let o = Pick { parts: [], weight: 0, side: 0 }
+    let i: u64 = 0
+    let now = Part { tag: "", id: "", names: [], tests: [], join: ' ' }
+    let any = false
+    let s0 = s.trim()
+    while i < s0.len() {
+        let c = s0.byte(i)
+        if c <= ' ' || c == '>' || c == '+' || c == '~' {
+            let join: u8 = ' '
+            while i < s0.len() && (s0.byte(i) <= ' ' || s0.byte(i) == '>' || s0.byte(i) == '+' || s0.byte(i) == '~') { if s0.byte(i) > ' ' { join = s0.byte(i) }; i += 1 }
+            // A selector for `:has()` can start with a combinator. It hangs on the element that's asked.
+            if !any { now.tests.push(Test { kind: 14 }) }
+            now.join = join
+            o.parts.push(std.mem.replace(mut now, Part { tag: "", id: "", names: [], tests: [], join: ' ' }))
+            any = false
+            continue
+        }
+        any = true
+        if c == '*' { i += 1 }
+        else if c == '.' { i += 1; now.names.push(read_name(s0, mut i)); o.weight += 1 << 8 }
+        else if c == '#' { i += 1; now.id = read_name(s0, mut i); o.weight += 1 << 16 }
+        else if c == '[' {
+            let e = i
+            let quote: u8 = 0
+            while e < s0.len() && (s0.byte(e) != ']' || quote != 0) { let d = s0.byte(e); if quote != 0 { if d == quote { quote = 0 } } else if d == '"' || d == '\'' { quote = d }; e += 1 }
+            now.tests.push(read_attr_test("${s0[i + 1..e]}"))
+            o.weight += 1 << 8
+            i = std.num.min(e + 1, s0.len())
+        }
+        else if c == ':' {
+            let twice = i + 1 < s0.len() && s0.byte(i + 1) == ':'
+            i += if twice { 2 } else { 1 }
+            let name = read_name(s0, mut i)
+            let args = ""
+            if i < s0.len() && s0.byte(i) == '(' { let e = i; let deep: i64 = 0; while e < s0.len() { if s0.byte(e) == '(' { deep += 1 } else if s0.byte(e) == ')' { deep -= 1; if deep == 0 { break } }; e += 1 }; args = "${s0[i + 1..std.num.min(e, s0.len())]}".trim(); i = std.num.min(e + 1, s0.len()) }
+            if twice || name == "before" || name == "after" || name == "first-letter" || name == "first-line" {
+                o.side = if name == "before" { 1 } else if name == "after" { 2 } else if name == "marker" { 3 } else if name == "first-letter" { 4 } else if name == "placeholder" { 5 } else { 9 }
+                o.weight += 1
+                continue
+            }
+            read_pseudo(name, args, mut now, mut o.weight)
+        }
+        else if is_word(c) || c == '\\' { now.tag = read_name(s0, mut i); o.weight += 1 }
+        else if c == '|' || c == '&' { i += 1 }
+        else { return .None }
+    }
+    if !any { return .None }
+    o.parts.push(move now)
+    .Some(move o)
+}
+fn read_pseudo(name: str, args: str, mut now: Part, mut weight: u64) {
+    let one: u64 = 1 << 8
+    if name == "where" { now.tests.push(Test { kind: 6, of: picks_of(args) }); return }
+    if name == "is" || name == "matches" || name == "-webkit-any" || name == "not" || name == "has" { let of = picks_of(args); weight += heaviest(of); now.tests.push(Test { kind: if name == "not" { 5 } else if name == "has" { 7 } else { 6 }, of: move of }); return }
+    weight += one
+    if name == "first-child" { now.tests.push(Test { kind: 1, b: 1 }) } else if name == "last-child" { now.tests.push(Test { kind: 2, b: 1 }) } else if name == "only-child" { now.tests.push(Test { kind: 1, b: 1 }); now.tests.push(Test { kind: 2, b: 1 }) }
+    else if name == "first-of-type" { now.tests.push(Test { kind: 3, b: 1 }) } else if name == "last-of-type" { now.tests.push(Test { kind: 4, b: 1 }) } else if name == "only-of-type" { now.tests.push(Test { kind: 3, b: 1 }); now.tests.push(Test { kind: 4, b: 1 }) }
+    else if name.starts_with("nth-") {
+        let cut = args.find(" of ") catch { _ => args.len() }
+        let (a, b) = read_nth("${args[0..cut]}")
+        let of: Vec<Pick> = if cut < args.len() { picks_of("${args[cut + 4..args.len()]}") } else { [] }
+        weight += heaviest(of)
+        now.tests.push(Test { kind: if name == "nth-child" { 1 } else if name == "nth-last-child" { 2 } else if name == "nth-of-type" { 3 } else { 4 }, a, b, of: move of })
+    }
+    else if name == "root" || name == "host" { now.tests.push(Test { kind: 8 }) } else if name == "empty" { now.tests.push(Test { kind: 9 }) } else if name == "scope" { now.tests.push(Test { kind: 14 }) }
+    else if name == "dir" { now.tests.push(Test { kind: 0, name: "dir", value: args.clone(), op: 1 }) } else if name == "lang" { now.tests.push(Test { kind: 0, name: "lang", value: args.clone(), op: 3 }) }
+    else if name == "disabled" || name == "checked" || name == "required" || name == "open" { now.tests.push(Test { kind: 0, name: name.clone() }) }
+    else if name == "enabled" || name == "any-link" || name == "link" || name == "defined" || name == "read-only" || name == "valid" || name == "optional" { now.tests.push(Test { kind: 11 }) }
+    // Nobody points at a video: `:hover`, `:focus` and the like are never so.
+    else { now.tests.push(Test { kind: 10 }) }
+}
+fn read_attr_test(s: str) -> Test {
+    let q = s.find("=") catch { _ => return Test { kind: 0, name: s.trim() } }
+    let c = if q > 0 { s.byte(q - 1) } else { ' ' }
+    let op: u8 = if c == '~' { 2 } else if c == '|' { 3 } else if c == '^' { 4 } else if c == '$' { 5 } else if c == '*' { 6 } else { 1 }
+    let v = "${s[q + 1..s.len()]}".trim()
+    let any = false
+    if v.ends_with(" i") || v.ends_with("\"i") || v.ends_with("'i") { any = true; v = "${v[0..v.len() - 1]}".trim() } else if v.ends_with(" s") { v = "${v[0..v.len() - 2]}".trim() }
+    Test { kind: 0, name: "${s[0..if op > 1 { q - 1 } else { q }]}".trim().replace("\\", ""), value: unquote(v), op, any_case: any }
+}
+
+fn attr_fits(v: str, t: Test) -> bool {
+    let (a, b) = if t.any_case { (std.text.lower(v), std.text.lower(t.value)) } else { (v.clone(), t.value.clone()) }
+    if t.op == 1 { return a == b }
+    if t.op == 2 { for w in css_split(a, ' ') { if w == b { return true } }; return false }
+    if t.op == 3 { return a == b || a.starts_with("$b-") }
+    if b == "" { return false }
+    if t.op == 4 { a.starts_with(b) } else if t.op == 5 { a.ends_with(b) } else { a.contains(b) }
+}
+
+/// Where an element stands among its brothers and sisters, from 1, and how many there are. With `like` only those of its kind count.
+fn Dom.place_of(d: Dom, i: u64, like: bool, of: Vec<Pick>, here: u64) -> (i64, i64) {
+    let at: i64 = 0
+    let n: i64 = 0
+    for c in d.marks[d.marks[i].up].kids {
+        if d.marks[c].tag == "#text" || like && d.marks[c].tag != d.marks[i].tag { continue }
+        if of.len() > 0 && !d.fits_any(c, of, here) { continue }
+        n += 1
+        if c == i { at = n }
+    }
+    (at, n)
+}
+fn is_nth(at: i64, a: i64, b: i64) -> bool { if at < 1 { false } else if a == 0 { at == b } else { (at - b) % a == 0 && (at - b) / a >= 0 } }
+fn Dom.fits_any(d: Dom, i: u64, p: Vec<Pick>, here: u64) -> bool { for q in p { if q.side == 0 && q.parts.len() > 0 && d.fits(i, q, q.parts.len() - 1, here) { return true } }; false }
+
+fn Dom.fits_part(d: Dom, i: u64, p: Part, here: u64) -> bool {
+    let m = d.marks[i]
+    if p.tag != "" && p.tag != m.tag && !(i == 0 && (p.tag == "html" || p.tag == "body")) { return false }
+    if p.id != "" && m.get("id") != p.id { return false }
+    for n in p.names { let has = false; for q in m.names { if q == n { has = true; break } }; if !has { return false } }
+    for t in p.tests {
+        let ok = if t.kind == 0 { let ok = false; for a in m.attrs { if a.0 == t.name { ok = t.op == 0 || attr_fits(a.1, t) } }; ok }
+            else if t.kind == 1 || t.kind == 3 { i > 0 && is_nth(d.place_of(i, t.kind == 3, t.of, here).0, t.a, t.b) }
+            else if t.kind == 2 || t.kind == 4 { let (at, n) = d.place_of(i, t.kind == 4, t.of, here); i > 0 && at > 0 && is_nth(n - at + 1, t.a, t.b) }
+            else if t.kind == 5 { !d.fits_any(i, t.of, here) } else if t.kind == 6 { d.fits_any(i, t.of, here) } else if t.kind == 7 { d.has_inside(i, t.of) }
+            else if t.kind == 8 { i == 0 } else if t.kind == 9 { m.kids.len() == 0 } else if t.kind == 14 { i == here } else { t.kind == 11 }
+        if !ok { return false }
+    }
+    true
+}
+fn Dom.has_inside(d: Dom, i: u64, p: Vec<Pick>) -> bool {
+    for q in p {
+        let beside = q.parts.len() > 1 && (q.parts[0].join == '+' || q.parts[0].join == '~') && q.parts[0].tests.len() == 1 && q.parts[0].tests[0].kind == 14
+        let one: Vec<Pick> = [q.clone()]
+        if beside { for c in d.marks[d.marks[i].up].kids { if c != i && d.fits_any(c, one, i) { return true } } } else if d.any_below(i, one, i) { return true }
+    }
+    false
+}
+fn Dom.any_below(d: Dom, i: u64, p: Vec<Pick>, here: u64) -> bool { for c in d.marks[i].kids { if d.marks[c].tag != "#text" && (d.fits_any(c, p, here) || d.any_below(c, p, here)) { return true } }; false }
+
+/// Whether a selector fits, from its last part back to its first.
+fn Dom.fits(d: Dom, i: u64, p: Pick, at: u64, here: u64) -> bool {
+    if !d.fits_part(i, p.parts[at], here) { return false }
+    if at == 0 { return true }
+    let join = p.parts[at - 1].join
+    if join == '>' { return i > 0 && d.fits(d.marks[i].up, p, at - 1, here) }
+    if join == ' ' { let q = i; while q > 0 { q = d.marks[q].up; if d.fits(q, p, at - 1, here) { return true } }; return false }
+    if i == 0 { return false }
+    let before: Vec<u64> = []
+    for c in d.marks[d.marks[i].up].kids { if c == i { break }; if d.marks[c].tag != "#text" { before.push(c) } }
+    let q = before.len()
+    while q > 0 { q -= 1; if d.fits(before[q], p, at - 1, here) { return true }; if join == '+' { return false } }
+    false
+}
+
+// ---- which rules count
+
+/// The variables set on one element, and where to look next.
+struct Scope { up: u64, list: Vec<(str, str)> }
+/// What decides styles: the browser's own sheet, the page's, the variables so far and the moment.
+struct Cast { base: Rules, rules: Rules, scopes: Vec<Scope>, k: Units, time: f64 }
+
+fn Cast.known(c: Cast, n: str) -> Option<view Known> { c.rules.known.get_view(n) }
+
+/// What a variable stands for on an element.
+fn Cast.value_of(c: Cast, n: str, scope: u64, deep: u64) -> Option<str> {
+    if deep > 24 { return .None }
+    let s = scope
+    let first = true
+    let kept = true
+    if c.known(n) is .Some(k) { kept = k.inherits }
+    while s > 0 && (first || kept) {
+        let l = c.scopes[s].list.len()
+        while l > 0 { l -= 1; if c.scopes[s].list[l].0 == n { let v = c.scopes[s].list[l].1; if v == "initial" { return if c.known(n) is .Some(k) && k.initial != "" { .Some(k.initial.clone()) } else { .None } }; if v == "inherit" || v == "unset" { break }; return c.fill(v, s, deep + 1) } }
+        s = c.scopes[s].up
+        first = false
+    }
+    if c.known(n) is .Some(k) && k.initial != "" { return .Some(k.initial.clone()) }
+    .None
+}
+/// A value with its variables filled in, or `.None` when one is missing and there's nothing to fall back on.
+fn Cast.fill(c: Cast, v: str, scope: u64, deep: u64) -> Option<str> {
+    if !v.contains("var(") && !v.contains("env(") { return .Some(v.clone()) }
+    let o = ""
+    let at: u64 = 0
+    while at < v.len() {
+        let a = std.num.min(v.find_from("var(", at) catch { _ => v.len() }, v.find_from("env(", at) catch { _ => v.len() })
+        // Part of a longer name, such as `my-var(`, isn't it.
+        o.push(v[at..a])
+        if a >= v.len() { break }
+        let e = a + 4
+        let depth: u64 = 1
+        let comma: u64 = 0
+        while e < v.len() { let q = v.byte(e); if q == '(' { depth += 1 } else if q == ')' { depth -= 1; if depth == 0 { break } } else if q == ',' && depth == 1 && comma == 0 { comma = e }; e += 1 }
+        let name = "${v[a + 4..if comma > 0 { comma } else { std.num.min(e, v.len()) }]}".trim()
+        let got: Option<str> = if v.byte(a) == 'v' { c.value_of(name, scope, deep + 1) } else { .None }
+        if got is .Some(w) { o.push(w) }
+        else if comma > 0 { let .Some(w) = c.fill("${v[comma + 1..std.num.min(e, v.len())]}".trim(), scope, deep + 1) else { return .None }; o.push(w) }
+        else if v.byte(a) == 'e' { o.push("0px") } else { return .None }
+        at = e + 1
+    }
+    .Some(o)
+}
+
+/// A rule that fits: how much it counts, then where it is.
+@derive(Copy)
+struct Hit { key: u64, own: bool, rule: u64, decl: u64, hard: bool }
+
+fn Cast.gather(c: Cast, d: Dom, i: u64, side: u8, own: bool, start: bool, mut o: Vec<Hit>) {
+    let r = if own { c.rules } else { c.base }
+    if r.rules.len() == 0 { return }
+    let m = d.marks[i]
+    c.try_list(r, r.any, d, i, side, own, start, mut o)
+    if r.by_tag.get_view(m.tag) is .Some(v) { c.try_list(r, v, d, i, side, own, start, mut o) }
+    if i == 0 { for t in ["html", "body"] { if r.by_tag.get_view(t) is .Some(v) { c.try_list(r, v, d, i, side, own, start, mut o) } } }
+    for n in m.names { if r.by_name.get_view(n) is .Some(v) { c.try_list(r, v, d, i, side, own, start, mut o) } }
+    if r.by_id.len() > 0 { let id = m.get("id"); if id != "" && r.by_id.get_view(id) is .Some(v) { c.try_list(r, v, d, i, side, own, start, mut o) } }
+}
+fn Cast.try_list(c: Cast, r: Rules, l: Vec<(u64, u64)>, d: Dom, i: u64, side: u8, own: bool, start: bool, mut o: Vec<Hit>) {
+    let _ = c
+    for q in l {
+        let rule = r.rules[q.0]
+        let p = rule.picks[q.1]
+        if p.side != side || rule.start != start || !d.fits(i, p, p.parts.len() - 1, i) { continue }
+        let rank = r.ranks[rule.layer]
+        let w = std.num.min(p.weight >> 16, 15) << 16 | (p.weight & 0xFFFF)
+        for n in 0..rule.list.len() {
+            let hard = rule.list[n].hard
+            // Important rules count the other way round: earlier layers win.
+            o.push(Hit { key: (if own { 1u64 << 60 } else { 0 }) | (if hard { 4000 - rank } else { rank }) << 44 | w << 22 | std.num.min(q.0, 0x3FFFFF), own, rule: q.0, decl: n, hard })
+        }
+    }
+}
+
+/// Everything that's said about an element or its `::before`, in the order it counts, with variables filled in and animations at
+/// their moment. Also the number its variables are kept under.
+fn Cast.list(mut c: Cast, d: Dom, i: u64, up: u64, side: u8) -> (Vec<(str, str)>, u64) {
+    let o: Vec<(str, str)> = []
+    let hits: Vec<Hit> = []
+    c.gather(d, i, side, false, false, mut hits)
+    c.gather(d, i, side, true, false, mut hits)
+    if hits.len() > 1 { hits.sort_by { a, b => if a.key < b.key { .Less } else if a.key > b.key { .Greater } else { a.decl.cmp(b.decl) } } }
+    let inline: Vec<Decl> = if side == 0 { let st = d.marks[i].get("style"); if st == "" { [] } else { read_decls(st) } } else { [] }
+    if side > 0 && hits.len() == 0 { return (move o, up) }
+    // Variables first: everything else may use them.
+    let own: Vec<(str, str)> = []
+    for pass in [false, true] {
+        for h in hits { if h.hard == pass { if h.own { keep_var(c.rules.rules[h.rule].list[h.decl], mut own) } else { keep_var(c.base.rules[h.rule].list[h.decl], mut own) } } }
+        for e in inline { if e.hard == pass { keep_var(e, mut own) } }
+    }
+    let scope = up
+    if own.len() > 0 { c.scopes.push(Scope { up, list: move own }); scope = c.scopes.len() - 1 }
+    let moving = false
+    let page = false
+    for h in hits {
+        if h.hard { continue }
+        if h.own && !page { page = true; if side == 0 { hints(d.marks[i], mut o) } }
+        c.say_hit(h, scope, mut o, mut moving)
+    }
+    if !page && side == 0 { hints(d.marks[i], mut o) }
+    for e in inline { if !e.hard { c.say(e, scope, mut o, mut moving) } }
+    if moving {
+        let n = o.len()
+        let at = c.animate(mut o, scope, up)
+        if at != scope {
+            // Some variables moved: everything that uses them is filled in again.
+            let tail: Vec<(str, str)> = []
+            for q in n..o.len() { tail.push((o[q].0.clone(), o[q].1.clone())) }
+            o.clear()
+            scope = at
+            page = false
+            for h in hits { if h.hard { continue }; if h.own && !page { page = true; if side == 0 { hints(d.marks[i], mut o) } }; c.say_hit(h, scope, mut o, mut moving) }
+            if !page && side == 0 { hints(d.marks[i], mut o) }
+            for e in inline { if !e.hard { c.say(e, scope, mut o, mut moving) } }
+            for q in tail { o.push((q.0.clone(), q.1.clone())) }
+        }
+    }
+    for h in hits { if h.hard { c.say_hit(h, scope, mut o, mut moving) } }
+    for e in inline { if e.hard { c.say(e, scope, mut o, mut moving) } }
+    if c.rules.starts && moving { c.arrive(d, i, side, scope, mut o) }
+    (move o, scope)
+}
+fn Cast.say_hit(c: Cast, h: Hit, scope: u64, mut o: Vec<(str, str)>, mut moving: bool) { if h.own { c.say(c.rules.rules[h.rule].list[h.decl], scope, mut o, mut moving) } else { c.say(c.base.rules[h.rule].list[h.decl], scope, mut o, mut moving) } }
+fn keep_var(e: Decl, mut o: Vec<(str, str)>) { if e.name.starts_with("--") { o.push((e.name.clone(), e.value.clone())) } }
+fn Cast.say(c: Cast, e: Decl, scope: u64, mut o: Vec<(str, str)>, mut moving: bool) {
+    if e.name.starts_with("--") { return }
+    if e.name.starts_with("animation") || e.name.starts_with("transition") { moving = true }
+    if !e.vars { o.push((e.name.clone(), e.value.clone())); return }
+    o.push((e.name.clone(), c.fill(e.value, scope, 0) ?? "unset"))
+}
+/// What attributes say about looks. Every rule of the page counts more.
+fn hints(m: Tag, mut o: Vec<(str, str)>) {
+    if m.vector { for a in m.attrs { if a.0 != "style" && a.0 != "class" && a.0 != "id" { o.push((a.0.clone(), a.1.clone())) } }; return }
+    for a in m.attrs {
+        if a.0 == "width" || a.0 == "height" { if read_number(a.1, 0).1 > 0 { o.push((a.0.clone(), if a.1.ends_with("%") { a.1.clone() } else { "${css_num(a.1, 0.0)}px" })) } }
+        else if a.0 == "dir" { if a.1 == "rtl" || a.1 == "ltr" { o.push(("direction", a.1.clone())) } } else if a.0 == "hidden" { o.push(("display", "none")) }
+        else if a.0 == "align" { o.push(("text-align", a.1.clone())) } else if a.0 == "bgcolor" { o.push(("background-color", a.1.clone())) } else if a.0 == "valign" { o.push(("vertical-align", a.1.clone())) }
+        else if a.0 == "type" && m.tag == "ol" { o.push(("list-style-type", if a.1 == "a" { "lower-alpha" } else if a.1 == "A" { "upper-alpha" } else if a.1 == "i" { "lower-roman" } else if a.1 == "I" { "upper-roman" } else { "decimal" })) }
+        else if a.0 == "border" && m.tag == "table" { o.push(("border", "${css_num(a.1, 1.0)}px outset #808080")) }
+    }
+}
+
+// ---- animations
+
+/// One animation of an element, its times in seconds.
+struct Moving { name: str, long: f64, delay: f64, count: f64, way: str, fill: str, ease: str, still: bool }
+
+fn css_ease(s: str, t: f64) -> f64 {
+    if s == "linear" { return t }
+    if s == "" || s == "ease" { return bezier(0.25, 0.1, 0.25, 1.0).at(t) }
+    if s == "ease-in" { return bezier(0.42, 0.0, 1.0, 1.0).at(t) }
+    if s == "ease-out" { return bezier(0.0, 0.0, 0.58, 1.0).at(t) }
+    if s == "ease-in-out" { return bezier(0.42, 0.0, 0.58, 1.0).at(t) }
+    let (n, args) = css_call(if s == "step-start" { "steps(1,start)" } else if s == "step-end" { "steps(1,end)" } else { s })
+    let p = css_split(args, ',')
+    if n == "cubic-bezier" && p.len() == 4 { return bezier(css_num(p[0], 0.0), css_num(p[1], 0.0), css_num(p[2], 1.0), css_num(p[3], 1.0)).at(t) }
+    if n == "steps" && p.len() > 0 {
+        let k = std.num.max(1.0, css_num(p[0], 1.0))
+        let how = if p.len() > 1 { p[1].clone() } else { "end" }
+        let q = std.f64.floor(t * k + 0.000001)
+        if how == "start" || how == "jump-start" { return std.num.min(1.0, (q + 1.0) / k) }
+        if how == "jump-none" { return std.num.min(1.0, q / std.num.max(1.0, k - 1.0)) }
+        if how == "jump-both" { return std.num.min(1.0, (q + 1.0) / (k + 1.0)) }
+        return std.num.min(1.0, q / k)
+    }
+    if n == "linear" && p.len() > 1 {
+        // Points with places of their own, spread out where none is given.
+        let v: Vec<(f64, f64)> = []
+        for w in p { let q = css_split(w, ' '); let x: f64 = -1.0; let y: f64 = 0.0; for z in q { if z.ends_with("%") { x = css_num(z, 0.0) } else { y = css_num(z, 0.0) } }; v.push((x, y)) }
+        if v[0].0 < 0.0 { v[0] = (0.0, v[0].1) }
+        let last = v.len() - 1
+        if v[last].0 < 0.0 { v[last] = (1.0, v[last].1) }
+        for i in 1..last { if v[i].0 < 0.0 { let e = i; while v[e].0 < 0.0 { e += 1 }; v[i] = (v[i - 1].0 + (v[e].0 - v[i - 1].0) / (e - i + 1).to_f64(), v[i].1) } }
+        let i: u64 = 1
+        while i < last && t > v[i].0 { i += 1 }
+        let (a, b) = (v[i - 1], v[i])
+        return if b.0 <= a.0 { b.1 } else { a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0) }
+    }
+    t
+}
+
+fn last_of(o: Vec<(str, str)>, n: str) -> Option<str> { let q = o.len(); while q > 0 { q -= 1; if o[q].0 == n { return .Some(o[q].1.clone()) } }; .None }
+
+/// The animations a list of properties asks for.
+fn moves_of(o: Vec<(str, str)>) -> Vec<Moving> {
+    let all: Vec<Moving> = []
+    let names = ""
+    let parts: [str; 7] = ["", "", "", "", "", "", ""]
+    let keys: [str; 7] = ["animation-duration", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-timing-function", "animation-play-state"]
+    for e in o {
+        if e.0 == "animation" {
+            names = ""
+            for q in 0..7u64 { parts[q] = "" }
+            all.clear()
+            for one in css_split(e.1, ',') {
+                let m = Moving { name: "", long: 0.0, delay: 0.0, count: 1.0, way: "normal", fill: "none", ease: "ease", still: false }
+                let times: u64 = 0
+                for w in css_split(one, ' ') {
+                    if css_time(w) is .Some(t) { if times == 0 { m.long = t } else { m.delay = t }; times += 1 }
+                    else if w == "infinite" { m.count = 1.0e18 } else if read_number(w, 0).1 == w.len() { m.count = css_num(w, 1.0) }
+                    else if w == "normal" || w == "reverse" || w == "alternate" || w == "alternate-reverse" { m.way = w.clone() } else if w == "forwards" || w == "backwards" || w == "both" { m.fill = w.clone() }
+                    else if w == "paused" { m.still = true } else if w == "running" {} else if w.starts_with("ease") || w == "linear" || w.starts_with("cubic-bezier(") || w.starts_with("steps(") || w.starts_with("linear(") || w.starts_with("step-") { m.ease = w.clone() }
+                    else if w != "none" { m.name = unquote(w) }
+                }
+                all.push(move m)
+            }
+        } else if e.0 == "animation-name" { names = e.1.clone() } else { for q in 0..7u64 { if keys[q] == e.0 { parts[q] = e.1.clone() } } }
+    }
+    if names != "" { let l = css_split(names, ','); while all.len() < l.len() { all.push(Moving { name: "", long: 0.0, delay: 0.0, count: 1.0, way: "normal", fill: "none", ease: "ease", still: false }) }; all.truncate(l.len()); for i in 0..l.len() { all[i].name = unquote(l[i]) } }
+    for q in 0..7u64 {
+        if parts[q] == "" { continue }
+        let l = css_split(parts[q], ',')
+        for i in 0..all.len() {
+            let v = nth_of(l, i)
+            if q == 0 { all[i].long = css_time(v) ?? 0.0 } else if q == 1 { all[i].delay = css_time(v) ?? 0.0 } else if q == 2 { all[i].count = if v == "infinite" { 1.0e18 } else { css_num(v, 1.0) } } else if q == 3 { all[i].way = v } else if q == 4 { all[i].fill = v } else if q == 5 { all[i].ease = v } else { all[i].still = v == "paused" }
+        }
+    }
+    all
+}
+
+/// What a property is when nobody says, as text that can be mixed.
+fn plain_value(n: str) -> str {
+    if n == "opacity" || n == "scale" || n == "flex-grow" || n.ends_with("-opacity") { "1" } else if n == "color" || n == "border-color" || n == "fill" { "currentColor" } else if n == "background-color" || n == "box-shadow" || n == "text-shadow" { if n == "background-color" { "transparent" } else { "none" } }
+    else if n == "transform" || n == "translate" || n == "rotate" || n == "filter" || n == "backdrop-filter" || n == "clip-path" { "none" }
+    else if n.starts_with("margin") || n.starts_with("padding") || n == "letter-spacing" || n == "border-radius" || n.ends_with("-radius") || n == "stroke-dashoffset" || n == "word-spacing" || n == "gap" || n == "border-width" { "0px" } else { "" }
+}
+/// A keyframe's own name for things, so a colour as `background` meets one as `background-color`.
+fn move_name(n: str, v: str) -> str { if n == "background" && css_is_color(v) { "background-color" } else { n.clone() } }
+
+/// Puts the values of running animations after the rest. Variables that move go in a scope of their own.
+fn Cast.animate(mut c: Cast, mut o: Vec<(str, str)>, scope: u64, up: u64) -> u64 {
+    let all = moves_of(o)
+    let since = if c.value_of("--blotion-start", scope, 0) is .Some(v) { css_time(v) ?? 0.0 } else { 0.0 }
+    let vars: Vec<(str, str)> = []
+    let said: Vec<(str, str)> = []
+    for m in all {
+        let keys: Vec<Key> = c.rules.moves.lookup(m.name) ?? []
+        if keys.len() == 0 { continue }
+        let t = (if m.still { 0.0 } else { c.time - since }) - m.delay
+        let whole = m.long * m.count
+        let ends = t >= whole
+        if t < 0.0 && m.fill != "backwards" && m.fill != "both" || ends && m.fill != "forwards" && m.fill != "both" { continue }
+        let turns = if t < 0.0 { 0.0 } else if ends { m.count } else { t / m.long }
+        let turn = std.f64.floor(turns)
+        let p = turns - turn
+        if ends && p == 0.0 && turns > 0.0 { turn -= 1.0; p = 1.0 }
+        let odd = turn - std.f64.floor(turn / 2.0) * 2.0 >= 1.0
+        if m.way == "reverse" || m.way == "alternate" && odd || m.way == "alternate-reverse" && !odd { p = 1.0 - p }
+        let done: Vec<str> = []
+        for k in keys {
+            for e in k.list {
+                let n = move_name(e.name, e.value)
+                if done.contains(n) || n == "animation-timing-function" { continue }
+                done.push(n.clone())
+                // The two keyframes this moment lies between.
+                let (a, b) = (keys.len(), keys.len())
+                for q in 0..keys.len() { for x in keys[q].list { if move_name(x.name, x.value) == n { if keys[q].at <= p { a = q } else if b == keys.len() { b = q } } } }
+                let under = c.under_value(o, n, scope)
+                let from = if a < keys.len() { c.key_value(keys[a], n, scope) } else { under.clone() }
+                let to = if b < keys.len() { c.key_value(keys[b], n, scope) } else if a < keys.len() && keys[a].at >= 1.0 { from.clone() } else { under.clone() }
+                let x0 = if a < keys.len() { keys[a].at } else { 0.0 }
+                let x1 = if b < keys.len() { keys[b].at } else { 1.0 }
+                let ease = if a < keys.len() && keys[a].ease != "" { keys[a].ease.clone() } else { m.ease.clone() }
+                let q = if x1 > x0 { css_ease(ease, (p - x0) / (x1 - x0)) } else { 1.0 }
+                let v = between_css(n, from, to, q, c.k)
+                if n.starts_with("--") { vars.push((n, v)) } else { said.push((n, v)) }
+            }
+        }
+    }
+    let at = scope
+    if vars.len() > 0 {
+        c.scopes.push(Scope { up: scope, list: move vars })
+        at = c.scopes.len() - 1
+        // Variables that aren't handed down still have to be found one step up, on this same element.
+        if scope != up { let more: Vec<(str, str)> = []; for q in c.scopes[scope].list { more.push((q.0.clone(), q.1.clone())) }; for q in c.scopes[at].list { more.push((q.0.clone(), q.1.clone())) }; c.scopes[at] = Scope { up, list: move more } }
+    }
+    for q in said { o.push((q.0.clone(), q.1.clone())) }
+    at
+}
+fn Cast.key_value(c: Cast, k: Key, n: str, scope: u64) -> str { let o = ""; for e in k.list { if move_name(e.name, e.value) == n { o = c.fill(e.value, scope, 0) ?? "" } }; o }
+fn Cast.under_value(c: Cast, o: Vec<(str, str)>, n: str, scope: u64) -> str {
+    if n.starts_with("--") { return c.value_of(n, scope, 0) ?? "" }
+    if last_of(o, n) is .Some(v) && v != "unset" && v != "initial" { return v }
+    if n == "background-color" && last_of(o, "background") is .Some(v) { for w in css_split(v, ' ') { if css_is_color(w) { return w.clone() } } }
+    if n == "translate" || n == "scale" || n == "rotate" { return "none" }
+    plain_value(n)
+}
+
+/// `@starting-style`: where a `transition` comes from when an element first shows.
+fn Cast.arrive(c: Cast, d: Dom, i: u64, side: u8, scope: u64, mut o: Vec<(str, str)>) {
+    let hits: Vec<Hit> = []
+    c.gather(d, i, side, true, true, mut hits)
+    if hits.len() == 0 { return }
+    hits.sort_by { a, b => if a.key < b.key { .Less } else if a.key > b.key { .Greater } else { a.decl.cmp(b.decl) } }
+    let from: Vec<(str, str)> = []
+    let _ = hits.len()
+    let moving = false
+    for h in hits { c.say_hit(h, scope, mut from, mut moving) }
+    let (names, longs, delays, eases): (Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    for e in o {
+        if e.0 == "transition" {
+            names.clear(); longs.clear(); delays.clear(); eases.clear()
+            for one in css_split(e.1, ',') {
+                let (n, l, w, z) = ("all", "0s", "0s", "ease")
+                let times: u64 = 0
+                for q in css_split(one, ' ') { if css_time(q) is .Some(_) { if times == 0 { l = q.clone() } else { w = q.clone() }; times += 1 } else if q.starts_with("ease") || q == "linear" || q.contains("(") || q.starts_with("step-") { z = q.clone() } else if q != "allow-discrete" { n = q.clone() } }
+                names.push(n); longs.push(l); delays.push(w); eases.push(z)
+            }
+        } else if e.0 == "transition-property" { names = css_split(e.1, ',') } else if e.0 == "transition-duration" { longs = css_split(e.1, ',') } else if e.0 == "transition-delay" { delays = css_split(e.1, ',') } else if e.0 == "transition-timing-function" { eases = css_split(e.1, ',') }
+    }
+    let since = if c.value_of("--blotion-start", scope, 0) is .Some(v) { css_time(v) ?? 0.0 } else { 0.0 }
+    if names.len() == 0 && longs.len() > 0 { names.push("all") }
+    for e in from {
+        for q in 0..names.len() {
+            if names[q] != "all" && css_name(names[q]) != e.0 { continue }
+            let long = css_time(nth_of(longs, q)) ?? 0.0
+            let t = c.time - since - (css_time(nth_of(delays, q)) ?? 0.0)
+            if long <= 0.0 || t >= long { continue }
+            let v = between_css(e.0, e.1, c.under_value(o, e.0, scope), css_ease(nth_of(eases, q), unit(t / long)), c.k)
+            o.push((e.0.clone(), v))
+        }
+    }
+}
+
+// ---- mixing values
+
+fn css_px_text(c: Px) -> str { let q = c.whole(); "color(srgb ${q.r} ${q.g} ${q.b} / ${q.a})" }
+/// Whether colours mix the old way, in plain sRGB.
+fn is_old_color(s: str) -> bool { !(s.starts_with("okl") || s.starts_with("lab") || s.starts_with("lch") || s.starts_with("color(") || s.starts_with("color-mix")) }
+
+/// Functions that do nothing, to mix with when the other side has none.
+fn idle(s: str) -> str {
+    let o = ""
+    for one in css_split(s.replace(")", ") "), ' ') {
+        let (n, args) = css_call(one)
+        let k = css_split(args, ',').len()
+        let v = if n.starts_with("scale") || n == "brightness" || n == "contrast" || n == "saturate" || n == "opacity" { "1" } else if n.starts_with("rotate") || n.starts_with("skew") || n == "hue-rotate" { "0deg" } else if n == "drop-shadow" { "0 0 0 transparent" } else if n == "grayscale" || n == "sepia" || n == "invert" { "0" } else { "0px" }
+        let list = v.clone()
+        if n == "matrix" { list = "1,0,0,1,0,0" } else if n == "rotate3d" { let p = css_split(args, ','); list = "${p[0]},${nth_of(p, 1)},${nth_of(p, 2)},0deg" } else { for _ in 1..std.num.max(1u64, k) { list = "$list,$v" } }
+        o = "$o $n($list)"
+    }
+    o.trim()
+}
+
+/// Part of the way from one value to another.
+fn between_css(n: str, a: str, b: str, t: f64, k: Units) -> str {
+    if a == b { return a.clone() }
+    let half = if t < 0.5 { a.clone() } else { b.clone() }
+    if n == "transform" || n.ends_with("filter") {
+        let (u, v) = (if a == "none" || a == "" { idle(b) } else { a.clone() }, if b == "none" || b == "" { idle(a) } else { b.clone() })
+        let (p, q) = (css_split(u.replace(")", ") "), ' '), css_split(v.replace(")", ") "), ' '))
+        let same = true
+        for i in 0..std.num.min(p.len(), q.len()) { if css_call(p[i]).0 != css_call(q[i]).0 { same = false } }
+        if same {
+            // A longer list goes on by itself.
+            let o = ""
+            for i in 0..std.num.max(p.len(), q.len()) { let x = if i < p.len() { p[i].clone() } else { idle(q[i]) }; let y = if i < q.len() { q[i].clone() } else { idle(p[i]) }; o = "$o ${blend_css(x, y, t) ?? y}" }
+            return o.trim()
+        }
+        if n == "transform" { return between_turns(u, v, t, k) }
+        return half
+    }
+    if n == "translate" || n == "rotate" || n == "scale" {
+        let zero = if n == "scale" { "1" } else if n == "rotate" { "0deg" } else { "0px" }
+        let (p, q) = (css_split(if a == "none" || a == "" { zero } else { a }, ' '), css_split(if b == "none" || b == "" { zero } else { b }, ' '))
+        while p.len() < q.len() { p.push(if n == "scale" && p.len() == 1 { p[0].clone() } else { zero.clone() }) }
+        while q.len() < p.len() { q.push(if n == "scale" && q.len() == 1 { q[0].clone() } else { zero.clone() }) }
+        let o = ""
+        for i in 0..p.len() { o = "$o ${blend_css(p[i], q[i], t) ?? q[i].clone()}" }
+        return o.trim()
+    }
+    if n.ends_with("shadow") {
+        let (p, q): (Vec<str>, Vec<str>) = (if a == "none" || a == "" { [] } else { css_split(a, ',') }, if b == "none" || b == "" { [] } else { css_split(b, ',') })
+        while p.len() < q.len() { p.push(if q[p.len()].contains("inset") { "inset 0 0 0 0 transparent" } else { "0 0 0 0 transparent" }) }
+        while q.len() < p.len() { q.push(if p[q.len()].contains("inset") { "inset 0 0 0 0 transparent" } else { "0 0 0 0 transparent" }) }
+        let o = ""
+        for i in 0..p.len() {
+            let (x, y) = (css_shades(p[i], k, Px { a: 1.0 }), css_shades(q[i], k, Px { a: 1.0 }))
+            if x.len() == 0 || y.len() == 0 { return half }
+            let m = fn_mix(x[0].color, y[0].color, t)
+            o = "$o${if i > 0 { "," } else { "" }}${if y[0].inset { "inset " } else { "" }}${line_mix(x[0].x, y[0].x, t)}px ${line_mix(x[0].y, y[0].y, t)}px ${std.num.max(0.0f64, line_mix(x[0].blur, y[0].blur, t))}px ${if n == "text-shadow" { "" } else { "${line_mix(x[0].spread, y[0].spread, t)}px " }}${css_px_text(m)}"
+        }
+        return o
+    }
+    blend_css(a, b, t) ?? half
+}
+fn line_mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+fn fn_mix(a: Px, b: Px, t: f64) -> Px { a.mix(b, t.to_f32()) }
+
+fn is_sum(v: str) -> bool { v.starts_with("calc(") || v.starts_with("min(") || v.starts_with("max(") || v.starts_with("clamp(") }
+/// Any two values that are built alike, number by number. `.None` when they aren't.
+fn blend_css(a: str, b: str, t: f64) -> Option<str> {
+    if a == b { return .Some(a.clone()) }
+    let now = Px { a: 1.0 }
+    if css_color(a, now) is .Some(p) && css_color(b, now) is .Some(q) { return .Some(css_px_text(if is_old_color(a) && is_old_color(b) { fn_mix(p, q, t) } else { mix_through(p, q, t, 2, 0) })) }
+    for c in [44u8, 32u8] {
+        let (p, q) = (css_split(a, c), css_split(b, c))
+        if p.len() < 2 && q.len() < 2 { continue }
+        if p.len() != q.len() { return .None }
+        let o = ""
+        for i in 0..p.len() { let .Some(v) = blend_css(p[i], q[i], t) else { return .None }; o = if i == 0 { v } else if c == ',' { "$o,$v" } else { "$o $v" } }
+        return .Some(o)
+    }
+    let (x, i) = read_number(a, 0)
+    let (y, j) = read_number(b, 0)
+    if i > 0 && j > 0 {
+        let (u, v) = ("${a[i..a.len()]}", "${b[j..b.len()]}")
+        if u == v || x == 0.0 && u == "" { return .Some("${line_mix(x, y, t)}$v") }
+        if y == 0.0 && v == "" { return .Some("${line_mix(x, y, t)}$u") }
+        return .Some("calc($a * ${1.0 - t} + $b * $t)")
+    }
+    if (i > 0 || is_sum(a)) && (j > 0 || is_sum(b)) { return .Some("calc($a * ${1.0 - t} + $b * $t)") }
+    let (m, u) = css_call(a)
+    let (n, v) = css_call(b)
+    if m != "" && m == n { let .Some(w) = blend_css(u, v, t) else { return .None }; return .Some("$m($w)") }
+    .None
+}
+
+/// Where a transform moves to, how far it turns, how much it grows both ways and how far it leans.
+fn turn_parts(s: str, k: Units) -> [f64; 6] {
+    let m = flat_turn(css_steps(s, k), 0.0, 0.0)
+    let sx = std.num.max(std.f64.hypot(m.a, m.d), 0.000001)
+    let sy = (m.a * m.e - m.b * m.d) / sx
+    [m.c, m.f, std.f64.atan2(m.d, m.a), sx, sy, (m.a * m.b + m.d * m.e) / sx / if sy == 0.0 { 1.0 } else { sy }]
+}
+/// Transforms that aren't built alike, taken apart into moving, turning, leaning and growing.
+fn between_turns(a: str, b: str, t: f64, k: Units) -> str {
+    let (p, q) = (turn_parts(a, k), turn_parts(b, k))
+    let d = q[2] - p[2]
+    if d > PI { p[2] += 2.0 * PI } else if d < 0.0 - PI { q[2] += 2.0 * PI }
+    let v: [f64; 6] = [0.0; 6]
+    for i in 0..6u64 { v[i] = line_mix(p[i], q[i], t) }
+    let (s, c) = std.f64.sin_cos(v[2])
+    "matrix(${c * v[3]},${s * v[3]},${(c * v[5] - s) * v[4]},${(s * v[5] + c) * v[4]},${v[0]},${v[1]})"
+}
+fn flat_turn(steps: Vec<Step>, w: f64, h: f64) -> Matrix {
+    let m = Matrix {}
+    let q = steps.len()
+    while q > 0 {
+        q -= 1
+        m = match steps[q] { .Move(a, b) => m.move_by(a.of(w), b.of(h)), .Scale(a, b) => m.scale(a, b), .Turn(a) => m.turn(a), .Skew(a, b) => m.skew(a, b), .Flat(v) => m.then(Matrix { a: v[0], d: v[1], b: v[2], e: v[3], c: v[4], f: v[5] }), _ => m }
+    }
+    m
+}

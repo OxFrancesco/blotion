@@ -745,7 +745,7 @@ void blot_audio_take(int64_t h, float *out, size_t n) {
 // ---------------------------------------------------------------- type
 
 static FT_Library ft;
-typedef struct { FT_Face face; hb_font_t *hb; double size, weight, optical, slant, bold; double set; } Face;
+typedef struct { FT_Face face; hb_font_t *hb; double size, weight, optical, slant, bold; double set; char tune[256], had[128]; hb_feature_t tags[24]; unsigned count; int back; } Face;
 
 int64_t blot_font_open(const uint8_t *path, size_t n) {
   if (!ft && FT_Init_FreeType(&ft)) FAIL("FreeType would not start");
@@ -761,16 +761,22 @@ int64_t blot_font_open(const uint8_t *path, size_t n) {
 // Size in pixels, and a weight for fonts that hold a range of them.
 static void face_set(Face *f, double size, double weight) {
   double optical = f->optical > 0 ? f->optical : size;
-  if (f->size == size && f->weight == weight && f->set == optical) return;
+  const char *axes = strchr(f->tune, '|');
+  axes = axes ? axes + 1 : "";
+  if (f->size == size && f->weight == weight && f->set == optical && !strcmp(f->had, axes)) return;
   if (!FT_IS_SCALABLE(f->face) && FT_HAS_FIXED_SIZES(f->face)) FT_Select_Size(f->face, f->face->num_fixed_sizes - 1);
   if (FT_IS_SCALABLE(f->face)) FT_Set_Char_Size(f->face, 0, (FT_F26Dot6)lround(size * 64), 72, 72);
   FT_MM_Var *mm = NULL;
-  if (weight > 0 && FT_HAS_MULTIPLE_MASTERS(f->face) && !FT_Get_MM_Var(f->face, &mm)) {
+  if ((weight > 0 || *axes || *f->had) && FT_HAS_MULTIPLE_MASTERS(f->face) && !FT_Get_MM_Var(f->face, &mm)) {
     FT_Fixed at[16];
     for (FT_UInt i = 0; i < mm->num_axis && i < 16; i++) {
       FT_Var_Axis *x = &mm->axis[i];
       at[i] = x->def;
-      double v = x->tag == FT_MAKE_TAG('w', 'g', 'h', 't') ? weight : x->tag == FT_MAKE_TAG('o', 'p', 's', 'z') ? optical : x->def / 65536.0;
+      double v = x->tag == FT_MAKE_TAG('w', 'g', 'h', 't') && weight > 0 ? weight : x->tag == FT_MAKE_TAG('o', 'p', 's', 'z') ? optical : x->def / 65536.0;
+      // An axis asked for by name, as in `wdth=80,`.
+      char tag[6] = {(char)(x->tag >> 24), (char)(x->tag >> 16), (char)(x->tag >> 8), (char)x->tag, '=', 0};
+      const char *own = strstr(axes, tag);
+      if (own) v = strtod(own + 5, NULL);
       FT_Fixed w = (FT_Fixed)(v * 65536);
       at[i] = w < x->minimum ? x->minimum : w > x->maximum ? x->maximum : w;
     }
@@ -779,6 +785,22 @@ static void face_set(Face *f, double size, double weight) {
   }
   hb_ft_font_changed(f->hb);
   f->size = size; f->weight = weight; f->set = optical;
+  snprintf(f->had, sizeof f->had, "%s", axes);
+}
+
+// Font features in HarfBuzz's words, then a bar and axes: `tnum=1,ss01=1,|wdth=80,`. `back` shapes from right to left.
+int32_t blot_tune(int64_t h, const uint8_t *s, size_t n, int32_t back) {
+  Face *f = P(h);
+  f->back = back;
+  if (n >= sizeof f->tune) n = sizeof f->tune - 1;
+  if (strlen(f->tune) == n && !memcmp(f->tune, s, n)) return 0;
+  memcpy(f->tune, s, n); f->tune[n] = 0; f->count = 0;
+  for (char *p = f->tune; *p && *p != '|' && f->count < 24;) {
+    size_t k = strcspn(p, ",|");
+    if (k && hb_feature_from_string(p, (int)k, &f->tags[f->count])) f->count++;
+    p += k; if (*p == ',') p++;
+  }
+  return 0;
 }
 
 // How much a font that only holds pictures at one size has to grow. 1 for the others.
@@ -822,9 +844,12 @@ int64_t blot_shape(int64_t h, double size, double weight, double tracking, const
   hb_buffer_t *b = hb_buffer_create();
   hb_buffer_add_utf8(b, (const char *)s, (int)n, 0, (int)n);
   hb_buffer_guess_segment_properties(b);
+  hb_buffer_set_direction(b, f->back ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
   // CSS turns ligatures off when letters are spaced.
-  hb_feature_t off[2] = {{HB_TAG('l', 'i', 'g', 'a'), 0, 0, (unsigned)-1}, {HB_TAG('c', 'l', 'i', 'g'), 0, 0, (unsigned)-1}};
-  hb_shape(f->hb, b, off, tracking != 0 ? 2 : 0);
+  hb_feature_t off[26] = {{HB_TAG('l', 'i', 'g', 'a'), 0, 0, (unsigned)-1}, {HB_TAG('c', 'l', 'i', 'g'), 0, 0, (unsigned)-1}};
+  unsigned m = tracking != 0 ? 2 : 0;
+  for (unsigned i = 0; i < f->count; i++) off[m++] = f->tags[i];
+  hb_shape(f->hb, b, off, m);
   unsigned k = 0;
   hb_glyph_info_t *g = hb_buffer_get_glyph_infos(b, &k);
   hb_glyph_position_t *p = hb_buffer_get_glyph_positions(b, &k);

@@ -1,0 +1,463 @@
+namespace blotion
+
+// SVG's `<filter>`: every step makes a picture that later steps can use by name.
+
+/// A picture between two steps: four numbers a pixel, colours multiplied by transparency, in plain sRGB or in linear light.
+struct Slab { w: u64, h: u64, px: Vec<f32>, linear: bool }
+
+fn Slab.of(w: u64, h: u64, linear: bool) -> Slab { Slab { w, h, px: Vec.filled<f32>(w * h * 4, 0.0f32), linear } }
+@inline
+fn Slab.at(s: Slab, x: i64, y: i64) -> Px { if x < 0 || y < 0 || x >= s.w.to_i64() || y >= s.h.to_i64() { return Px {} }; let i = (y.to_u64() * s.w + x.to_u64()) * 4; Px { r: s.px[i], g: s.px[i + 1], b: s.px[i + 2], a: s.px[i + 3] } }
+@inline
+fn Slab.set(mut s: Slab, i: u64, p: Px) { s.px[i * 4] = p.r; s.px[i * 4 + 1] = p.g; s.px[i * 4 + 2] = p.b; s.px[i * 4 + 3] = p.a }
+@inline
+fn Slab.get(s: Slab, i: u64) -> Px { Px { r: s.px[i * 4], g: s.px[i * 4 + 1], b: s.px[i * 4 + 2], a: s.px[i * 4 + 3] } }
+
+/// Runs a function over every pixel.
+fn Slab.each(mut s: Slab, how: Px -> Px) { for i in 0..s.w * s.h { let p = s.get(i); s.set(i, how(p)) } }
+/// The other kind of light, by a table as fine as eight bits need.
+fn Slab.light(mut s: Slab, linear: bool) {
+    if s.linear == linear { return }
+    s.linear = linear
+    let t: Vec<f32> = [(if linear { unbend(i.to_f64() / 1023.0) } else { bend(i.to_f64() / 1023.0) }).to_f32() for i in 0..1024u64]
+    let n = s.w * s.h
+    for i in 0..n {
+        let a = s.px[i * 4 + 3]
+        if a <= 0.0 { continue }
+        for c in 0..3u64 {
+            let v = sat(s.px[i * 4 + c] / a) * 1023.0
+            let k = std.num.min(v.to_u32().to_u64(), 1022)
+            let f = v - k.to_f32()
+            s.px[i * 4 + c] = (t[k] + (t[k + 1] - t[k]) * f) * a
+        }
+    }
+}
+/// Nothing outside of a box.
+fn Slab.crop(mut s: Slab, x0: f64, y0: f64, x1: f64, y1: f64) {
+    for y in 0..s.h { for x in 0..s.w { let (u, v) = (x.to_f64() + 0.5, y.to_f64() + 0.5); if u < x0 || v < y0 || u > x1 || v > y1 { s.set(y * s.w + x, Px {}) } } }
+}
+
+/// Blurs along rows or columns: a true bell for small amounts, three boxes for larger ones, as the specification suggests.
+fn Slab.soften(mut s: Slab, sigma: f64, down: bool) {
+    if sigma <= 0.01 { return }
+    let (n, lines) = if down { (s.h, s.w) } else { (s.w, s.h) }
+    let step = if down { s.w * 4 } else { 4 }
+    let next = if down { 4 } else { s.w * 4 }
+    let line: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    let out: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    let tap: Vec<f32> = []
+    if sigma < 2.0 { let r = std.f64.ceil(sigma * 3.0).to_i64(); let sum: f64 = 0.0; for i in 0 - r..r + 1 { sum += std.f64.exp(0.0 - (i * i).to_f64() / (2.0 * sigma * sigma)) }; for i in 0 - r..r + 1 { tap.push((std.f64.exp(0.0 - (i * i).to_f64() / (2.0 * sigma * sigma)) / sum).to_f32()) } }
+    let d = std.f64.floor(sigma * 3.0 * std.f64.sqrt(2.0 * PI) / 4.0 + 0.5).to_i64()
+    for l in 0..lines {
+        for c in 0..4u64 {
+            let at = l * next + c
+            let any = false
+            for i in 0..n { let v = s.px[at + i * step]; line[i] = v; if v != 0.0 { any = true } }
+            if !any { continue }
+            if sigma < 2.0 { let r = (tap.len() / 2).to_i64(); for i in 0..n { let v: f32 = 0.0; for k in 0..tap.len() { let q = i.to_i64() + k.to_i64() - r; if q >= 0 && q < n.to_i64() { v += line[q.to_u64()] * tap[k] } }; out[i] = v }; std.mem.swap(mut line, mut out) }
+            else {
+                for pass in 0..3u64 {
+                    // An even box leans one way, then the other, and the last one is odd again.
+                    let (before, after) = if d % 2 == 1 { (d / 2, d / 2) } else if pass == 0 { (d / 2, d / 2 - 1) } else if pass == 1 { (d / 2 - 1, d / 2) } else { (d / 2, d / 2) }
+                    let k = 1.0 / (before + after + 1).to_f32()
+                    let sum: f64 = 0.0
+                    for i in 0..std.num.min(after, n.to_i64()) { sum += line[i.to_u64()].to_f64() }
+                    for i in 0..n {
+                        let q = i.to_i64() + after
+                        if q < n.to_i64() { sum += line[q.to_u64()].to_f64() }
+                        out[i] = sum.to_f32() * k
+                        let z = i.to_i64() - before
+                        if z >= 0 { sum -= line[z.to_u64()].to_f64() }
+                    }
+                    std.mem.swap(mut line, mut out)
+                }
+            }
+            for i in 0..n { s.px[at + i * step] = line[i] }
+        }
+    }
+}
+
+/// Makes everything thicker or thinner: the largest or smallest number near each pixel.
+fn Slab.thicken(mut s: Slab, rx: u64, ry: u64, grow: bool) {
+    for pass in 0..2u64 {
+        let r = if pass == 0 { rx } else { ry }
+        if r == 0 { continue }
+        let from = s.px.clone()
+        let step = if pass == 0 { 1 } else { s.w }
+        for y in 0..s.h {
+            for x in 0..s.w {
+                let (i, n) = if pass == 0 { (x, s.w) } else { (y, s.h) }
+                let at = y * s.w + x
+                for c in 0..4u64 {
+                    let v = from[at * 4 + c]
+                    if !grow && (i < r || i + r >= n) { v = 0.0 }
+                    for k in 1..r + 1 {
+                        if i >= k { let q = from[(at - k * step) * 4 + c]; v = if grow { std.num.max(v, q) } else { std.num.min(v, q) } }
+                        if i + k < n { let q = from[(at + k * step) * 4 + c]; v = if grow { std.num.max(v, q) } else { std.num.min(v, q) } }
+                    }
+                    s.px[at * 4 + c] = v
+                }
+            }
+        }
+    }
+}
+
+// ---- noise. The generator and the steps are those the SVG specification gives.
+
+struct Static { lattice: Vec<u64>, grads: Vec<[f64; 2]> }
+fn Static.new(seed0: f64) -> Static {
+    let seed = seed0.to_i64()
+    if seed <= 0 { seed = 0 - (seed % 2147483646) + 1 }
+    if seed > 2147483646 { seed = 2147483646 }
+    let next = seed
+    let lattice: Vec<u64> = Vec.filled<u64>(514, 0)
+    let grads: Vec<[f64; 2]> = Vec.filled<[f64; 2]>(514 * 4, [0.0, 0.0])
+    for k in 0..4u64 {
+        for i in 0..256u64 {
+            lattice[i] = i
+            let v: [f64; 2] = [0.0, 0.0]
+            for j in 0..2u64 { next = roll_on(next); v[j] = ((next % 512) - 256).to_f64() / 256.0 }
+            let s = std.f64.hypot(v[0], v[1])
+            grads[k * 514 + i] = if s > 0.0 { [v[0] / s, v[1] / s] } else { v }
+        }
+    }
+    let i: u64 = 255
+    while i > 0 { next = roll_on(next); let j = (next % 256).to_u64(); let q = lattice[i]; lattice[i] = lattice[j]; lattice[j] = q; i -= 1 }
+    for i in 0..258u64 { lattice[256 + i] = lattice[i]; for k in 0..4u64 { grads[k * 514 + 256 + i] = grads[k * 514 + i] } }
+    Static { lattice: move lattice, grads: move grads }
+}
+fn roll_on(seed: i64) -> i64 { let r = 16807 * (seed % 127773) - 2836 * (seed / 127773); if r <= 0 { r + 2147483647 } else { r } }
+fn Static.at(s: Static, c: u64, x: f64, y: f64) -> f64 {
+    let (tx, ty) = (x + 4096.0, y + 4096.0)
+    let (fx, fy) = (std.f64.floor(tx), std.f64.floor(ty))
+    let (bx, by) = (fx.to_i64(), fy.to_i64())
+    let (rx, ry) = (tx - fx, ty - fy)
+    let (x0, x1, y0, y1) = ((bx & 255).to_u64(), ((bx + 1) & 255).to_u64(), (by & 255).to_u64(), ((by + 1) & 255).to_u64())
+    let (i, j) = (s.lattice[x0], s.lattice[x1])
+    let (sx, sy) = (rx * rx * (3.0 - 2.0 * rx), ry * ry * (3.0 - 2.0 * ry))
+    let q0 = s.grads[c * 514 + s.lattice[i + y0]]
+    let q1 = s.grads[c * 514 + s.lattice[j + y0]]
+    let q2 = s.grads[c * 514 + s.lattice[i + y1]]
+    let q3 = s.grads[c * 514 + s.lattice[j + y1]]
+    let a = line_mix(rx * q0[0] + ry * q0[1], (rx - 1.0) * q1[0] + ry * q1[1], sx)
+    let b = line_mix(rx * q2[0] + (ry - 1.0) * q2[1], (rx - 1.0) * q3[0] + (ry - 1.0) * q3[1], sx)
+    line_mix(a, b, sy)
+}
+
+// ---- the steps
+
+fn two_nums(s: str, other: f64) -> (f64, f64) { let p = css_split(s.replace(",", " "), ' '); if p.len() == 0 { (other, other) } else { (css_num(p[0], other), css_num(p[p.len() - 1], other)) } }
+fn num_list(s: str) -> Vec<f64> { [css_num(q, 0.0) for q in css_split(s.replace(",", " "), ' ')] }
+
+/// One curve of `feComponentTransfer`.
+fn curve_at(kind: str, table: Vec<f64>, k: [f64; 5], x: f64) -> f64 {
+    if kind == "table" && table.len() > 0 { let n = table.len() - 1; if n == 0 { return table[0] }; let v = unit(x) * n.to_f64(); let i = std.num.min(v.to_u64(), n - 1); return line_mix(table[i], table[i + 1], v - i.to_f64()) }
+    if kind == "discrete" && table.len() > 0 { return table[std.num.min((unit(x) * table.len().to_f64()).to_u64(), table.len() - 1)] }
+    if kind == "linear" { return k[0] * x + k[1] }
+    if kind == "gamma" { return k[2] * std.f64.pow(std.num.max(x, 0.0), k[3]) + k[4] }
+    x
+}
+
+/// A `<filter>` on a layer. `z` is how large its unit is on the frame, `r` the box of the element and `b` where that box lies.
+fn Web.svg_filter(mut w: Web, mut g: Frame, d: Tree, q: u64, z: f64, r: Option<Place>, b: Brush) {
+    let steps: Vec<u64> = []
+    for c in d.dom.marks[q].kids { if d.dom.marks[c].tag.starts_with("fe") { steps.push(c) } }
+    if steps.len() == 0 { return }
+    let m = b.m ?? Matrix {}
+    let box = r ?? Place { x: 0.0, y: 0.0, w: g.w.to_f64(), h: g.h.to_f64() }
+    let own = d.word(q, "filterUnits") == "userSpaceOnUse"
+    let u = if own { Place { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } } else { box }
+    let whole = Place { x: u.x + d.num(q, "x", if own { box.w } else { 1.0 }, if own { box.x - box.w * 0.1 } else { -0.1 }) * u.w, y: u.y + d.num(q, "y", if own { box.h } else { 1.0 }, if own { box.y - box.h * 0.1 } else { -0.1 }) * u.h, w: d.num(q, "width", if own { box.w } else { 1.0 }, if own { box.w * 1.2 } else { 1.2 }) * u.w, h: d.num(q, "height", if own { box.h } else { 1.0 }, if own { box.h * 1.2 } else { 1.2 }) * u.h }
+    let (x0, y0, x1, y1) = (1.0e18f64, 1.0e18f64, -1.0e18f64, -1.0e18f64)
+    for p in [(whole.x, whole.y), (whole.x + whole.w, whole.y), (whole.x, whole.y + whole.h), (whole.x + whole.w, whole.y + whole.h)] { let (x, y) = m.at(p.0, p.1); x0 = std.num.min(x0, x); y0 = std.num.min(y0, y); x1 = std.num.max(x1, x); y1 = std.num.max(y1, y) }
+    if g.plan { let key = d.grade_key(q, 0); let _ = g.noted(18, [key.to_f64(), x0, y0, x1, y1, z]); return }
+    let left = std.num.max(0.0, std.f64.floor(x0 + 0.001)).to_u64()
+    let top = std.num.max(0.0, std.f64.floor(y0 + 0.001)).to_u64()
+    let right = std.num.min(g.w, std.num.max(0.0, std.f64.ceil(x1 - 0.001)).to_u64())
+    let foot = std.num.min(g.h, std.num.max(0.0, std.f64.ceil(y1 - 0.001)).to_u64())
+    if right <= left || foot <= top { g.wipe(); return }
+    // A plain blur or shadow needs none of this.
+    if steps.len() == 1 && (d.dom.marks[steps[0]].tag == "feGaussianBlur" || d.dom.marks[steps[0]].tag == "feDropShadow") {
+        let s = steps[0]
+        let (sx, sy) = two_nums(d.word(s, "stdDeviation"), if d.dom.marks[s].tag == "feDropShadow" { 2.0 } else { 0.0 })
+        if sx == sy {
+            if d.dom.marks[s].tag == "feGaussianBlur" { g.blur(sx * z) } else { let c = paint_of(if d.word(s, "flood-color") == "" { "black" } else { d.word(s, "flood-color") }, Px { a: 1.0 }); g.drop_shadow(d.num(s, "dx", 1.0, 2.0) * z, d.num(s, "dy", 1.0, 2.0) * z, sx * z, px_ink(c), c.a.to_f64() * d.num(s, "flood-opacity", 1.0, 1.0)) }
+            g.keep_box(left, top, right, foot)
+            return
+        }
+    }
+    let sheet = g.sheet()
+    let (sw, sh) = (right - left, foot - top)
+    let source = Slab.of(sw, sh, false)
+    for y in 0..sh { for x in 0..sw { source.set(y * sw + x, sheet.get((x + left).to_i64(), (y + top).to_i64())) } }
+    let done: Vec<Slab> = []
+    let names: Vec<str> = []
+    for s in steps {
+        let tag = d.dom.marks[s].tag.clone()
+        let how = d.word(s, "color-interpolation-filters")
+        if how == "" { how = d.word(q, "color-interpolation-filters") }
+        let linear = how != "sRGB"
+        let a = pick_slab(d.word(s, "in"), source, done, names, linear)
+        let o = w.sieve_step(d, s, tag, move a, source, done, names, linear, z, m, left.to_f64(), top.to_f64(), box, whole)
+        // A step can keep to a box of its own.
+        if d.word(s, "x") != "" || d.word(s, "y") != "" || d.word(s, "width") != "" || d.word(s, "height") != "" {
+            let rel = d.word(q, "primitiveUnits") == "objectBoundingBox"
+            let v = if rel { box } else { Place { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } }
+            let p = Place { x: if d.word(s, "x") == "" { whole.x } else { v.x + d.num(s, "x", box.w, 0.0) * v.w }, y: if d.word(s, "y") == "" { whole.y } else { v.y + d.num(s, "y", box.h, 0.0) * v.h }, w: if d.word(s, "width") == "" { whole.w } else { d.num(s, "width", box.w, 0.0) * v.w }, h: if d.word(s, "height") == "" { whole.h } else { d.num(s, "height", box.h, 0.0) * v.h } }
+            let (ax, ay) = m.at(p.x, p.y)
+            let (bx, by) = m.at(p.x + p.w, p.y + p.h)
+            o.crop(ax - left.to_f64(), ay - top.to_f64(), bx - left.to_f64(), by - top.to_f64())
+        }
+        names.push(d.word(s, "result"))
+        done.push(move o)
+    }
+    let last = done[done.len() - 1].clone()
+    last.light(false)
+    for i in 0..sheet.px.len() { sheet.px[i] = 0 }
+    for y in 0..sh { for x in 0..sw { sheet.put(((y + top) * sheet.w + x + left) * 4, last.get(y * sw + x).held()) } }
+    g.lay_sheet(sheet)
+}
+
+/// The picture a step reads, in the kind of light it works in.
+fn pick_slab(name: str, source: Slab, done: Vec<Slab>, names: Vec<str>, linear: bool) -> Slab {
+    let o: Option<Slab> = .None
+    if name == "SourceAlpha" { let s = source.clone(); s.each { p => Px { a: p.a } }; o = .Some(s) }
+    else if name == "SourceGraphic" { o = .Some(source.clone()) }
+    else {
+        let i = done.len()
+        while i > 0 && o is .None { i -= 1; if name == "" || names[i] == name { o = .Some(done[i].clone()) } }
+    }
+    let s = o ?? source.clone()
+    s.light(linear)
+    s
+}
+
+fn Web.sieve_step(mut w: Web, d: Tree, s: u64, tag: str, move a: Slab, source: Slab, done: Vec<Slab>, names: Vec<str>, linear: bool, z: f64, m: Matrix, left: f64, top: f64, box: Place, whole: Place) -> Slab {
+    let _ = whole
+    if tag == "feGaussianBlur" { let (x, y) = two_nums(d.word(s, "stdDeviation"), 0.0); a.soften(x * z, false); a.soften(y * z, true); return a }
+    if tag == "feOffset" { return a.shifted(d.num(s, "dx", box.w, 0.0) * z, d.num(s, "dy", box.h, 0.0) * z) }
+    if tag == "feFlood" || tag == "feDropShadow" {
+        let c = paint_of(if d.word(s, "flood-color") == "" { "black" } else { d.word(s, "flood-color") }, Px { a: 1.0 }).scale(d.num(s, "flood-opacity", 1.0, 1.0).to_f32())
+        if linear { let v = c.whole(); c = px_of([unbend(v.r.to_f64()), unbend(v.g.to_f64()), unbend(v.b.to_f64())], c.a.to_f64()) }
+        if tag == "feFlood" { a.each { _ => c }; return a }
+        let (x, y) = two_nums(d.word(s, "stdDeviation"), 2.0)
+        let o = a.shifted(d.num(s, "dx", box.w, 2.0) * z, d.num(s, "dy", box.h, 2.0) * z)
+        o.soften(x * z, false)
+        o.soften(y * z, true)
+        for i in 0..o.w * o.h { let k = o.get(i).a; o.set(i, c.scale(k).under(a.get(i))) }
+        return o
+    }
+    if tag == "feMerge" {
+        let o = Slab.of(a.w, a.h, linear)
+        for c in d.dom.marks[s].kids { if d.dom.marks[c].tag == "feMergeNode" { let t = pick_slab(d.word(c, "in"), source, done, names, linear); for i in 0..o.w * o.h { o.set(i, o.get(i).under(t.get(i))) } } }
+        return o
+    }
+    if tag == "feComposite" {
+        let t = pick_slab(d.word(s, "in2"), source, done, names, linear)
+        let how = d.word(s, "operator")
+        let k: [f32; 4] = [d.num(s, "k1", 1.0, 0.0).to_f32(), d.num(s, "k2", 1.0, 0.0).to_f32(), d.num(s, "k3", 1.0, 0.0).to_f32(), d.num(s, "k4", 1.0, 0.0).to_f32()]
+        for i in 0..a.w * a.h {
+            let (p, q) = (a.get(i), t.get(i))
+            let v = if how == "in" { p.scale(q.a) } else if how == "out" { p.scale(1.0 - q.a) } else if how == "atop" { p.scale(q.a).add(q.scale(1.0 - p.a)) } else if how == "xor" { p.scale(1.0 - q.a).add(q.scale(1.0 - p.a)) } else if how == "lighter" { p.add(q) }
+                else if how == "arithmetic" { Px { r: k[0] * p.r * q.r + k[1] * p.r + k[2] * q.r + k[3], g: k[0] * p.g * q.g + k[1] * p.g + k[2] * q.g + k[3], b: k[0] * p.b * q.b + k[1] * p.b + k[2] * q.b + k[3], a: k[0] * p.a * q.a + k[1] * p.a + k[2] * q.a + k[3] }.held() } else { q.under(p) }
+            a.set(i, v)
+        }
+        return a
+    }
+    if tag == "feBlend" {
+        let t = pick_slab(d.word(s, "in2"), source, done, names, linear)
+        let how = css_blend(d.word(s, "mode"))
+        for i in 0..a.w * a.h {
+            let (p, q) = (a.get(i), t.get(i))
+            if how is .Normal || p.a <= 0.0 || q.a <= 0.0 { a.set(i, q.under(p)); continue }
+            let (cs, cb) = (p.whole(), q.whole())
+            let v = blend(how, Rgb { r: cb.r, g: cb.g, b: cb.b }, Rgb { r: cs.r, g: cs.g, b: cs.b })
+            let both = p.a * q.a
+            a.set(i, Px { r: v.r * both, g: v.g * both, b: v.b * both, a: both }.add(p.scale(1.0 - q.a)).add(q.scale(1.0 - p.a)))
+        }
+        return a
+    }
+    if tag == "feColorMatrix" {
+        let kind = d.word(s, "type")
+        let v = num_list(d.word(s, "values"))
+        let k: [f64; 20] = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        if kind == "saturate" || kind == "hueRotate" {
+            let x = if v.len() > 0 { v[0] } else if kind == "saturate" { 1.0 } else { 0.0 }
+            let t = if kind == "saturate" { Tone {}.saturate(x) } else { Tone {}.hue(x) }
+            let c: [f64; 12] = [t.a, t.b, t.c, t.d, t.e, t.f, t.g, t.h, t.i, t.j, t.k, t.l]
+            for r in 0..3u64 { for q in 0..3u64 { k[r * 5 + q] = c[r * 4 + q] } }
+        } else if kind == "luminanceToAlpha" { k = [0.0; 20]; k[15] = 0.2125; k[16] = 0.7154; k[17] = 0.0721 }
+        else if v.len() == 20 { for i in 0..20u64 { k[i] = v[i] } }
+        let c: [f32; 20] = [0.0; 20]
+        for i in 0..20u64 { c[i] = k[i].to_f32() }
+        a.each { p => { let q = p.whole(); Px { r: sat(c[0] * q.r + c[1] * q.g + c[2] * q.b + c[3] * q.a + c[4]), g: sat(c[5] * q.r + c[6] * q.g + c[7] * q.b + c[8] * q.a + c[9]), b: sat(c[10] * q.r + c[11] * q.g + c[12] * q.b + c[13] * q.a + c[14]), a: sat(c[15] * q.r + c[16] * q.g + c[17] * q.b + c[18] * q.a + c[19]) }.times_alpha() } }
+        return a
+    }
+    if tag == "feComponentTransfer" {
+        let lut: Vec<f32> = [(i % 256).to_f32() / 255.0 for i in 0..1024u64]
+        for c in d.dom.marks[s].kids {
+            let n = d.dom.marks[c].tag
+            let at: u64 = if n == "feFuncR" { 0 } else if n == "feFuncG" { 1 } else if n == "feFuncB" { 2 } else if n == "feFuncA" { 3 } else { continue }
+            let kind = d.word(c, "type")
+            let table = num_list(d.word(c, "tableValues"))
+            let k = [d.num(c, "slope", 1.0, 1.0), d.num(c, "intercept", 1.0, 0.0), d.num(c, "amplitude", 1.0, 1.0), d.num(c, "exponent", 1.0, 1.0), d.num(c, "offset", 1.0, 0.0)]
+            for i in 0..256u64 { lut[at * 256 + i] = unit(curve_at(kind, table, k, i.to_f64() / 255.0)).to_f32() }
+        }
+        a.each { p => { let q = p.whole(); Px { r: lut[(sat(q.r) * 255.0 + 0.5).to_u32().to_u64()], g: lut[256 + (sat(q.g) * 255.0 + 0.5).to_u32().to_u64()], b: lut[512 + (sat(q.b) * 255.0 + 0.5).to_u32().to_u64()], a: lut[768 + (sat(q.a) * 255.0 + 0.5).to_u32().to_u64()] }.times_alpha() } }
+        return a
+    }
+    if tag == "feMorphology" { let (x, y) = two_nums(d.word(s, "radius"), 0.0); a.thicken((x * z).to_u64(), (y * z).to_u64(), d.word(s, "operator") == "dilate"); return a }
+    if tag == "feTurbulence" {
+        let (fx, fy) = two_nums(d.word(s, "baseFrequency"), 0.0)
+        let octaves = d.num(s, "numOctaves", 1.0, 1.0).to_u64()
+        let soft = d.word(s, "type") == "fractalNoise"
+        let seed = d.num(s, "seed", 1.0, 0.0)
+        let n = Static.new(seed)
+        let back = m.back() ?? Matrix {}
+        for y in 0..a.h {
+            for x in 0..a.w {
+                let (px, py) = back.at(x.to_f64() + left, y.to_f64() + top)
+                let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+                for c in 0..4u64 {
+                    let (sum, k, vx, vy) = (0.0f64, 1.0f64, px * fx, py * fy)
+                    for _ in 0..octaves { let q = n.at(c, vx, vy); sum += (if soft { q } else { std.f64.abs(q) }) / k; vx *= 2.0; vy *= 2.0; k *= 2.0 }
+                    v[c] = unit(if soft { (sum + 1.0) / 2.0 } else { sum })
+                }
+                a.set(y * a.w + x, px_of([v[0], v[1], v[2]], v[3]))
+            }
+        }
+        return a
+    }
+    if tag == "feDisplacementMap" {
+        let t = pick_slab(d.word(s, "in2"), source, done, names, linear)
+        let scale = d.num(s, "scale", 1.0, 0.0) * z
+        let (xc, yc) = (d.word(s, "xChannelSelector"), d.word(s, "yChannelSelector"))
+        let o = Slab.of(a.w, a.h, linear)
+        for y in 0..a.h {
+            for x in 0..a.w {
+                let p = t.get(y * a.w + x).whole()
+                let dx = (part_named(p, xc).to_f64() - 0.5) * scale
+                let dy = (part_named(p, yc).to_f64() - 0.5) * scale
+                o.set(y * a.w + x, a.at(std.f64.floor(x.to_f64() + dx + 0.5).to_i64(), std.f64.floor(y.to_f64() + dy + 0.5).to_i64()))
+            }
+        }
+        return o
+    }
+    if tag == "feDiffuseLighting" || tag == "feSpecularLighting" { return lit(d, s, a, tag == "feSpecularLighting", linear, z, m, left, top) }
+    if tag == "feConvolveMatrix" {
+        let k = num_list(d.word(s, "kernelMatrix"))
+        let (ox, oy) = two_nums(d.word(s, "order"), 3.0)
+        let (cx, cy) = (ox.to_i64(), oy.to_i64())
+        if k.len().to_i64() != cx * cy { return a }
+        let sum: f64 = 0.0
+        for v in k { sum += v }
+        let div = d.num(s, "divisor", 1.0, if sum == 0.0 { 1.0 } else { sum })
+        let bias = d.num(s, "bias", 1.0, 0.0).to_f32()
+        let (tx, ty) = (d.num(s, "targetX", 1.0, std.f64.floor(ox / 2.0)).to_i64(), d.num(s, "targetY", 1.0, std.f64.floor(oy / 2.0)).to_i64())
+        let keep = d.word(s, "preserveAlpha") == "true"
+        let edge = d.word(s, "edgeMode")
+        let o = Slab.of(a.w, a.h, linear)
+        for y in 0..a.h.to_i64() {
+            for x in 0..a.w.to_i64() {
+                let v = Px {}
+                for j in 0..cy { for i in 0..cx { let (u, e) = (x - tx + i, y - ty + j); let (cu, ce) = if edge == "none" { (u, e) } else { (std.num.clamp(u, 0, a.w.to_i64() - 1), std.num.clamp(e, 0, a.h.to_i64() - 1)) }; let q = a.at(cu, ce); v = v.add((if keep { q.whole() } else { q }).scale((k[(cx * cy - 1 - (j * cx + i)).to_u64()] / div).to_f32())) } }
+                let here = a.at(x, y)
+                let r = Px { r: v.r + bias, g: v.g + bias, b: v.b + bias, a: if keep { here.a } else { v.a + bias } }
+                o.set((y * a.w.to_i64() + x).to_u64(), if keep { Px { r: sat(r.r), g: sat(r.g), b: sat(r.b), a: r.a }.times_alpha() } else { r.held() })
+            }
+        }
+        return o
+    }
+    if tag == "feTile" {
+        // The last step's own box, over and over.
+        let from = d.word(s, "in")
+        let k = names.len()
+        while k > 0 { k -= 1; if from == "" || names[k] == from { break } }
+        let steps: Vec<u64> = []
+        for c in d.dom.marks[d.dom.marks[s].up].kids { if d.dom.marks[c].tag.starts_with("fe") { steps.push(c) } }
+        if k >= steps.len() { return a }
+        let q = steps[k]
+        let (tx, ty) = m.at(d.num(q, "x", 1.0, whole.x), d.num(q, "y", 1.0, whole.y))
+        let (tw, th) = ((d.num(q, "width", 1.0, whole.w) * z).to_i64(), (d.num(q, "height", 1.0, whole.h) * z).to_i64())
+        if tw < 1 || th < 1 { return a }
+        let (ax, ay) = ((tx - left).to_i64(), (ty - top).to_i64())
+        let o = Slab.of(a.w, a.h, linear)
+        for y in 0..a.h.to_i64() { for x in 0..a.w.to_i64() { o.set((y * a.w.to_i64() + x).to_u64(), a.at(ax + ((x - ax) % tw + tw) % tw, ay + ((y - ay) % th + th) % th)) } }
+        return o
+    }
+    a
+}
+fn part_named(p: Px, n: str) -> f32 { if n == "R" { p.r } else if n == "G" { p.g } else if n == "B" { p.b } else { p.a } }
+
+fn Slab.shifted(s: Slab, dx: f64, dy: f64) -> Slab {
+    let o = Slab.of(s.w, s.h, s.linear)
+    let (ix, iy) = (std.f64.floor(dx), std.f64.floor(dy))
+    let (fx, fy) = ((dx - ix).to_f32(), (dy - iy).to_f32())
+    let whole = fx < 0.001 && fy < 0.001
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let (u, v) = (x.to_i64() - ix.to_i64(), y.to_i64() - iy.to_i64())
+            o.set(y * s.w + x, if whole { s.at(u, v) } else { s.at(u, v).mix(s.at(u - 1, v), fx).mix(s.at(u, v - 1).mix(s.at(u - 1, v - 1), fx), fy) })
+        }
+    }
+    o
+}
+
+/// Light on a surface that's as high as the picture is solid.
+fn lit(d: Tree, s: u64, a: Slab, shine: bool, linear: bool, z: f64, m: Matrix, left: f64, top: f64) -> Slab {
+    let o = Slab.of(a.w, a.h, linear)
+    let c = paint_of(if d.word(s, "lighting-color") == "" { "white" } else { d.word(s, "lighting-color") }, Px { a: 1.0 }).whole()
+    if linear { c = Px { r: unbend(c.r.to_f64()).to_f32(), g: unbend(c.g.to_f64()).to_f32(), b: unbend(c.b.to_f64()).to_f32(), a: 1.0 } }
+    let height = d.num(s, "surfaceScale", 1.0, 1.0)
+    let much = d.num(s, if shine { "specularConstant" } else { "diffuseConstant" }, 1.0, 1.0)
+    let sharp = d.num(s, "specularExponent", 1.0, 1.0)
+    let lamp: Option<u64> = .None
+    for q in d.dom.marks[s].kids { let t = d.dom.marks[q].tag; if t == "feDistantLight" || t == "fePointLight" || t == "feSpotLight" { lamp = .Some(q) } }
+    let .Some(q) = lamp else { return o }
+    let kind = d.dom.marks[q].tag
+    let far = kind == "feDistantLight"
+    let (az, el) = (d.num(q, "azimuth", 1.0, 0.0) * PI / 180.0, d.num(q, "elevation", 1.0, 0.0) * PI / 180.0)
+    let (lx, ly) = m.at(d.num(q, "x", 1.0, 0.0), d.num(q, "y", 1.0, 0.0))
+    let lz = d.num(q, "z", 1.0, 0.0) * z
+    let (tx, ty) = m.at(d.num(q, "pointsAtX", 1.0, 0.0), d.num(q, "pointsAtY", 1.0, 0.0))
+    let tz = d.num(q, "pointsAtZ", 1.0, 0.0) * z
+    let cone = d.num(q, "limitingConeAngle", 1.0, 0.0)
+    let (w, h) = (a.w.to_i64(), a.h.to_i64())
+    for y in 0..h {
+        for x in 0..w {
+            // How steep the surface is here, from the pixels around. At the edge only from those that are there.
+            let (l, r) = (if x > 0 { x - 1 } else { x }, if x + 1 < w { x + 1 } else { x })
+            let (u, e) = (if y > 0 { y - 1 } else { y }, if y + 1 < h { y + 1 } else { y })
+                    let gx = ((a.at(r, u).a - a.at(l, u).a) + 2.0 * (a.at(r, y).a - a.at(l, y).a) + (a.at(r, e).a - a.at(l, e).a)).to_f64() / 4.0 / std.num.max(1, r - l).to_f64()
+            let gy = ((a.at(l, e).a - a.at(l, u).a) + 2.0 * (a.at(x, e).a - a.at(x, u).a) + (a.at(r, e).a - a.at(r, u).a)).to_f64() / 4.0 / std.num.max(1, e - u).to_f64()
+            let (nx, ny) = (0.0 - height * gx, 0.0 - height * gy)
+            let nl = std.f64.sqrt(nx * nx + ny * ny + 1.0)
+            let (vx, vy, vz) = if far { (std.f64.cos(az) * std.f64.cos(el), std.f64.sin(az) * std.f64.cos(el), std.f64.sin(el)) } else {
+                let (px, py, pz) = (lx - left - x.to_f64(), ly - top - y.to_f64(), lz - height * a.at(x, y).a.to_f64())
+                let k = std.num.max(0.0001, std.f64.sqrt(px * px + py * py + pz * pz))
+                (px / k, py / k, pz / k)
+            }
+            let power: f64 = 1.0
+            if kind == "feSpotLight" {
+                let (sx, sy, sz) = (tx - lx, ty - ly, tz - lz)
+                let k = std.num.max(0.0001, std.f64.sqrt(sx * sx + sy * sy + sz * sz))
+                let c1 = 0.0 - (vx * sx + vy * sy + vz * sz) / k
+                power = if c1 <= 0.0 || cone > 0.0 && c1 < std.f64.cos(cone * PI / 180.0) { 0.0 } else { std.f64.pow(c1, d.num(q, "specularExponent", 1.0, 1.0)) }
+            }
+            let k = if shine { let hz = vz + 1.0; let hl = std.num.max(0.0001, std.f64.sqrt(vx * vx + vy * vy + hz * hz)); let dot = (nx * vx + ny * vy + hz) / nl / hl; much * std.f64.pow(std.num.max(0.0, dot), sharp) } else { much * std.num.max(0.0, (nx * vx + ny * vy + vz) / nl) }
+            let g = (k * power).to_f32()
+            let p = Px { r: sat(c.r * g), g: sat(c.g * g), b: sat(c.b * g), a: 1.0 }
+            if shine { p.a = std.num.max(p.r, std.num.max(p.g, p.b)) }
+            o.set((y * w + x).to_u64(), p)
+        }
+    }
+    o
+}
+
+/// Empties everything outside of a box of a layer.
+fn Frame.keep_box(mut g: Frame, x0: u64, y0: u64, x1: u64, y1: u64) {
+    if g.alpha.len() == 0 || g.plan { return }
+    let m: Vec<u8> = Vec.filled<u8>(g.w * g.h, 0u8)
+    for y in y0..y1 { fill(mut m.items.slice_mut(y * g.w + x0, y * g.w + x1), 255) }
+    g.keep_under(m.view_of())
+}

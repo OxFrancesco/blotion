@@ -1,135 +1,70 @@
 namespace blotion
 
-// Lays a tree out: blocks under each other, words into lines, flex and grid containers, and what's placed absolutely.
+// Lays a tree out: blocks under each other, what floats beside them, columns, flex containers, and what's placed absolutely.
+// `text.blood` breaks lines, `grid.blood` does grids and `table.blood` tables.
 
 /// Fonts by family name, and everything drawn once and used again. Keep one for the whole video.
-pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, spots: Map<str, (f64, f64, f64)>, pub root: str }
+/// `time` is the second that animations are at. Left alone, it's the frame's own.
+pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, spots: Map<str, (f64, f64, f64)>, pub root: str, pub time: Option<f64>, picks: Map<u64, u64>, sizes: Map<u64, (f64, f64, f64)>, ascii: Vec<u8>, css: str, base: Rules, sheet: Rules, faces: Vec<str> }
 struct Family { name: str, slot: u64, weight: f64, slant: bool, color: bool }
 
-pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), root: "" } }
+pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), root: "", time: .None, picks: Map.new(), sizes: Map.new(), ascii: [], css: "", base: Rules.new(), sheet: Rules.new(), faces: [] } }
 
 /// The widths, words and shapes kept so far go once there are too many, as when a size changes on every frame.
 fn Web.tidy(mut w: Web) {
     if w.stamps.len() > 3000 { w.stamps.clear() }
     if w.widths.len() > 60000 { w.widths.clear() }
     if w.paints.len() > 200 { w.paints.clear() }
+    if w.sizes.len() > 20000 { w.sizes.clear() }
+    if w.picks.len() > 20000 { w.picks.clear() }
 }
 
 /// Names a font file. `weight` of 0 means the file holds a range of weights.
-pub fn Web.font(mut w: Web, family: str, path: str, weight: f64) needs { Native } fails { Refused } {
+pub fn Web.font(mut w: Web, family: str, path: str, weight: f64) needs { Native } fails { Refused } { w.add_font(family, path, weight, path.contains("Italic") || path.contains("Oblique"))? }
+fn Web.add_font(mut w: Web, family: str, path: str, weight: f64, slant: bool) needs { Native } fails { Refused } {
     let slot = w.type.font(path)?
-    w.fonts.push(Family { name: family.clone(), slot, weight, slant: path.contains("Italic") || path.contains("Oblique"), color: Native.in_color(w.type.faces[slot]) != 0 })
+    w.fonts.push(Family { name: family.clone(), slot, weight, slant, color: Native.in_color(w.type.faces[slot]) != 0 })
+    w.picks.clear()
+    w.sizes.clear()
+    w.widths.clear()
 }
 
-/// The font for a style and a character: the first family that has it, in the nearest weight, then any font at all.
-fn Web.pick(w: Web, s: Style, c: u32) -> Font needs { Native } {
-    let best: Option<u64> = .None
-    for name in css_split(s.family, ',') {
-        let plain = name.replace("\"", "").replace("'", "")
-        best = w.nearest(plain, s, c)
-        if best is .Some(_) { break }
-    }
-    if best is .None { best = w.nearest("", s, c) }
-    if best is .None && w.fonts.len() > 0 { best = .Some(0) }
-    let i = best ?? 0
-    let slot = if w.fonts.len() > 0 { w.fonts[i].slot } else { 0 }
-    if w.fonts.len() == 0 { return Font { slot, size: s.size, tracking: s.tracking } }
-    let f = w.fonts[i]
-    Font { slot, size: s.size, tracking: s.tracking, weight: if f.weight == 0.0 { s.weight } else { 0.0 }, optical: s.size, slant: if s.slant && !f.slant && !f.color { 0.25 } else { 0.0 }, bold: !f.color && f.weight > 0.0 && f.weight < 600.0 && s.weight >= 600.0 }
-}
-fn Web.nearest(w: Web, name: str, s: Style, c: u32) -> Option<u64> needs { Native } {
-    let best: Option<u64> = .None
-    let off: f64 = 1.0e9
-    for i in 0..w.fonts.len() {
-        let f = w.fonts[i]
-        if name != "" && f.name != name { continue }
-        let d = (if f.weight == 0.0 { 0.0 } else { std.f64.abs(f.weight - s.weight) }) + if f.slant == s.slant { 0.0 } else { 1000.0 }
-        if d >= off { continue }
-        if c > 32 && Native.covers(w.type.faces[f.slot], c) == 0 { continue }
-        off = d
-        best = .Some(i)
-    }
-    best
-}
+/// Adds a style sheet that every page drawn from now on follows, such as the one Tailwind makes. Rules in a page's own `<style>` come after it.
+pub fn Web.style(mut w: Web, css: str) { w.css = "${w.css}$css\n" }
 
-/// A text split where the font has to change: emoji, other scripts, symbols a font lacks.
-fn Web.runs(w: Web, s: Style, text: str) -> Vec<(str, Font)> needs { Native } {
-    let o: Vec<(str, Font)> = []
-    let from: u64 = 0
-    let at: u64 = 0
-    let now: Option<Font> = .None
-    for c in text.chars() {
-        let n: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
-        // Joiners and variation marks stay with what they follow.
-        if c != 0x200D && c != 0xFE0F && c != 32 {
-            let f = w.pick(s, c)
-            if now is .Some(g) { if g.slot != f.slot { o.push(("${text[from..at]}", g)); from = at; now = .Some(f) } } else { now = .Some(f) }
+/// Reads markup into boxes with their styles. The sheet is only read again when it changes.
+fn Web.grow(mut w: Web, f: Frame, src: str, wide: f64, high: f64) -> Tree needs { Native } {
+    let css = w.css.clone()
+    let d = Dom.read(src, mut css)
+    let k = Units { em: 16.0, rem: 16.0, vw: wide, vh: high }
+    if w.base.rules.len() == 0 { w.base = Rules.read(BROWSER, k) }
+    let key = std.hash.wymix(std.hash.wyhash(css, 7), key_of(21, [wide, high]))
+    if w.sheet.key != key {
+        w.sheet = Rules.read(css, k)
+        w.sheet.key = key
+        for q in w.sheet.faces {
+            let name = "${q.family}|${q.src}|${q.low}"
+            if w.faces.contains(name) { continue }
+            w.faces.push(name)
+            let at = w.path_of(q.src)
+            // A font that isn't there is left out, and the next family steps in, as in a browser.
+            w.add_font(q.family, at, if q.high > q.low { 0.0 } else { q.low }, q.slant) catch { _ => () }
         }
-        at += n
     }
-    if at > from { o.push(("${text[from..at]}", now ?? w.pick(s, 32))) }
-    o
+    let t = Tree.of(move d, Cast { base: std.mem.replace(mut w.base, Rules.new()), rules: std.mem.replace(mut w.sheet, Rules.new()), scopes: [Scope { up: 0, list: [] }], k, time: w.time ?? f.seconds() }, wide, high)
+    t
 }
-
-fn text_key(text: str, f: Font, extra: u64) -> u64 {
-    let b = std.bytes.of_str(text)
-    std.hash.wymix(std.hash.wyhash(b.view_of(), f.slot * 1000 + extra) ^ f.size.to_bits(), (f.weight * 7.0 + f.tracking * 1013.0 + f.optical * 0.37 + f.slant * 5.1 + if f.bold { 0.013 } else { 0.0 }).to_bits() ^ 0x9E37_79B9_7F4A_7C15)
-}
-
-fn Web.width(mut w: Web, s: Style, text: str) -> f64 needs { Native } fails { Refused } {
-    if w.fonts.len() == 0 { fail Refused { why: "a page with text needs a font: call Web.font first" } }
-    let sum: f64 = 0.0
-    for r in w.runs(s, text) {
-        let k = text_key(r.0, r.1, 0)
-        if w.widths.get_view(k) is .Some(v) { sum += v; continue }
-        let v = w.type.width(r.0, r.1)?
-        w.widths.insert(k, v)
-        sum += v
-    }
-    sum
-}
-
-/// Height above and below the baseline, in whole pixels as browsers count, and the line height.
-fn Web.lines(w: Web, s: Style) -> (f64, f64, f64) needs { Native } {
-    let r = w.type.reach(w.pick(s, 32))
-    let up = std.f64.floor(r.up + 0.5)
-    let down = std.f64.floor(r.down + 0.5)
-    let gap = std.num.max(0.0, r.line - r.up - r.down)
-    (up, down, if s.line == 0.0 { up + down + std.f64.floor(gap + 0.5) } else if s.line < 0.0 { 0.0 - s.line } else { s.line * s.size })
-}
-
-fn alone(s: str) -> Vec<str> { let o: Vec<str> = []; o.push(s.clone()); o }
-
-/// Every character as a text of its own.
-fn letters(s: str) -> Vec<str> {
-    let o: Vec<str> = []
-    let b = std.bytes.of_str(s)
-    let i: u64 = 0
-    while i < b.len() {
-        let e = i + 1
-        while e < b.len() && b[e] >= 0x80 && b[e] < 0xC0 { e += 1 }
-        o.push("${s[i..e]}")
-        i = e
-    }
-    o
-}
-
-fn cased(s: str, how: u8) -> str {
-    if how == 0 { return s.clone() }
-    let o = std.bytes.Bytes.new()
-    let start = true
-    for c in std.bytes.of_str(s) {
-        let up = how == 1 || how == 3 && start
-        o.push_byte(if up && c >= 'a' && c <= 'z' { c - 32 } else if how == 2 && c >= 'A' && c <= 'Z' { c + 32 } else { c })
-        start = c == ' ' || c == '-'
-    }
-    std.text.from_utf8_lossy(o.view_of())
-}
+/// Puts the sheets back for the next page.
+fn Web.done(mut w: Web, mut t: Tree) { std.mem.swap(mut w.base, mut t.cast.base); std.mem.swap(mut w.sheet, mut t.cast.rules) }
+/// The moment a frame shows, from its number.
+fn Frame.seconds(f: Frame) -> f64 { if f.turn > 0 { (f.turn - 1).to_f64() * f.lean * 2.0 } else { 0.0 } }
 
 /// Space taken by padding and borders: across, then down.
 fn Style.frame_x(s: Style, whole: f64) -> f64 { s.padding[1].of(whole) + s.padding[3].of(whole) + s.border[1] + s.border[3] }
 fn Style.frame_y(s: Style, whole: f64) -> f64 { s.padding[0].of(whole) + s.padding[2].of(whole) + s.border[0] + s.border[2] }
 fn side(l: Len, whole: f64) -> f64 { if l.auto { 0.0 } else { l.of(whole) } }
+/// The margins left and right of an element.
+fn Tree.sides(t: Tree, i: u64, whole: f64) -> f64 { side(t.nodes[i].style.margin[1], whole) + side(t.nodes[i].style.margin[3], whole) }
 
 /// A length as the outer size of a box, or -1 when it's left open.
 fn Style.outer(s: Style, l: Len, whole: f64, frame: f64) -> f64 {
@@ -152,11 +87,20 @@ fn Style.clamp_y(s: Style, v: f64, whole: f64, across: f64) -> f64 {
     std.num.max(o, std.num.max(s.outer(s.min_h, whole, fr), fr))
 }
 
-fn Node.is_media(n: Node) -> bool { n.tag == "img" || n.tag == "Img" || n.tag == "video" || n.tag == "Video" || n.tag == "OffthreadVideo" || n.tag == "svg" }
-fn Node.is_inline(n: Node) -> bool { n.tag == "#text" || n.tag == "br" || n.style.show == Show.Inline || n.style.show == Show.InlineBlock }
-fn Node.is_out(n: Node) -> bool { n.style.stand == Stand.Absolute || n.style.stand == Stand.Fixed }
-/// Whether what's placed absolutely inside it is placed against it.
-fn Node.holds(n: Node) -> bool { n.tag == "#root" || n.style.stand != Stand.Static || n.style.steps.len() > 0 || n.style.filter != "" }
+fn Node.is_media(n: Node) -> bool { n.tag == "img" || n.tag == "Img" || n.tag == "video" || n.tag == "Video" || n.tag == "OffthreadVideo" || n.tag == "svg" || n.tag == "#picture" }
+fn Node.is_inline(n: Node) -> bool { n.tag == "#text" || n.tag == "br" || n.style.show == Show.Inline || n.style.show == Show.InlineBlock || n.style.in_line }
+/// Whether it stands in a line as one piece.
+fn Node.is_atom(n: Node) -> bool { n.style.show == Show.InlineBlock || n.style.in_line || n.is_media() }
+fn Node.is_out(n: Node) -> bool { n.style.stand == Stand.Absolute || n.style.stand == Stand.Fixed || n.tag == "#marker" && !n.style.list_inside }
+/// Whether what's placed absolutely inside it is placed against it, and the same for what's fixed.
+fn Node.holds(n: Node) -> bool { n.tag == "#root" || n.tag == "#foreign" || n.style.stand != Stand.Static || n.holds_fixed() }
+fn Node.holds_fixed(n: Node) -> bool { n.tag == "#root" || n.style.steps.len() > 0 || n.style.filter != "" || n.style.depth > 0.0 || n.style.behind != "" }
+/// Whether floats and margins stay inside of it.
+fn Tree.is_island(t: Tree, i: u64) -> bool {
+    let s = t.nodes[i].style
+    let up = t.nodes[t.nodes[i].up].style
+    s.root || s.hidden || s.float > 0 || s.show != Show.Block && s.show != Show.Inline || t.nodes[i].is_out() || t.nodes[i].tag.starts_with("#root") || t.nodes[i].tag == "#foreign" || up.show == Show.Flex || up.show == Show.Grid || s.split > 0 || s.split_width > 0.0 || s.vertical != up.vertical
+}
 
 /// The path of a picture or video, next to the program's own folder when it's relative.
 fn Web.path_of(w: Web, src: str) -> str { if src.starts_with("/") || w.root == "" { src.clone() } else { "${w.root}/$src" } }
@@ -165,127 +109,192 @@ fn Web.load(mut w: Web, src: str) -> (f64, f64) needs { Native, std.sys.Fs } fai
     if w.pics.get_view(src) is .None { let at = w.path_of(src); let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(src.clone(), p) }
     if w.pics.get_view(src) is .Some(p) { (p.w.to_f64(), p.h.to_f64()) } else { (0.0, 0.0) }
 }
+fn Tree.source(t: Tree, i: u64) -> str { if t.nodes[i].tag == "#picture" { t.nodes[i].text.clone() } else { t.attr(i, "src") } }
 
 /// A picture's own size.
 fn Tree.natural(t: Tree, mut w: Web, mut f: Frame, i: u64) -> (f64, f64) needs { Native, std.sys.Fs } fails { Refused } {
-    let n = t.nodes[i]
-    if n.tag == "svg" {
-        let (a, b) = (css_num(n.attr("width"), 0.0), css_num(n.attr("height"), 0.0))
+    let tag = t.nodes[i].tag
+    if tag == "svg" {
+        let (a, b) = (css_num(t.attr(i, "width"), 0.0), css_num(t.attr(i, "height"), 0.0))
+        if t.attr(i, "width").ends_with("%") { a = 0.0 }
+        if t.attr(i, "height").ends_with("%") { b = 0.0 }
         if a > 0.0 && b > 0.0 { return (a, b) }
-        let v = css_split(n.attr("viewBox"), ' ')
-        return if v.len() == 4 { (css_num(v[2], 300.0), css_num(v[3], 150.0)) } else { (300.0, 150.0) }
+        let v = css_split(t.attr(i, "viewBox").replace(",", " "), ' ')
+        if v.len() != 4 { return (if a > 0.0 { a } else { 300.0 }, if b > 0.0 { b } else { 150.0 }) }
+        let (vw, vh) = (css_num(v[2], 300.0), css_num(v[3], 150.0))
+        // Without a size of its own a drawing is as wide as there is room, in the shape of its view.
+        return if a > 0.0 { (a, a * vh / vw) } else if b > 0.0 { (b * vw / vh, b) } else { (300.0, 300.0 * vh / vw) }
     }
-    let src = n.attr("src")
+    let src = t.source(i)
     if src == "" { return (300.0, 150.0) }
-    if n.tag == "img" || n.tag == "Img" { return w.load(src)? }
+    if tag == "img" || tag == "Img" || tag == "#picture" { return w.load(src)? }
     let v = f.video_info(w.path_of(src))?
     (v.w.to_f64(), v.h.to_f64())
 }
+fn Tree.is_wide_svg(t: Tree, i: u64) -> bool { t.nodes[i].tag == "svg" && t.attr(i, "viewBox") != "" && !(css_num(t.attr(i, "width"), 0.0) > 0.0) && !(css_num(t.attr(i, "height"), 0.0) > 0.0) && t.nodes[i].style.height.auto }
 
 /// How wide an element would like to be: on one line, or with `least` as narrow as its longest word. Outside of its box, without margins.
 fn Tree.wants(mut t: Tree, mut w: Web, mut f: Frame, i: u64, least: bool) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
     let fr = t.nodes[i].style.frame_x(0.0)
     let given = t.nodes[i].style.outer(t.nodes[i].style.width, -1.0, fr)
-    if given >= 0.0 { return t.nodes[i].style.clamp_x(given, -1.0) }
+    if given >= 0.0 && t.nodes[i].style.show != Show.Table { return t.nodes[i].style.clamp_x(given, -1.0) }
+    let high = t.nodes[i].style.outer(t.nodes[i].style.height, -1.0, 0.0)
     if t.nodes[i].is_media() {
         let (nw, nh) = t.natural(mut w, mut f, i)?
-        let high = t.nodes[i].style.outer(t.nodes[i].style.height, -1.0, 0.0)
+        if t.nodes[i].style.ratio > 0.0 { nw = nh * t.nodes[i].style.ratio }
         let fy = t.nodes[i].style.frame_y(0.0)
         return t.nodes[i].style.clamp_x(if high >= 0.0 && nh > 0.0 { std.num.max(0.0, high - fy) * nw / nh + fr } else { nw + fr }, -1.0)
     }
+    if t.nodes[i].style.ratio > 0.0 && high >= 0.0 { return t.nodes[i].style.clamp_x(high * t.nodes[i].style.ratio, -1.0) }
+    let got = if least { t.nodes[i].least } else { t.nodes[i].most }
+    if got >= 0.0 { return got }
+    let inside = t.wants_inside(mut w, mut f, i, least)?
+    let v = t.nodes[i].style.clamp_x(inside + fr, -1.0)
+    if least { t.nodes[i].least = v } else { t.nodes[i].most = v }
+    v
+}
+fn Tree.wants_inside(mut t: Tree, mut w: Web, mut f: Frame, i: u64, least: bool) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
     let kids = t.nodes[i].kids.clone()
     let show = t.nodes[i].style.show
+    if t.nodes[i].style.vertical != t.nodes[t.nodes[i].up].style.vertical && i > 0 {
+        // Text that runs the other way is as wide as its lines are deep.
+        t.lay(mut w, mut f, i, 1.0e6, if t.nodes[i].style.height.auto { -1.0 } else { t.k.vh }, -1.0, -1.0)?
+        return t.nodes[i].w - t.nodes[i].style.frame_x(0.0)
+    }
     let sum: f64 = 0.0
     let most: f64 = 0.0
+    if t.nodes[i].tag == "#marker" { return t.marker_width(mut w, i)? }
     if show == Show.Flex && t.nodes[i].style.row {
         let n: u64 = 0
         for c in kids {
             if t.nodes[c].is_out() || t.nodes[c].style.show == Show.None { continue }
-            let v = t.wants(mut w, mut f, c, least)? + side(t.nodes[c].style.margin[1], 0.0) + side(t.nodes[c].style.margin[3], 0.0)
+            let v = t.wants(mut w, mut f, c, least)?
+            let basis = t.nodes[c].style.outer(t.nodes[c].style.basis, -1.0, t.nodes[c].style.frame_x(0.0))
+            // A basis of its own counts instead of the width, but never below what's inside when the item may not shrink.
+            if !least && basis > v && !t.nodes[c].style.basis.auto { v = basis }
+            v += t.sides(c, 0.0)
             n += 1
             sum += v
             most = std.num.max(most, v)
         }
         if n > 1 { sum += (n - 1).to_f64() * t.nodes[i].style.gap_x.px }
-        return t.nodes[i].style.clamp_x((if least && t.nodes[i].style.wrap { most } else { sum }) + fr, -1.0)
+        return if least && t.nodes[i].style.wrap { most } else { sum }
     }
-    if show == Show.Grid && t.nodes[i].style.columns.len() > 0 {
-        for c in t.nodes[i].style.columns { sum += css_len(c, t.k).px }
-        return sum + fr + (t.nodes[i].style.columns.len() - 1).to_f64() * t.nodes[i].style.gap_x.px
-    }
-    let line: f64 = 0.0
+    if show == Show.Grid { return t.grid_wants(mut w, mut f, i, least)? }
+    if show == Show.Table { let (a, b) = t.table_wants(mut w, mut f, i)?; return (if least { a } else { b }) - t.nodes[i].style.frame_x(0.0) }
+    let line: Vec<u64> = []
+    let beside: f64 = 0.0
     for c in kids {
         if t.nodes[c].is_out() || t.nodes[c].style.show == Show.None { continue }
-        if t.nodes[c].is_inline() {
-            for p in t.pieces(mut w, mut f, c, least)? { if p < 0.0 { most = std.num.max(most, line); line = 0.0 } else if least { most = std.num.max(most, p) } else { line += p } }
-        } else {
-            most = std.num.max(most, line)
-            line = 0.0
-            most = std.num.max(most, t.wants(mut w, mut f, c, least)? + side(t.nodes[c].style.margin[1], 0.0) + side(t.nodes[c].style.margin[3], 0.0))
-        }
+        if t.nodes[c].is_inline() || t.nodes[c].style.float > 0 { line.push(c); continue }
+        most = std.num.max(most, t.line_wants(mut w, mut f, i, line, least)? + beside)
+        line.clear()
+        most = std.num.max(most, t.wants(mut w, mut f, c, least)? + t.sides(c, 0.0))
     }
-    t.nodes[i].style.clamp_x(std.num.max(most, line) + fr, -1.0)
+    most = std.num.max(most, t.line_wants(mut w, mut f, i, line, least)?)
+    let s = t.nodes[i].style
+    if s.split > 0 && !least { most = most * s.split.to_f64() + (s.split - 1).to_f64() * t.column_gap(i, 0.0) }
+    most
+}
+/// The width of a run of words on one line, or of its widest piece.
+fn Tree.line_wants(mut t: Tree, mut w: Web, mut f: Frame, i: u64, run: Vec<u64>, least: bool) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
+    if run.len() == 0 { return 0.0 }
+    let bits: Vec<Bit> = []
+    for c in run { t.gather(mut w, mut f, c, 0.0, if least { 2 } else { 1 }, mut bits)? }
+    let most: f64 = 0.0
+    let line: f64 = if least { 0.0 } else { std.num.max(0.0, t.nodes[i].style.indent.px) }
+    let gap: f64 = 0.0
+    for b in bits {
+        if b.cut { most = std.num.max(most, line); line = 0.0; gap = 0.0; continue }
+        let v = b.w
+        // Words that may break anywhere need no more than a letter.
+        if least && t.nodes[b.node].style.break_long == 2 && b.text != "" { v = 0.0; for l in letters(b.text) { v = std.num.max(v, w.width(t.nodes[b.node].style, l)?) } }
+        line += gap + v
+        gap = b.space
+        if least && b.can { most = std.num.max(most, line); line = 0.0; gap = 0.0 }
+    }
+    std.num.max(most, line)
 }
 
-/// The widths of the words inside an inline element. -1 stands for a line break.
-fn Tree.pieces(mut t: Tree, mut w: Web, mut f: Frame, i: u64, least: bool) -> Vec<f64> needs { Native, std.sys.Fs } fails { Refused } {
-    if t.nodes[i].tag == "br" { return [-1.0] }
-    if t.nodes[i].tag == "#text" {
-        let o: Vec<f64> = []
-        let s = t.nodes[i].style.child()
-        let text = cased(t.nodes[i].text, s.casing)
-        let first = true
-        for part in (if s.keep_lines { text.split("\n") } else { alone(squeeze(text)) }) {
-            if !first { o.push(-1.0) }
-            first = false
-            if least && !s.no_wrap { for q in part.split(" ") { if q != "" { o.push(w.width(s, q)?) } } } else { o.push(w.width(s, part)?) }
-        }
-        return o
+/// The width a box takes that's as wide as what's inside of it, or as its style says.
+fn Tree.fitted_width(mut t: Tree, mut w: Web, mut f: Frame, i: u64, whole: f64, room: f64) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
+    let v = t.nodes[i].style.outer(t.nodes[i].style.width, whole, t.nodes[i].style.frame_x(whole))
+    if v < 0.0 {
+        let how = t.nodes[i].style.width.fit
+        if how == 1 { v = t.wants(mut w, mut f, i, true)? } else if t.is_wide_svg(i) && how == 0 { v = room }
+        else { v = t.wants(mut w, mut f, i, false)?; if how != 2 && v > room && !t.nodes[i].is_media() { v = std.num.max(room, t.wants(mut w, mut f, i, true)?) } }
     }
-    if t.nodes[i].style.show == Show.InlineBlock || t.nodes[i].is_media() { return [t.wants(mut w, mut f, i, least)? + side(t.nodes[i].style.margin[1], 0.0) + side(t.nodes[i].style.margin[3], 0.0)] }
-    let o: Vec<f64> = []
-    let kids = t.nodes[i].kids.clone()
-    for c in kids { if !t.nodes[c].is_out() { for v in t.pieces(mut w, mut f, c, least)? { o.push(v) } } }
-    o
-}
-
-/// Spaces, tabs and line breaks as one space, as CSS reads text.
-fn squeeze(s: str) -> str {
-    let o = std.bytes.Bytes.new()
-    let gap = false
-    for c in std.bytes.of_str(s) {
-        if c == ' ' || c == '\n' || c == '\t' || c == '\r' { if !gap { o.push_byte(' ') }; gap = true } else { o.push_byte(c); gap = false }
-    }
-    std.text.from_utf8_lossy(o.view_of())
+    t.nodes[i].style.clamp_x(v, whole)
 }
 
 /// Sizes an element and places everything inside it. `aw` and `ah` are the room its percentages refer to, -1 when open,
 /// `fw` and `fh` an outer size it must take, or -1.
 fn Tree.lay(mut t: Tree, mut w: Web, mut f: Frame, i: u64, aw: f64, ah: f64, fw: f64, fh: f64) needs { Native, std.sys.Fs } fails { Refused } {
+    // The same question as last time has the same answer.
+    let ask = [aw, ah, fw, fh]
+    let last = t.nodes[i].asked
+    if last[0] == ask[0] && last[1] == ask[1] && last[2] == ask[2] && last[3] == ask[3] && t.is_island(i) && t.lines_left < 0 { return }
+    if i > 0 && t.nodes[i].style.vertical != t.nodes[t.nodes[i].up].style.vertical && t.nodes[i].turned == 0 { t.lay_turned(mut w, mut f, i, aw, ah, fw, fh)?; t.nodes[i].asked = ask; return }
+    let island = t.is_island(i)
+    let kept: Vec<Afloat> = []
+    let (kx, ky, kl) = (t.fx, t.fy, t.lines_left)
+    if island { std.mem.swap(mut kept, mut t.afloat); t.fx = 0.0; t.fy = 0.0 }
+    if t.nodes[i].style.clamp > 0 { t.lines_left = t.nodes[i].style.clamp.to_i64() }
+    t.lay_box(mut w, mut f, i, aw, ah, fw, fh)?
+    if island { std.mem.swap(mut kept, mut t.afloat); t.fx = kx; t.fy = ky }
+    if t.nodes[i].style.clamp > 0 { t.lines_left = kl }
+    t.nodes[i].asked = ask
+}
+fn Tree.lay_box(mut t: Tree, mut w: Web, mut f: Frame, i: u64, aw: f64, ah: f64, fw: f64, fh: f64) needs { Native, std.sys.Fs } fails { Refused } {
     let fx = t.nodes[i].style.frame_x(aw)
     let fy = t.nodes[i].style.frame_y(aw)
+    let show = t.nodes[i].style.show
+    let ratio = t.nodes[i].style.ratio
+    let high = if fh >= 0.0 { fh } else { t.nodes[i].style.outer(t.nodes[i].style.height, ah, fy) }
+    if high >= 0.0 && fh < 0.0 { high = t.nodes[i].style.clamp_y(high, ah, aw) }
     let wide = if fw >= 0.0 { fw } else {
         let v = t.nodes[i].style.outer(t.nodes[i].style.width, aw, fx)
-        if v < 0.0 { v = if t.nodes[i].is_media() { t.wants(mut w, mut f, i, false)? } else { aw - side(t.nodes[i].style.margin[1], aw) - side(t.nodes[i].style.margin[3], aw) } }
+        if v < 0.0 {
+            if ratio > 0.0 && high >= 0.0 && !t.nodes[i].is_media() { v = high * ratio }
+            else if t.nodes[i].is_media() || t.nodes[i].style.width.fit > 0 || show == Show.Table { v = t.fitted_width(mut w, mut f, i, aw, aw - t.sides(i, aw))? }
+            else { v = aw - t.sides(i, aw) }
+        }
         t.nodes[i].style.clamp_x(v, aw)
     }
-    let high = if fh >= 0.0 { fh } else { t.nodes[i].style.outer(t.nodes[i].style.height, ah, fy) }
-    if high < 0.0 && t.nodes[i].style.ratio > 0.0 { high = wide / t.nodes[i].style.ratio }
-    if high >= 0.0 && fh < 0.0 { high = t.nodes[i].style.clamp_y(high, ah, aw) }
+    if high < 0.0 && ratio > 0.0 && !t.nodes[i].is_media() { high = t.nodes[i].style.clamp_y(wide / ratio, ah, aw) }
     t.nodes[i].w = wide
     t.nodes[i].rows.clear()
+    t.nodes[i].halves.clear()
     if t.nodes[i].is_media() {
         let (nw, nh) = t.natural(mut w, mut f, i)?
-        if t.nodes[i].style.width.auto && fw < 0.0 && high >= 0.0 && nh > 0.0 { t.nodes[i].w = std.num.max(0.0, high - fy) * nw / nh + fx }
+        if ratio > 0.0 { nw = nh * ratio }
+        if t.nodes[i].style.width.auto && fw < 0.0 && high >= 0.0 && nh > 0.0 { t.nodes[i].w = t.nodes[i].style.clamp_x(std.num.max(0.0, high - fy) * nw / nh + fx, aw) }
         t.nodes[i].h = if high >= 0.0 { high } else if nw > 0.0 { t.nodes[i].style.clamp_y((t.nodes[i].w - fx) * nh / nw + fy, ah, aw) } else { 0.0 }
         return
     }
+    if t.nodes[i].tag == "#marker" { let (u, d, _) = w.lines(t.nodes[i].style); t.nodes[i].h = u + d; t.nodes[i].rows.push(TextRow { y: 0.0, h: u + d, base: u, bits: [] }); return }
     let iw = std.num.max(0.0, wide - fx)
     let ih = if high >= 0.0 { std.num.max(0.0, high - fy) } else { -1.0 }
+    if show == Show.Table { t.lay_table(mut w, mut f, i, iw, ih, aw)?; if t.nodes[i].holds() { t.place_out(mut w, mut f, i, i, 0.0, 0.0, false)? }; return }
+    let inner = t.lay_inside(mut w, mut f, i, iw, ih, aw)?
+    // Floats keep the box that holds them open.
+    if t.is_island(i) { let (_, y0) = t.corner(i, aw); for q in t.afloat { inner = std.num.max(inner, q.y1 - y0) } }
+    t.nodes[i].h = if high >= 0.0 && (ratio == 0.0 || !t.nodes[i].style.height.auto || fh >= 0.0 || t.nodes[i].style.hidden) { high } else { t.nodes[i].style.clamp_y(std.num.max(inner + fy, high), ah, aw) }
+    // A least height that isn't reached gives flex boxes and grids room to share after all.
+    if high < 0.0 && (show == Show.Flex || show == Show.Grid) && t.nodes[i].h > inner + fy + 0.01 { t.nodes[i].rows.clear(); let _ = t.lay_inside(mut w, mut f, i, iw, t.nodes[i].h - fy, aw)? }
+    // Buttons hold what's in them in the middle.
+    if t.nodes[i].tag == "button" && show != Show.Flex && show != Show.Grid && t.nodes[i].h > inner + fy + 0.01 { t.sink(i, (t.nodes[i].h - fy - inner) / 2.0) }
+    if t.nodes[i].holds() { t.place_out(mut w, mut f, i, i, 0.0, 0.0, false)? }
+}
+fn Tree.lay_inside(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64, aw: f64) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
     let show = t.nodes[i].style.show
-    let inner = if show == Show.Flex { t.lay_flex(mut w, mut f, i, iw, ih, aw)? } else if show == Show.Grid { t.lay_grid(mut w, mut f, i, iw, ih, aw)? } else { t.lay_block(mut w, mut f, i, iw, ih, aw)? }
-    t.nodes[i].h = if high >= 0.0 { high } else { t.nodes[i].style.clamp_y(inner + fy, ah, aw) }
-    if t.nodes[i].holds() { t.place_out(mut w, mut f, i, i, 0.0, 0.0)? }
+    if show == Show.Flex { t.lay_flex(mut w, mut f, i, iw, ih, aw)? } else if show == Show.Grid { t.lay_grid(mut w, mut f, i, iw, ih, aw)? } else if t.nodes[i].style.split > 0 || t.nodes[i].style.split_width > 0.0 { t.lay_columns(mut w, mut f, i, iw, ih, aw)? } else { t.lay_block(mut w, mut f, i, iw, ih, aw)? }
+}
+/// Moves everything inside an element down.
+fn Tree.sink(mut t: Tree, i: u64, by: f64) {
+    for q in 0..t.nodes[i].rows.len() { t.nodes[i].rows[q].y += by; t.nodes[i].rows[q].base += by }
+    let kids = t.nodes[i].kids.clone()
+    for c in kids { t.nodes[c].y += by; if t.nodes[c].style.show == Show.Inline { let more = t.nodes[c].kids.clone(); for q in more { if t.nodes[q].is_atom() { t.nodes[q].y += by } } } }
 }
 
 fn Tree.corner(t: Tree, i: u64, aw: f64) -> (f64, f64) { (t.nodes[i].style.padding[3].of(aw) + t.nodes[i].style.border[3], t.nodes[i].style.padding[0].of(aw) + t.nodes[i].style.border[0]) }
@@ -294,16 +303,24 @@ fn Tree.corner(t: Tree, i: u64, aw: f64) -> (f64, f64) { (t.nodes[i].style.paddi
 fn Tree.lay_block(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64, aw: f64) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
     let (x0, y0) = t.corner(i, aw)
     let kids = t.nodes[i].kids.clone()
+    let rtl = t.nodes[i].style.rtl
     let y: f64 = 0.0
     let gap: f64 = 0.0
     let q: u64 = 0
     while q < kids.len() {
         let c = kids[q]
         if t.nodes[c].style.show == Show.None { q += 1; continue }
-        if t.nodes[c].is_out() { t.nodes[c].x = x0; t.nodes[c].y = y0 + y + gap; q += 1; continue }
-        if t.nodes[c].is_inline() {
+        if t.lines_left == 0 && !t.nodes[c].is_out() { t.nodes[c].gone = true; t.nodes[c].h = 0.0; q += 1; continue }
+        t.nodes[c].gone = false
+        if t.nodes[c].is_out() { t.nodes[c].x = x0; t.nodes[c].y = y0 + y + gap; if t.nodes[c].tag == "#marker" { t.place_marker(mut w, mut f, c, i)? }; q += 1; continue }
+        if t.nodes[c].is_inline() || t.nodes[c].style.float > 0 {
             let run: Vec<u64> = []
-            while q < kids.len() && (t.nodes[kids[q]].is_inline() || t.nodes[kids[q]].is_out()) { run.push(kids[q]); q += 1 }
+            while q < kids.len() && (t.nodes[kids[q]].is_inline() || t.nodes[kids[q]].is_out() || t.nodes[kids[q]].style.float > 0) {
+                let k = kids[q]
+                if t.nodes[k].is_out() && t.nodes[k].tag != "#marker" { t.nodes[k].x = x0; t.nodes[k].y = y0 + y + gap }
+                run.push(k)
+                q += 1
+            }
             let more = t.lay_lines(mut w, mut f, i, run, iw, x0, y0 + y + gap)?
             if more > 0.0 { y += gap + more; gap = 0.0 }
             continue
@@ -312,16 +329,223 @@ fn Tree.lay_block(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f6
         let up = t.edge_gap(c, true, iw)
         // The first child's margin stands above this block instead, unless something holds it in.
         gap = if y == 0.0 && gap == 0.0 && t.is_open(i, true) && t.edge_kid(i, true) is .Some(k) && k == c { 0.0 } else { join_gap(gap, up) }
-        t.lay(mut w, mut f, c, iw, ih, -1.0, -1.0)?
+        if t.nodes[c].style.clear > 0 { let low = t.low_of(t.nodes[c].style.clear) - t.fy; if low > y0 + y + gap { gap = low - y0 - y } }
         let m = t.nodes[c].style.margin
+        let (left, room) = (x0 + side(m[3], iw), iw)
+        let forced: f64 = -1.0
+        if t.is_island(c) && t.afloat.len() > 0 {
+            // A box with a flow of its own stands beside what floats, not under it.
+            let need = if t.nodes[c].style.width.auto { t.wants(mut w, mut f, c, true)? } else { t.fitted_width(mut w, mut f, c, iw, iw)? } + t.sides(c, iw)
+            while true {
+                let (a, b) = t.room_at(x0, iw, y0 + y + gap, 1.0)
+                if b - a >= need - 0.01 || b - a >= iw - 0.01 { left = std.num.max(left, a + if a > x0 { 0.0 } else { side(m[3], iw) }); room = b - a; break }
+                let next = t.next_free(y0 + y + gap)
+                if next <= y0 + y + gap { break }
+                gap = next - y0 - y
+            }
+            if t.nodes[c].style.width.auto && t.nodes[c].style.show != Show.Table && room < iw { forced = t.nodes[c].style.clamp_x(std.num.min(room, x0 + iw - side(m[1], iw) - left), iw) }
+        }
+        let (kx, ky) = (t.fx, t.fy)
+        t.fx += left
+        t.fy += y0 + y + gap
+        t.lay(mut w, mut f, c, iw, ih, forced, -1.0)?
+        t.fx = kx
+        t.fy = ky
         let free = iw - t.nodes[c].w - side(m[1], iw) - side(m[3], iw)
-        t.nodes[c].x = x0 + side(m[3], iw) + if m[3].auto && m[1].auto { std.num.max(0.0, free / 2.0) } else if m[3].auto { std.num.max(0.0, free) } else { 0.0 }
+        t.nodes[c].x = if left > x0 + side(m[3], iw) { left } else { x0 + side(m[3], iw) + if m[3].auto && m[1].auto { std.num.max(0.0, free / 2.0) } else if m[3].auto || rtl && !m[1].auto { std.num.max(0.0, free) } else { 0.0 } }
         t.nodes[c].y = y0 + y + gap
+        // Nothing in it and nothing around it: the margins above and below become one.
+        if t.nodes[c].h == 0.0 && t.is_open(c, true) && t.is_open(c, false) && t.nodes[c].rows.len() == 0 { gap = join_gap(gap, t.edge_gap(c, false, iw)); q += 1; continue }
         y += gap + t.nodes[c].h
         gap = t.edge_gap(c, false, iw)
         q += 1
     }
     if t.is_open(i, false) && t.edge_kid(i, false) is .Some(_) { y } else { y + gap }
+}
+
+// ---- floats
+
+/// The room between what floats on either side, for a line at `y` in the element's own places.
+fn Tree.room_at(t: Tree, x0: f64, iw: f64, y: f64, high: f64) -> (f64, f64) {
+    let (a, b) = (x0, x0 + iw)
+    if t.afloat.len() == 0 { return (a, b) }
+    let top = y + t.fy
+    for q in t.afloat { if q.y1 > top + 0.001 && q.y0 < top + std.num.max(high, 1.0) - 0.001 { if q.left { a = std.num.max(a, q.x1 - t.fx) } else { b = std.num.min(b, q.x0 - t.fx) } } }
+    (a, std.num.max(a, b))
+}
+/// The next place down where something stops floating.
+fn Tree.next_free(t: Tree, y: f64) -> f64 { let o: f64 = 1.0e12; for q in t.afloat { if q.y1 - t.fy > y + 0.001 { o = std.num.min(o, q.y1 - t.fy) } }; if o > 1.0e11 { y } else { o } }
+/// How far down what floats on these sides reaches.
+fn Tree.low_of(t: Tree, sides: u8) -> f64 { let o: f64 = -1.0e12; for q in t.afloat { if q.left && sides & 1 != 0 || !q.left && sides & 2 != 0 { o = std.num.max(o, q.y1) } }; o }
+
+/// Places a float at `y` or further down. `below` says there are words on the line already, which reach to `used`.
+fn Tree.lay_float(mut t: Tree, mut w: Web, mut f: Frame, c: u64, iw: f64, x0: f64, y: f64, below: bool, used: f64) needs { Native, std.sys.Fs } fails { Refused } {
+    let m = t.nodes[c].style.margin
+    let want = t.fitted_width(mut w, mut f, c, iw, iw - t.sides(c, iw))?
+    t.lay(mut w, mut f, c, iw, -1.0, want, -1.0)?
+    let wide = t.nodes[c].w + t.sides(c, iw)
+    let tall = t.nodes[c].h + side(m[0], iw) + side(m[2], iw)
+    let top = y
+    for q in t.afloat { top = std.num.max(top, q.y0 - t.fy) }
+    if t.nodes[c].style.clear > 0 { top = std.num.max(top, t.low_of(t.nodes[c].style.clear) - t.fy) }
+    let (a, b) = t.room_at(x0, iw, top, std.num.max(tall, 1.0))
+    if below && b - used < wide { let (_, _, l) = w.lines(t.nodes[t.nodes[c].up].style); top += l; let r = t.room_at(x0, iw, top, std.num.max(tall, 1.0)); a = r.0; b = r.1 }
+    while b - a < wide - 0.01 && b - a < iw - 0.01 { let next = t.next_free(top); if next <= top { break }; top = next; let r = t.room_at(x0, iw, top, std.num.max(tall, 1.0)); a = r.0; b = r.1 }
+    let left = t.nodes[c].style.float == 1
+    let x = if left { a } else { b - wide }
+    t.nodes[c].x = x + side(m[3], iw)
+    t.nodes[c].y = top + side(m[0], iw)
+    t.afloat.push(Afloat { left, x0: x + t.fx, x1: x + wide + t.fx, y0: top + t.fy, y1: top + tall + t.fy })
+}
+
+// ---- text that runs down the page
+
+/// Lays an element whose text runs another way than its parent's: turned on its side, laid out as usual, and turned back.
+fn Tree.lay_turned(mut t: Tree, mut w: Web, mut f: Frame, i: u64, aw: f64, ah: f64, fw: f64, fh: f64) needs { Native, std.sys.Fs } fails { Refused } {
+    let v = std.num.max(t.nodes[i].style.vertical, 1)
+    t.turn_styles(i, v, true)
+    t.nodes[i].turned = 1
+    let room = if ah >= 0.0 { ah } else { t.k.vh }
+    // Along the text it's as long as it needs to be, across it takes what the lines need.
+    let long = if fh >= 0.0 { fh } else { t.fitted_width(mut w, mut f, i, room, room)? }
+    t.lay(mut w, mut f, i, room, aw, long, fw)?
+    t.nodes[i].turned = 0
+    t.turn_styles(i, v, false)
+    t.turn_places(i, v)
+}
+fn turn_four<T: std.Copy>(a: [T; 4], v: u8, on: bool) -> [T; 4] {
+    // Top, right, bottom, left as they stand when the page lies on its side.
+    if v == 1 { if on { [a[1], a[2], a[3], a[0]] } else { [a[3], a[0], a[1], a[2]] } } else if on { [a[3], a[2], a[1], a[0]] } else { [a[3], a[2], a[1], a[0]] }
+}
+fn Tree.turn_styles(mut t: Tree, i: u64, v: u8, on: bool) {
+    let s = t.nodes[i].style.margin
+    t.nodes[i].style.margin = turn_four(s, v, on)
+    let p = t.nodes[i].style.padding
+    t.nodes[i].style.padding = turn_four(p, v, on)
+    let b = t.nodes[i].style.border
+    t.nodes[i].style.border = turn_four(b, v, on)
+    let e = turn_four([t.nodes[i].style.top, t.nodes[i].style.right, t.nodes[i].style.bottom, t.nodes[i].style.left], v, on)
+    t.nodes[i].style.top = e[0]
+    t.nodes[i].style.right = e[1]
+    t.nodes[i].style.bottom = e[2]
+    t.nodes[i].style.left = e[3]
+    std.mem.swap(mut t.nodes[i].style.width, mut t.nodes[i].style.height)
+    std.mem.swap(mut t.nodes[i].style.min_w, mut t.nodes[i].style.min_h)
+    std.mem.swap(mut t.nodes[i].style.max_w, mut t.nodes[i].style.max_h)
+    if t.nodes[i].style.ratio > 0.0 { t.nodes[i].style.ratio = 1.0 / t.nodes[i].style.ratio }
+    t.nodes[i].most = -1.0
+    t.nodes[i].least = -1.0
+    t.nodes[i].asked = [-9.0, -9.0, -9.0, -9.0]
+    let kids = t.nodes[i].kids.clone()
+    for c in kids { if t.nodes[c].style.vertical == t.nodes[i].style.vertical { t.turn_styles(c, v, on) } }
+}
+/// The places of everything inside, from the page on its side to the page as it's seen. Lines of text stay, and turn when they're painted.
+fn Tree.turn_places(mut t: Tree, i: u64, v: u8) {
+    let (wide, high) = (t.nodes[i].w, t.nodes[i].h)
+    t.nodes[i].w = high
+    t.nodes[i].h = wide
+    let kids = t.nodes[i].kids.clone()
+    for c in kids {
+        let (x, y, ch) = (t.nodes[c].x, t.nodes[c].y, t.nodes[c].h)
+        // An inline element has no place of its own: what's in it counts from the block.
+        let own = if t.nodes[c].style.vertical == t.nodes[i].style.vertical { ch } else { t.nodes[c].w }
+        t.nodes[c].x = if v == 1 { high - y - own } else { y }
+        t.nodes[c].y = x
+        if t.nodes[c].style.vertical == t.nodes[i].style.vertical { t.turn_places(c, v) }
+    }
+}
+
+// ---- columns
+
+fn Tree.column_gap(t: Tree, i: u64, iw: f64) -> f64 { if t.nodes[i].style.gap_set { t.nodes[i].style.gap_x.of(iw) } else { t.nodes[i].style.size } }
+/// A piece that can't be cut: a line or a whole box. `free` says a column may start with it.
+@derive(Copy)
+struct Leaf { top: f64, end: f64, free: bool }
+fn Tree.leaves(t: Tree, i: u64, oy: f64, mut o: Vec<Leaf>) {
+    let n = t.nodes[i].rows.len()
+    // Text rows and blocks can take turns, so they're put in order afterwards.
+    for q in 0..n { let r = t.nodes[i].rows[q]; o.push(Leaf { top: oy + r.y, end: oy + r.y + r.h, free: q == 0 || q >= 2 && n - q >= 2 }) }
+    for c in t.nodes[i].kids {
+        if t.nodes[c].is_out() || t.nodes[c].style.show == Show.None || t.nodes[c].is_inline() { continue }
+        let y = oy + t.nodes[c].y
+        let whole = t.nodes[c].is_media() || t.nodes[c].style.show != Show.Block || t.nodes[c].style.whole || t.nodes[c].style.float > 0 || t.nodes[c].rows.len() == 0 && t.nodes[c].kids.len() == 0
+        if whole { o.push(Leaf { top: y, end: y + t.nodes[c].h, free: true }) } else { t.leaves(c, y, mut o) }
+    }
+}
+/// Fills columns of a height. Gives where each one starts and ends in the one long column.
+fn fill_columns(l: Vec<Leaf>, high: f64) -> Vec<(f64, f64)> {
+    let o: Vec<(f64, f64)> = []
+    let a: u64 = 0
+    while a < l.len() {
+        let e = a
+        while e < l.len() && (e == a || l[e].end - l[a].top <= high + 0.01) { e += 1 }
+        if e < l.len() { let b = e; while b > a + 1 && !l[b].free { b -= 1 }; if b > a && l[b].free { e = b } }
+        let end: f64 = 0.0
+        for q in a..e { end = std.num.max(end, l[q].end) }
+        o.push((l[a].top, end))
+        a = e
+    }
+    o
+}
+fn Tree.lay_columns(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64, aw: f64) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
+    let gap = t.column_gap(i, iw)
+    let wish = t.nodes[i].style.split_width
+    let n = t.nodes[i].style.split
+    let fits = if wish > 0.0 { std.num.max(1, std.f64.floor((iw + gap) / (wish + gap)).to_u64()) } else { n }
+    let count = std.num.max(1, if n > 0 { std.num.min(n, fits) } else { fits })
+    let cw = std.num.max(0.0, (iw - gap * (count - 1).to_f64()) / count.to_f64())
+    let whole = t.lay_block(mut w, mut f, i, cw, -1.0, aw)?
+    let l: Vec<Leaf> = []
+    t.leaves(i, 0.0, mut l)
+    if l.len() == 0 { return whole }
+    l.sort_by { a, b => if a.top < b.top { .Less } else if a.top > b.top { .Greater } else { .Equal } }
+    let high = ih
+    if ih < 0.0 || !t.nodes[i].style.fill_first {
+        // The least height at which everything fits.
+        let (lo, hi) = (0.0f64, whole + 1.0)
+        for _ in 0..24u64 { let m = (lo + hi) / 2.0; if fill_columns(l, m).len() <= count { hi = m } else { lo = m } }
+        high = if ih >= 0.0 { std.num.min(ih, hi) } else { hi }
+    }
+    let (_, y0) = t.corner(i, aw)
+    let o = fill_columns(l, high)
+    if o.len() > 0 { o[0].0 = y0 }
+    let tall: f64 = 0.0
+    for q in o { tall = std.num.max(tall, q.1 - q.0) }
+    t.nodes[i].halves = move o
+    t.nodes[i].step = cw + gap
+    tall
+}
+
+// ---- list markers
+
+/// The width of the dot or number of a list item.
+fn Tree.marker_width(t: Tree, mut w: Web, i: u64) -> f64 needs { Native } fails { Refused } {
+    let k = t.nodes[i].text
+    if k == "disc" || k == "circle" || k == "square" { let (u, _, _) = w.lines(t.nodes[i].style); return std.f64.floor((std.f64.floor(u * 2.0 / 3.0) + 1.0) / 2.0) + 2.0 + if t.nodes[i].style.list_inside { 5.0 } else { 0.0 } }
+    w.width(t.nodes[i].style, k)?
+}
+/// A marker outside of its item stands to the left of the first line, or to the right in text that runs that way.
+fn Tree.place_marker(mut t: Tree, mut w: Web, mut f: Frame, c: u64, i: u64) needs { Native, std.sys.Fs } fails { Refused } {
+    let wide = t.marker_width(mut w, c)?
+    t.lay(mut w, mut f, c, wide, -1.0, wide, -1.0)?
+    let k = t.nodes[c].text
+    let (u, _, _) = w.lines(t.nodes[c].style)
+    let gap = if k == "disc" || k == "circle" || k == "square" { std.f64.floor(u * 2.0 / 3.0) + 8.0 } else { wide }
+    let _ = i
+    t.nodes[c].x = 0.0 - gap
+}
+/// Once the item is laid out, its marker goes level with the first line.
+fn Tree.level_markers(mut t: Tree) {
+    for c in 0..t.nodes.len() {
+        if t.nodes[c].tag != "#marker" || t.nodes[c].style.list_inside { continue }
+        let i = t.nodes[c].up
+        let b = t.first_base(i)
+        let own = if t.nodes[c].rows.len() > 0 { t.nodes[c].rows[0].base } else { 0.0 }
+        let (x0, y0) = t.corner(i, 0.0)
+        t.nodes[c].y = if b >= 0.0 { b - own } else { y0 }
+        let _ = x0
+        if t.nodes[i].style.rtl && t.nodes[c].x < 0.0 { t.nodes[c].x = t.nodes[i].w - t.nodes[c].x - t.nodes[c].w }
+    }
 }
 
 /// Two margins that touch: the larger one, less any negative one.
@@ -331,7 +555,7 @@ fn join_gap(a: f64, b: f64) -> f64 { std.num.max(std.num.max(a, b), 0.0) + std.n
 fn Tree.is_open(t: Tree, c: u64, top: bool) -> bool {
     let s = t.nodes[c].style
     let e: u64 = if top { 0 } else { 2 }
-    s.show == Show.Block && s.stand != Stand.Absolute && s.stand != Stand.Fixed && !s.hidden && s.padding[e].px == 0.0 && s.padding[e].part == 0.0 && s.border[e] == 0.0 && (top || s.height.auto) && t.nodes[c].up != c && !t.is_item(c) && !t.nodes[c].is_media() && t.nodes[c].tag != "#root"
+    s.show == Show.Block && s.padding[e].px == 0.0 && s.padding[e].part == 0.0 && s.border[e] == 0.0 && (top || s.height.auto && s.ratio == 0.0 && (s.min_h.auto || s.min_h.px == 0.0 && s.min_h.part == 0.0)) && !t.is_island(c) && !t.nodes[c].is_media()
 }
 /// The margin above or below a block, together with those of the children it meets.
 fn Tree.edge_gap(t: Tree, c: u64, top: bool, iw: f64) -> f64 {
@@ -345,138 +569,17 @@ fn Tree.edge_kid(t: Tree, c: u64, top: bool) -> Option<u64> {
     let n = t.nodes[c].kids.len()
     for j in 0..n {
         let q = t.nodes[c].kids[if top { j } else { n - 1 - j }]
-        if t.nodes[q].is_out() || t.nodes[q].style.show == Show.None || t.nodes[q].tag == "#text" && t.nodes[q].text.trim() == "" { continue }
-        return if t.nodes[q].is_inline() { .None } else { .Some(q) }
+        if t.nodes[q].is_out() || t.nodes[q].style.show == Show.None || t.nodes[q].style.float > 0 || t.nodes[q].tag == "#text" && is_blank(t.nodes[q].text) { continue }
+        return if t.nodes[q].is_inline() || t.nodes[q].style.clear > 0 { .None } else { .Some(q) }
     }
     .None
 }
 
-/// A word waiting for its line.
-struct Bit { node: u64, text: str, w: f64, space: f64, atom: bool, cut: bool, can: bool }
-
-fn Tree.gather(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, mut o: Vec<Bit>) needs { Native, std.sys.Fs } fails { Refused } {
-    if t.nodes[i].is_out() || t.nodes[i].style.show == Show.None { return }
-    if t.nodes[i].tag == "br" { o.push(Bit { node: i, text: "", w: 0.0, space: 0.0, atom: false, cut: true, can: true }); return }
-    if t.nodes[i].tag == "#text" {
-        let s = t.nodes[i].style.child()
-        s.no_wrap = t.nodes[i].style.no_wrap
-        let text = cased(t.nodes[i].text, s.casing)
-        let blank = w.width(s, " ")?
-        let lines = if s.keep_lines { text.split("\n") } else { alone(text) }
-        for q in 0..lines.len() {
-            if q > 0 { o.push(Bit { node: i, text: "", w: 0.0, space: 0.0, atom: false, cut: true, can: true }) }
-            let one = if s.pre { lines[q].clone() } else { squeeze(lines[q]) }
-            let first = true
-            for word in one.split(" ") {
-                // A space belongs to the word before it. At the start of a text it joins the last word of the one before.
-                if !first {
-                    let n = o.len()
-                    if n > 0 && !o[n - 1].cut { if s.pre || o[n - 1].space == 0.0 { o[n - 1].space += blank }; o[n - 1].can = !s.no_wrap }
-                    else if s.pre { o.push(Bit { node: i, text: "", w: blank, space: 0.0, atom: false, cut: false, can: true }) }
-                }
-                first = false
-                if word == "" { continue }
-                if s.break_all { for l in letters(word) { let lw = w.width(s, l)?; o.push(Bit { node: i, text: l.clone(), w: lw, space: 0.0, atom: false, cut: false, can: true }) }; continue }
-                let ww = w.width(s, word)?
-                o.push(Bit { node: i, text: word.clone(), w: ww, space: 0.0, atom: false, cut: false, can: false })
-            }
-        }
-        return
-    }
-    if t.nodes[i].style.show == Show.InlineBlock || t.nodes[i].is_media() {
-        let v = t.nodes[i].style.outer(t.nodes[i].style.width, iw, t.nodes[i].style.frame_x(iw))
-        let want = if v >= 0.0 { v } else { let a = t.wants(mut w, mut f, i, false)?; if a <= iw { a } else { std.num.max(iw, t.wants(mut w, mut f, i, true)?) } }
-        t.lay(mut w, mut f, i, iw, -1.0, want, -1.0)?
-        o.push(Bit { node: i, text: "", w: t.nodes[i].w + side(t.nodes[i].style.margin[1], iw) + side(t.nodes[i].style.margin[3], iw), space: 0.0, atom: true, cut: false, can: true })
-        return
-    }
-    // An inline element's padding and margin widen the line before its first word and after its last.
-    let s0 = side(t.nodes[i].style.margin[3], iw) + t.nodes[i].style.padding[3].of(iw) + t.nodes[i].style.border[3]
-    let s1 = side(t.nodes[i].style.margin[1], iw) + t.nodes[i].style.padding[1].of(iw) + t.nodes[i].style.border[1]
-    if s0 > 0.0 { o.push(Bit { node: i, text: "", w: s0, space: 0.0, atom: false, cut: false, can: false }) }
-    let kids = t.nodes[i].kids.clone()
-    for c in kids { t.gather(mut w, mut f, c, iw, mut o)? }
-    if s1 > 0.0 { o.push(Bit { node: i, text: "", w: s1, space: 0.0, atom: false, cut: false, can: true }) }
-}
-
-/// Breaks inline content into lines and stands every word on its baseline. Returns the height of the lines.
-fn Tree.lay_lines(mut t: Tree, mut w: Web, mut f: Frame, i: u64, run: Vec<u64>, iw: f64, x0: f64, y0: f64) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
-    let bits: Vec<Bit> = []
-    for c in run { t.gather(mut w, mut f, c, iw, mut bits)? }
-    let y: f64 = 0.0
-    let at: u64 = 0
-    let align = t.nodes[i].style.align
-    let own = t.nodes[i].style.child()
-    let (up0, down0, line0) = w.lines(own)
-    while at < bits.len() {
-        // As many words as fit. Words without a space between them move together.
-        let end = at
-        let used: f64 = 0.0
-        let cut = false
-        while end < bits.len() {
-            if bits[end].cut { cut = true; break }
-            let next = end
-            let add: f64 = 0.0
-            while next < bits.len() && !bits[next].cut { add += bits[next].w; next += 1; if bits[next - 1].can { break }; add += bits[next - 1].space }
-            if end > at && used + add > iw + 0.01 { break }
-            for q in end..next { used += bits[q].w + bits[q].space }
-            end = next
-        }
-        let full = used - if end > at { bits[end - 1].space } else { 0.0 }
-        // The tallest word, or the element's own font, sets the line.
-        let lead0 = (line0 - up0 - down0) / 2.0
-        let above = up0 + std.f64.floor(lead0)
-        let below = line0 - above
-        for q in at..end {
-            let n = bits[q].node
-            if bits[q].atom {
-                let m = t.nodes[n].style.margin
-                let tall = t.nodes[n].h + side(m[0], iw) + side(m[2], iw)
-                let base = t.baseline(n)
-                let over = if base >= 0.0 { base + side(m[0], iw) } else { tall }
-                let hang = t.nodes[n].style.hang
-                if hang == 1 { let (_, _, ex) = w.type.rule(w.pick(own, 32)); above = std.num.max(above, tall / 2.0 + ex / 2.0); below = std.num.max(below, tall / 2.0 - ex / 2.0); continue }
-                if hang > 1 { if tall > above + below { if hang == 2 { below = tall - above } else { above = tall - below } }; continue }
-                above = std.num.max(above, over - t.nodes[n].style.valign)
-                below = std.num.max(below, tall - over)
-                continue
-            }
-            let s = t.nodes[n].style.child()
-            let (u, d, l) = w.lines(s)
-            let a = u + std.f64.floor((l - u - d) / 2.0)
-            above = std.num.max(above, a - t.nodes[n].style.valign)
-            below = std.num.max(below, l - a + t.nodes[n].style.valign)
-        }
-        let free = iw - full
-        let x = x0 + if align == Pack.Center { free / 2.0 } else if align == Pack.End { free } else { 0.0 }
-        let gaps: u64 = 0
-        for q in at..end { if q + 1 < end && bits[q].space > 0.0 { gaps += 1 } }
-        let extra = if align == Pack.Between && !cut && end < bits.len() && gaps > 0 { free / gaps.to_f64() } else { 0.0 }
-        let row = TextRow { y: y0 + y, h: above + below, base: y0 + y + above, bits: [] }
-        for q in at..end {
-            let n = bits[q].node
-            if bits[q].atom {
-                let m = t.nodes[n].style.margin
-                let base = t.baseline(n)
-                let over = if base >= 0.0 { base } else { t.nodes[n].h + side(m[2], iw) }
-                t.nodes[n].x = x + side(m[3], iw)
-                let hang = t.nodes[n].style.hang
-                let tall = t.nodes[n].h + side(m[0], iw) + side(m[2], iw)
-                t.nodes[n].y = if hang == 1 { let (_, _, ex) = w.type.rule(w.pick(own, 32)); row.base - ex / 2.0 - tall / 2.0 + side(m[0], iw) } else if hang == 2 { row.y + side(m[0], iw) } else if hang == 3 { row.y + row.h - tall + side(m[0], iw) } else { row.base - over + t.nodes[n].style.valign }
-            }
-            row.bits.push(TextBit { node: n, text: bits[q].text.clone(), x, w: bits[q].w + if q + 1 < end && (bits[q + 1].node == n || t.nodes[bits[q + 1].node].up != t.nodes[n].up && t.nodes[n].style.under && t.nodes[bits[q + 1].node].style.under) { bits[q].space } else { 0.0 }, lift: t.nodes[n].style.valign, atom: bits[q].atom })
-            x += bits[q].w + bits[q].space + if bits[q].space > 0.0 { extra } else { 0.0 }
-        }
-        y += row.h
-        t.nodes[i].rows.push(move row)
-        at = if cut { end + 1 } else { end }
-    }
-    y
-}
-
 /// The last baseline inside an element, from its top. Below zero when it has none.
 fn Tree.baseline(t: Tree, i: u64) -> f64 {
-    if t.nodes[i].is_media() || t.nodes[i].style.hidden { return -1.0 }
+    let s = t.nodes[i].style
+    if t.nodes[i].is_media() || s.hidden && s.show != Show.Flex && s.show != Show.Grid { return -1.0 }
+    if s.show == Show.Flex || s.show == Show.Grid || s.show == Show.Table { return t.first_base(i) }
     let n = t.nodes[i].rows.len()
     if n > 0 { return t.nodes[i].rows[n - 1].base }
     let q = t.nodes[i].kids.len()
@@ -507,11 +610,13 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
     for c in t.nodes[i].kids { if !t.nodes[c].is_out() && t.nodes[c].style.show != Show.None { kids.push(c) } }
     kids.sort_by { a, b => t.nodes[a].style.order.cmp(t.nodes[b].style.order) }
     if t.nodes[i].style.reverse { kids.reverse() }
+    // Text that runs to the left puts the first item on the right: laid out as in a mirror, and turned round at the end.
+    let rtl = t.nodes[i].style.rtl
     let items: Vec<FlexItem> = []
     for c in kids {
         let m = t.nodes[c].style.margin
-        let mx0 = side(m[3], iw)
-        let mx1 = side(m[1], iw)
+        let mx0 = side(m[if rtl { 1u64 } else { 3u64 }], iw)
+        let mx1 = side(m[if rtl { 3u64 } else { 1u64 }], iw)
         let my0 = side(m[0], iw)
         let my1 = side(m[2], iw)
         let own = if t.nodes[c].style.itself == Pack.Auto { align } else { t.nodes[c].style.itself }
@@ -524,12 +629,15 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
             let given = t.nodes[c].style.outer(t.nodes[c].style.width, iw, fr)
             if base < 0.0 { base = given }
             if base < 0.0 {
-                if t.nodes[c].is_media() && ih >= 0.0 && (own == Pack.Stretch && t.nodes[c].style.height.auto) && false { base = 0.0 } else { base = t.wants(mut w, mut f, c, false)? }
+                // A shape of its own and a height decide the width.
+                let tall = t.nodes[c].style.outer(t.nodes[c].style.height, ih, 0.0)
+                if tall < 0.0 && ih >= 0.0 && own == Pack.Stretch && !t.nodes[i].style.wrap { tall = ih - my0 - my1 }
+                base = if t.nodes[c].style.width.fit == 1 { t.wants(mut w, mut f, c, true)? } else if t.nodes[c].style.ratio > 0.0 && tall >= 0.0 && !t.nodes[c].is_media() { tall * t.nodes[c].style.ratio } else if t.is_wide_svg(c) { iw - mx0 - mx1 } else { t.wants(mut w, mut f, c, false)? }
             }
             most = t.nodes[c].style.outer(t.nodes[c].style.max_w, iw, fr)
             if most < 0.0 { most = 1.0e12 }
             // Left alone, an item doesn't shrink below its longest word.
-            least = if !t.nodes[c].style.min_w.auto { t.nodes[c].style.outer(t.nodes[c].style.min_w, iw, fr) } else if t.nodes[c].style.hidden { fr } else { let q = t.wants(mut w, mut f, c, true)?; if given >= 0.0 { std.num.min(q, given) } else { q } }
+            least = if !t.nodes[c].style.min_w.auto { t.nodes[c].style.outer(t.nodes[c].style.min_w, iw, fr) } else if t.nodes[c].style.hidden { fr } else { let q = if t.is_wide_svg(c) { 0.0 } else { t.wants(mut w, mut f, c, true)? }; if given >= 0.0 { std.num.min(q, given) } else { std.num.min(q, std.num.max(most, fr)) } }
         } else {
             let fr = t.nodes[c].style.frame_y(iw)
             base = t.nodes[c].style.outer(t.nodes[c].style.basis, ih, fr)
@@ -544,6 +652,23 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
         least = std.num.max(least, 0.0)
         let start = std.num.max(least, std.num.min(base, most))
         items.push(if row { FlexItem { node: c, base, main: start, least, most, m0: mx0, m1: mx1, c0: my0, c1: my1, stuck: false } } else { FlexItem { node: c, base, main: start, least, most, m0: my0, m1: my1, c0: mx0, c1: mx1, stuck: false } })
+    }
+    if !row && main >= 0.0 {
+        // An item with a height of its own may still shrink, down to what's inside of it.
+        let sum = gap * (std.num.max(items.len(), 1) - 1).to_f64()
+        for p in items { sum += p.main + p.m0 + p.m1 }
+        if sum > main + 0.01 {
+            for p in 0..items.len() {
+                let c = items[p].node
+                if t.nodes[c].style.height.auto || !t.nodes[c].style.min_h.auto || t.nodes[c].style.hidden || t.nodes[c].is_media() { continue }
+                let kept = t.nodes[c].style.height
+                t.nodes[c].style.height = auto_len()
+                t.lay(mut w, mut f, c, iw, -1.0, t.nodes[c].w, -1.0)?
+                t.nodes[c].style.height = kept
+                t.nodes[c].asked = [-9.0, -9.0, -9.0, -9.0]
+                items[p].least = std.num.min(items[p].least, t.nodes[c].h)
+            }
+        }
     }
     // Lines.
     let lines: Vec<(u64, u64)> = []
@@ -576,6 +701,7 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
     }
     let room = if row { ih } else { iw }
     if lines.len() == 1 && room >= 0.0 && !t.nodes[i].style.wrap { tall[0] = room }
+    if t.nodes[i].style.wrap_back { lines.reverse(); tall.reverse() }
     let sum: f64 = 0.0
     for v in tall { sum += v }
     if lines.len() > 1 { sum += gap2 * (lines.len() - 1).to_f64() }
@@ -584,10 +710,12 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
     if room >= 0.0 && t.nodes[i].style.wrap {
         let free = room - sum
         let how = t.nodes[i].style.content
+        if t.nodes[i].style.wrap_back && (how == Pack.Start || how == Pack.End) { how = if how == Pack.Start { .End } else { .Start } }
         if (how == Pack.Stretch || how == Pack.Auto) && free > 0.0 { for q in 0..tall.len() { tall[q] += free / tall.len().to_f64() } } else { let (a, b) = spread(how, free, lines.len()); lead = a; between = b }
     }
     let cross = lead
     let deep: f64 = 0.0
+    let (lead0, lead1): (u64, u64) = if !row { (0, 2) } else if rtl { (1, 3) } else { (3, 1) }
     for q in 0..lines.len() {
         let (a, b) = lines[q]
         let used = gap * (b - a - 1).to_f64()
@@ -595,31 +723,33 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
         for p in a..b {
             used += items[p].main + items[p].m0 + items[p].m1
             let m = t.nodes[items[p].node].style.margin
-            if m[if row { 3u64 } else { 0u64 }].auto { autos += 1.0 }
-            if m[if row { 1u64 } else { 2u64 }].auto { autos += 1.0 }
+            if m[lead0].auto { autos += 1.0 }
+            if m[lead1].auto { autos += 1.0 }
         }
         deep = std.num.max(deep, used)
         let free = if main >= 0.0 { main - used } else { 0.0 }
         let how = t.nodes[i].style.justify
+        if how == Pack.Stretch { how = .Start }
         if t.nodes[i].style.reverse { how = if how == Pack.Start || how == Pack.Auto { .End } else if how == Pack.End { .Start } else { how } }
         let (pos, step) = if autos > 0.0 { (0.0f64, 0.0f64) } else { spread(how, free, b - a) }
         let slack = if autos > 0.0 { std.num.max(0.0, free) / autos } else { 0.0 }
         // Baselines line up on the lowest one.
         let sink: f64 = 0.0
-        for p in a..b { let c = items[p].node; if row && align == Pack.Baseline { sink = std.num.max(sink, items[p].c0 + std.num.max(0.0, t.first_base(c))) } }
+        for p in a..b { let c = items[p].node; if row && (align == Pack.Baseline && t.nodes[c].style.itself == Pack.Auto || t.nodes[c].style.itself == Pack.Baseline) { sink = std.num.max(sink, items[p].c0 + t.base_or_foot(c)) } }
         for p in a..b {
             let c = items[p].node
             let own = if t.nodes[c].style.itself == Pack.Auto { align } else { t.nodes[c].style.itself }
             let m = t.nodes[c].style.margin
-            pos += items[p].m0 + if m[if row { 3u64 } else { 0u64 }].auto { slack } else { 0.0 }
+            pos += items[p].m0 + if m[lead0].auto { slack } else { 0.0 }
             let size = if row { t.nodes[c].h } else { t.nodes[c].w }
             let left = tall[q] - size - items[p].c0 - items[p].c1
             let open = if row { t.nodes[c].style.height.auto && t.nodes[c].style.ratio == 0.0 && !t.nodes[c].is_media() } else { t.nodes[c].style.width.auto }
             if own == Pack.Stretch && open && row { t.lay(mut w, mut f, c, iw, ih, items[p].main, t.nodes[c].style.clamp_y(tall[q] - items[p].c0 - items[p].c1, ih, iw))?; left = 0.0 }
-            let (a0, a1) = (m[if row { 0u64 } else { 3u64 }].auto, m[if row { 2u64 } else { 1u64 }].auto)
-            let off = if a0 && a1 { left / 2.0 } else if a0 { left } else if own == Pack.Center { left / 2.0 } else if own == Pack.End { left } else if row && own == Pack.Baseline { sink - items[p].c0 - std.num.max(0.0, t.first_base(c)) } else { 0.0 }
+            let (a0, a1) = (m[if row { 0u64 } else if rtl { 1u64 } else { 3u64 }].auto, m[if row { 2u64 } else if rtl { 3u64 } else { 1u64 }].auto)
+            if t.nodes[i].style.wrap_back && own == Pack.Start { own = .End } else if t.nodes[i].style.wrap_back && own == Pack.End { own = .Start }
+            let off = if a0 && a1 { left / 2.0 } else if a0 { left } else if own == Pack.Center { left / 2.0 } else if own == Pack.End { left } else if row && own == Pack.Baseline { sink - items[p].c0 - t.base_or_foot(c) } else { 0.0 }
             if row { t.nodes[c].x = x0 + pos; t.nodes[c].y = y0 + cross + items[p].c0 + off } else { t.nodes[c].y = y0 + pos; t.nodes[c].x = x0 + cross + items[p].c0 + off }
-            pos += items[p].main + items[p].m1 + gap + step + if m[if row { 1u64 } else { 2u64 }].auto { slack } else { 0.0 }
+            pos += items[p].main + items[p].m1 + gap + step + if m[lead1].auto { slack } else { 0.0 }
         }
         cross += tall[q] + gap2 + between
     }
@@ -630,21 +760,28 @@ fn Tree.lay_flex(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64
         t.nodes[c].x = x0
         t.nodes[c].y = y0
     }
+    if rtl { for p in items { let c = p.node; t.nodes[c].x = x0 + iw - (t.nodes[c].x - x0) - t.nodes[c].w } }
     if row { sum } else { deep }
 }
 
 fn Tree.first_base(t: Tree, i: u64) -> f64 {
+    if t.nodes[i].tag == "#marker" { return -1.0 }
     if t.nodes[i].rows.len() > 0 { return t.nodes[i].rows[0].base }
     for c in t.nodes[i].kids { if !t.nodes[c].is_out() && !t.nodes[c].is_inline() { let b = t.first_base(c); if b >= 0.0 { return t.nodes[c].y + b } } }
     -1.0
 }
+
+/// Where an item stands on a shared baseline: its first line, or its foot when it has none.
+fn Tree.base_or_foot(t: Tree, c: u64) -> f64 { let b = t.first_base(c); if b >= 0.0 { b } else { t.nodes[c].h } }
 
 /// How wide an item of a column is: all of it when it stretches, else as wide as it likes.
 fn Tree.flex_width(mut t: Tree, mut w: Web, mut f: Frame, c: u64, iw: f64, stretch: bool, margins: f64) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
     let v = t.nodes[c].style.outer(t.nodes[c].style.width, iw, t.nodes[c].style.frame_x(iw))
     if v < 0.0 {
         let m = t.nodes[c].style.margin
-        if stretch && !m[1].auto && !m[3].auto && !t.nodes[c].is_media() { v = iw - margins }
+        let tall = t.nodes[c].style.outer(t.nodes[c].style.height, -1.0, 0.0)
+        if t.nodes[c].style.ratio > 0.0 && tall >= 0.0 && !t.nodes[c].is_media() && !stretch { v = tall * t.nodes[c].style.ratio }
+        else if stretch && !m[1].auto && !m[3].auto && (!t.nodes[c].is_media() || t.is_wide_svg(c)) && t.nodes[c].style.width.fit == 0 { v = iw - margins }
         else { let a = t.wants(mut w, mut f, c, false)?; let room = iw - margins; v = if a <= room { a } else { std.num.max(room, t.wants(mut w, mut f, c, true)?) } }
     }
     t.nodes[c].style.clamp_x(v, iw)
@@ -659,10 +796,8 @@ fn flex_share(mut items: Vec<FlexItem>, a: u64, b: u64, room: f64, t: Tree) {
         let free = room
         let weight: f64 = 0.0
         for q in a..b {
-            let s = t.nodes[items[q].node].style.child()
             let grow = t.nodes[items[q].node].style.grow
             let shrink = t.nodes[items[q].node].style.shrink
-            let _ = s
             free -= items[q].m0 + items[q].m1 + if items[q].stuck { items[q].main } else { items[q].base }
             if !items[q].stuck { weight += if growing { grow } else { shrink * items[q].base } }
         }
@@ -681,89 +816,21 @@ fn flex_share(mut items: Vec<FlexItem>, a: u64, b: u64, room: f64, t: Tree) {
     }
 }
 
-/// A grid with tracks in pixels, percentages, `fr` and `auto`, filled row by row.
-fn Tree.lay_grid(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f64, aw: f64) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
-    let (x0, y0) = t.corner(i, aw)
-    let cols = t.nodes[i].style.columns.clone()
-    if cols.len() == 0 { cols.push("1fr") }
-    let n = cols.len()
-    let gx = t.nodes[i].style.gap_x.of(iw)
-    let gy = t.nodes[i].style.gap_y.of(std.num.max(ih, 0.0))
-    let cells: Vec<(u64, u64, u64)> = []
-    let at: u64 = 0
-    let kids = t.nodes[i].kids.clone()
-    for c in kids {
-        if t.nodes[c].is_out() || t.nodes[c].style.show == Show.None { continue }
-        let span = std.num.max(1, std.num.min(t.nodes[c].style.span_x, n))
-        if at % n + span > n { at = (at / n + 1) * n }
-        cells.push((c, at / n, at % n))
-        at += span
-    }
-    let count = (at + n - 1) / n
-    let wide = t.tracks(mut w, mut f, cols, iw - gx * (n - 1).to_f64(), cells, n)?
-    let tall: Vec<f64> = Vec.filled<f64>(count, 0.0f64)
-    for q in cells {
-        let span = std.num.max(1, std.num.min(t.nodes[q.0].style.span_x, n))
-        let cw = gx * (span - 1).to_f64()
-        for k in q.2..q.2 + span { cw += wide[k] }
-        let m = t.nodes[q.0].style.margin
-        t.lay(mut w, mut f, q.0, cw, -1.0, if t.nodes[q.0].style.width.auto && !t.nodes[q.0].is_media() { cw - side(m[1], cw) - side(m[3], cw) } else { -1.0 }, -1.0)?
-        tall[q.1] = std.num.max(tall[q.1], t.nodes[q.0].h + side(m[0], cw) + side(m[2], cw))
-    }
-    let rows = t.nodes[i].style.rows.clone()
-    let share: f64 = 0.0
-    let left = ih - gy * (std.num.max(count, 1) - 1).to_f64()
-    for r in 0..count { if r < rows.len() { if rows[r].ends_with("fr") { share += css_num(rows[r].replace("fr", ""), 1.0) } else { let l = css_len(rows[r], t.k); if !l.auto { tall[r] = l.of(std.num.max(ih, 0.0)) }; left -= tall[r] } } else { left -= tall[r] } }
-    if ih >= 0.0 && share > 0.0 { for r in 0..count { if r < rows.len() && rows[r].ends_with("fr") { tall[r] = std.num.max(0.0, left) * css_num(rows[r].replace("fr", ""), 1.0) / share } } }
-    // With room to spare and nothing said, rows share it.
-    if ih >= 0.0 && rows.len() == 0 && count > 0 { let sum = gy * (count - 1).to_f64(); for v in tall { sum += v }; if ih > sum { for r in 0..count { tall[r] += (ih - sum) / count.to_f64() } } }
-    let ys: Vec<f64> = []
-    let y: f64 = 0.0
-    for v in tall { ys.push(y); y += v + gy }
-    for q in cells {
-        let span = std.num.max(1, std.num.min(t.nodes[q.0].style.span_x, n))
-        let x = gx * q.2.to_f64()
-        for k in 0..q.2 { x += wide[k] }
-        let cw = gx * (span - 1).to_f64()
-        for k in q.2..q.2 + span { cw += wide[k] }
-        let m = t.nodes[q.0].style.margin
-        let own = if t.nodes[q.0].style.itself == Pack.Auto { t.nodes[i].style.items } else { t.nodes[q.0].style.itself }
-        let ch = tall[q.1] - side(m[0], cw) - side(m[2], cw)
-        let across = t.nodes[i].style.justify
-        if across == Pack.Center && t.nodes[q.0].style.width.auto { let v = std.num.min(t.wants(mut w, mut f, q.0, false)?, cw); t.lay(mut w, mut f, q.0, cw, ch, v, -1.0)? }
-        if own == Pack.Stretch && t.nodes[q.0].style.height.auto && !t.nodes[q.0].is_media() { t.lay(mut w, mut f, q.0, cw, ch, t.nodes[q.0].w, ch)? }
-        let dy = if own == Pack.Center { (ch - t.nodes[q.0].h) / 2.0 } else if own == Pack.End { ch - t.nodes[q.0].h } else { 0.0 }
-        let dx = if across == Pack.Center { (cw - t.nodes[q.0].w) / 2.0 } else { 0.0 }
-        t.nodes[q.0].x = x0 + x + side(m[3], cw) + dx
-        t.nodes[q.0].y = y0 + ys[q.1] + side(m[0], cw) + dy
-    }
-    std.num.max(0.0, y - gy)
-}
-
-/// Widths of the columns of a grid.
-fn Tree.tracks(mut t: Tree, mut w: Web, mut f: Frame, cols: Vec<str>, room: f64, cells: Vec<(u64, u64, u64)>, n: u64) -> Vec<f64> needs { Native, std.sys.Fs } fails { Refused } {
-    let o: Vec<f64> = []
-    let left = room
-    let share: f64 = 0.0
-    for c in 0..n {
-        let v: f64 = 0.0
-        if cols[c].ends_with("fr") { share += css_num(cols[c].replace("fr", ""), 1.0) } else {
-            let l = css_len(cols[c], t.k)
-            if l.auto { for q in cells { if q.2 == c && t.nodes[q.0].style.span_x <= 1 { v = std.num.max(v, t.wants(mut w, mut f, q.0, false)?) } } } else { v = l.of(room) }
-            left -= v
-        }
-        o.push(v)
-    }
-    if share > 0.0 { for c in 0..n { if cols[c].ends_with("fr") { o[c] = std.num.max(0.0, left) * css_num(cols[c].replace("fr", ""), 1.0) / share } } }
-    o
-}
-
 /// Places what's positioned absolutely against `box`, looking through elements that aren't positioned themselves.
-fn Tree.place_out(mut t: Tree, mut w: Web, mut f: Frame, box: u64, i: u64, ox: f64, oy: f64) needs { Native, std.sys.Fs } fails { Refused } {
+/// `far` looks only for what's fixed, which passes by boxes that would hold the rest.
+fn Tree.place_out(mut t: Tree, mut w: Web, mut f: Frame, box: u64, i: u64, ox: f64, oy: f64, far: bool) needs { Native, std.sys.Fs } fails { Refused } {
     let kids = t.nodes[i].kids.clone()
     for c in kids {
         if t.nodes[c].style.show == Show.None { continue }
-        if !t.nodes[c].is_out() { if !t.nodes[c].holds() { t.place_out(mut w, mut f, box, c, ox + t.nodes[c].x, oy + t.nodes[c].y)? }; continue }
+        if t.nodes[c].tag == "#marker" { continue }
+        let fixed = t.nodes[c].style.stand == Stand.Fixed
+        let mine = t.nodes[c].is_out() && (if fixed { t.nodes[box].holds_fixed() } else { !far })
+        if !mine {
+            // A plain inline element has no place of its own.
+            let (dx, dy) = if t.nodes[c].style.show == Show.Inline && !t.nodes[c].is_out() { (0.0f64, 0.0f64) } else { let q = t.nudge(c); (t.nodes[c].x + q.0, t.nodes[c].y + q.1) }
+            if !t.nodes[c].holds() { t.place_out(mut w, mut f, box, c, ox + dx, oy + dy, far)? } else if t.nodes[box].holds_fixed() && !t.nodes[c].holds_fixed() { t.place_out(mut w, mut f, box, c, ox + dx, oy + dy, true)? }
+            continue
+        }
         let b = t.nodes[box].style.border
         let cw = t.nodes[box].w - b[1] - b[3]
         let ch = t.nodes[box].h - b[0] - b[2]
@@ -776,32 +843,46 @@ fn Tree.place_out(mut t: Tree, mut w: Web, mut f: Frame, box: u64, i: u64, ox: f
         let my = side(s[0], cw) + side(s[2], cw)
         let wide = t.nodes[c].style.outer(t.nodes[c].style.width, cw, t.nodes[c].style.frame_x(cw))
         if wide < 0.0 {
-            if !l.auto && !r.auto && !t.nodes[c].is_media() { wide = cw - l.of(cw) - r.of(cw) - mx }
-            else { let a = t.wants(mut w, mut f, c, false)?; let room = cw - (if l.auto { 0.0 } else { l.of(cw) }) - (if r.auto { 0.0 } else { r.of(cw) }) - mx; wide = if a <= room { a } else { std.num.max(room, t.wants(mut w, mut f, c, true)?) } }
+            let tall = t.nodes[c].style.outer(t.nodes[c].style.height, ch, 0.0)
+            if tall < 0.0 && !u.auto && !d.auto { tall = ch - u.of(ch) - d.of(ch) - my }
+            if t.nodes[c].style.ratio > 0.0 && tall >= 0.0 && !t.nodes[c].is_media() && (l.auto || r.auto) { wide = tall * t.nodes[c].style.ratio }
+            else if !l.auto && !r.auto && !t.nodes[c].is_media() && t.nodes[c].style.width.fit == 0 { wide = cw - l.of(cw) - r.of(cw) - mx }
+            else { let room = cw - (if l.auto { if r.auto && t.nodes[i].style.show == Show.Block { std.num.max(0.0, t.nodes[c].x + ox - b[3]) } else { 0.0 } } else { l.of(cw) }) - (if r.auto { 0.0 } else { r.of(cw) }) - mx; wide = t.fitted_width(mut w, mut f, c, cw, room)? }
         }
         wide = t.nodes[c].style.clamp_x(wide, cw)
         let high = t.nodes[c].style.outer(t.nodes[c].style.height, ch, t.nodes[c].style.frame_y(cw))
-        if high < 0.0 && !u.auto && !d.auto && !t.nodes[c].is_media() { high = ch - u.of(ch) - d.of(ch) - my }
+        if high < 0.0 && !u.auto && !d.auto && !t.nodes[c].is_media() && t.nodes[c].style.ratio == 0.0 && t.nodes[c].style.height.fit == 0 { high = ch - u.of(ch) - d.of(ch) - my }
+        if high >= 0.0 { high = t.nodes[c].style.clamp_y(high, ch, cw) }
         t.lay(mut w, mut f, c, cw, ch, wide, high)?
         let h = t.nodes[c].h
         let fx = cw - t.nodes[c].w - mx
         let fy = ch - h - my
         let still_x = t.nodes[c].x
         let still_y = t.nodes[c].y
-        // Where it would stand in a flex container that centres its items.
-        if l.auto && r.auto && t.nodes[i].style.show == Show.Flex {
-            let p = if t.nodes[i].style.row { t.nodes[i].style.justify } else { t.nodes[i].style.items }
-            let (x0, _) = t.corner(i, t.nodes[i].w)
-            let room = t.nodes[i].w - t.nodes[i].style.frame_x(t.nodes[i].w) - t.nodes[c].w
-            still_x = x0 + if p == Pack.Center { room / 2.0 } else if p == Pack.End { room } else { 0.0 }
-        }
-        if u.auto && d.auto && t.nodes[i].style.show == Show.Flex {
-            let p = if t.nodes[i].style.row { t.nodes[i].style.items } else { t.nodes[i].style.justify }
-            let (_, y0) = t.corner(i, t.nodes[i].w)
-            let room = t.nodes[i].h - t.nodes[i].style.frame_y(t.nodes[i].w) - h
-            still_y = y0 + if p == Pack.Center { room / 2.0 } else if p == Pack.End { room } else { 0.0 }
-        }
-        t.nodes[c].x = if !l.auto { b[3] + l.of(cw) + side(s[3], cw) - ox + if !r.auto && s[1].auto && s[3].auto { (fx - l.of(cw) - r.of(cw)) / 2.0 } else { 0.0 } } else if !r.auto { b[3] + side(s[3], cw) + fx - r.of(cw) - ox } else { still_x + side(s[3], cw) }
+        // Where it would stand in a flex container or a grid that places its items.
+        let show = t.nodes[i].style.show
+        if (show == Show.Flex || show == Show.Grid) && (l.auto && r.auto || u.auto && d.auto) {
+            let q = t.nodes[i].style
+            let itself = if t.nodes[c].style.itself == Pack.Auto { q.items } else { t.nodes[c].style.itself }
+            let (px, py) = if show == Show.Grid { (if t.nodes[c].style.across_self == Pack.Auto { q.across } else { t.nodes[c].style.across_self }, itself) } else if q.row { (q.justify, itself) } else { (itself, q.justify) }
+            let (x0, y0) = t.corner(i, t.nodes[i].w)
+            let rx = t.nodes[i].w - q.frame_x(t.nodes[i].w) - t.nodes[c].w - mx
+            let ry = t.nodes[i].h - q.frame_y(t.nodes[i].w) - h - my
+            if q.reverse && show == Show.Flex { if q.row { px = if px == Pack.End { .Start } else if px == Pack.Center { px } else { .End } } else { py = if py == Pack.End { .Start } else if py == Pack.Center { py } else { .End } } }
+            still_x = x0 + if px == Pack.Center || px == Pack.Around || px == Pack.Evenly { rx / 2.0 } else if (px == Pack.End) != q.rtl { rx } else { 0.0 }
+            still_y = y0 + if py == Pack.Center || py == Pack.Around || py == Pack.Evenly { ry / 2.0 } else if py == Pack.End { ry } else { 0.0 }
+        } else if t.nodes[i].style.rtl && l.auto && r.auto { let (x0, _) = t.corner(i, t.nodes[i].w); still_x = x0 + t.nodes[i].w - t.nodes[i].style.frame_x(t.nodes[i].w) - t.nodes[c].w - mx }
+        t.nodes[c].x = if !l.auto && !(t.nodes[c].style.rtl && !r.auto && !t.nodes[c].style.width.auto && !(s[1].auto && s[3].auto)) { b[3] + l.of(cw) + side(s[3], cw) - ox + if !r.auto && s[1].auto && s[3].auto { (fx - l.of(cw) - r.of(cw)) / 2.0 } else { 0.0 } } else if !r.auto { b[3] + side(s[3], cw) + fx - r.of(cw) - ox } else { still_x + side(s[3], cw) }
         t.nodes[c].y = if !u.auto { b[0] + u.of(ch) + side(s[0], cw) - oy + if !d.auto && s[0].auto && s[2].auto { (fy - u.of(ch) - d.of(ch)) / 2.0 } else { 0.0 } } else if !d.auto { b[0] + side(s[0], cw) + fy - d.of(ch) - oy } else { still_y + side(s[0], cw) }
+        // What's fixed inside of it is placed from further out.
+        if t.nodes[box].holds_fixed() && !t.nodes[c].holds_fixed() { t.place_out(mut w, mut f, box, c, ox + t.nodes[c].x, oy + t.nodes[c].y, true)? }
     }
+}
+/// How far `position: relative` moves an element.
+fn Tree.nudge(t: Tree, i: u64) -> (f64, f64) {
+    let s = t.nodes[i].style
+    if s.stand != Stand.Relative || i == 0 || s.sticky { return (0.0, 0.0) }
+    let up = t.nodes[i].up
+    let (pw, ph) = (t.nodes[up].w - t.nodes[up].style.frame_x(0.0), t.nodes[up].h - t.nodes[up].style.frame_y(0.0))
+    (if !s.left.auto && !(t.nodes[up].style.rtl && !s.right.auto) { s.left.of(pw) } else if !s.right.auto { 0.0 - s.right.of(pw) } else { 0.0 }, if !s.top.auto { s.top.of(ph) } else if !s.bottom.auto { 0.0 - s.bottom.of(ph) } else { 0.0 })
 }

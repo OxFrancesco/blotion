@@ -1,0 +1,72 @@
+[
+{
+"id": "ellipsis",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:20px\"><div style=\"width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#fff\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</div><div style=\"width:300px;margin-top:14px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;background:#fff\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</div><div style=\"width:420px;margin-top:14px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;background:#fff;padding:8px\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all. The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</div><div style=\"display:flex;width:300px;margin-top:14px;background:#fff\"><div style=\"flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">Some <b>bold and</b> a long tail of words</div><span>12</span></div></div>"
+},
+{
+"id": "balance",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:20px\"><h1 style=\"font-size:34px;margin:0;text-wrap:balance;text-align:center\">A headline that would leave one word alone</h1><p style=\"text-wrap:balance;width:480px\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</p><p style=\"text-wrap:nowrap\">No wrap here at all</p><p style=\"text-wrap:pretty;width:420px\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</p></div>"
+},
+{
+"id": "indent",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:20px\"><p style=\"text-indent:40px;margin:0\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</p><p style=\"text-indent:-20px;padding-left:20px\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</p><p style=\"word-spacing:12px\">Words set further apart than usual</p><pre style=\"tab-size:4;font-family:Inter;margin:0\">a\tb\n\tc   d</pre></div>"
+},
+{
+"id": "wrapping",
+"name": "html",
+"html": "<style>.w{width:180px;background:#fff;padding:6px}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:20px;display:flex;flex-wrap:wrap;gap:14px\"><div class=\"w\" style=\"overflow-wrap:break-word\">Averyveryverylongwordthatdoesnotfit in here</div><div class=\"w\" style=\"word-break:break-all\">Break anywhere when it has to</div><div class=\"w\">well-known state-of-the-art e-mail</div><div class=\"w\">super&shy;cali&shy;fragi&shy;listic&shy;expi&shy;ali&shy;docious</div><div class=\"w\" style=\"overflow-wrap:anywhere\">https://example.com/a/very/long/path?with=query</div><div class=\"w\" style=\"white-space:pre-wrap\">keeps   spaces\nand lines</div></div>"
+},
+{
+"id": "decoration",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:26px\"><div style=\"text-decoration:underline\">Jumpy underline gypq</div><div style=\"text-decoration:underline wavy #c0392b 2px\">Wavy red spelling</div><div style=\"text-decoration:underline dotted 3px #2980b9;text-underline-offset:6px\">Dotted offset</div><div style=\"text-decoration:line-through #8e44ad 4px\">Struck thick</div><div style=\"text-decoration:underline double\">Double line</div><div style=\"text-decoration:overline underline dashed\">Both dashed</div><div style=\"text-decoration:underline;text-decoration-color:#e67e22;text-decoration-thickness:5px;text-decoration-skip-ink:none\">No skipping gypq</div><div style=\"text-decoration:underline #16a085\">outer <span style=\"color:#c0392b;font-size:18px\">small red</span> end</div></div>"
+},
+{
+"id": "features",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:27px\"><div>0123456789 111.11</div><div style=\"font-variant-numeric:tabular-nums\">0123456789 111.11</div><div style=\"font-variant-numeric:slashed-zero tabular-nums\">0123456789 100.00</div><div style=\"font-feature-settings:'ss01','cv11'\">agile 1234 letters</div><div style=\"font-variant-numeric:diagonal-fractions\">1/2 3/4 7/8</div><div style=\"font-variant-caps:small-caps\">Small Caps Here</div><div style=\"font-variation-settings:'wght' 850\">Axis weight</div><div style=\"font-kerning:none\">AVAToWa kerning</div></div>"
+},
+{
+"id": "vertical",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:22px;display:flex;gap:24px;align-items:flex-start\"><div style=\"writing-mode:vertical-rl;height:300px;background:#fff;padding:12px;border-left:6px solid #c0392b\">Vertical text that wraps to a second line when it is long</div><div style=\"writing-mode:vertical-lr;height:220px;background:#ffe08a;padding:10px\">Left to right <b>lines</b> of it</div><div style=\"writing-mode:vertical-rl;transform:rotate(180deg);background:#d6eaf8\">Label</div><div style=\"writing-mode:vertical-rl;text-orientation:upright;background:#d5f5e3\">UPRIGHT</div></div>"
+},
+{
+"id": "rtl",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:22px;font-family:DejaVu Sans\"><div dir=\"rtl\" style=\"background:#fff;padding:10px\">שלום עולם, זהו משפט בעברית</div><div dir=\"rtl\" style=\"background:#fff;padding:10px;margin-top:10px\">مرحبا بالعالم 123 نص عربي</div><div style=\"margin-top:10px\">Mixed שלום (abc) and مرحبا 45 end.</div><div dir=\"rtl\" style=\"margin-top:10px;display:flex;gap:10px\"><div style=\"background:#e74c3c;padding:8px\">1</div><div style=\"background:#3498db;padding:8px\">2</div><div style=\"background:#2ecc71;padding:8px\">3</div></div><ul dir=\"rtl\"><li>אחד</li><li>שתיים</li></ul></div>"
+},
+{
+"id": "bidi",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:22px;font-family:DejaVu Sans\"><p style=\"margin:0 0 8px\">Price: ₪123 שלום 456 abc.</p><p dir=\"rtl\" style=\"margin:0 0 8px\">abc שלום 12% def, סוף.</p><p style=\"margin:0 0 8px\">He said \"<bdi>مرحبا</bdi>\" 3 times <span dir=\"rtl\">אבג, דה.</span> ok</p><p dir=\"rtl\" style=\"margin:0;width:300px\">זהו משפט ארוך יותר with English words שנשבר לשתי שורות או יותר</p><div dir=\"rtl\" style=\"margin-inline-start:40px;padding-inline-start:20px;border-inline-start:5px solid #c0392b;text-align:end\">קצה</div></div>"
+},
+{
+"id": "lists",
+"name": "html",
+"html": "<style>.m li::marker{color:#c0392b}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:20px\"><ul style=\"margin:0\"><li>Disc item</li><li>Second<ul><li>Circle</li><li>nested</li></ul></li></ul><ol style=\"margin:0\"><li>One</li><li value=\"5\">Five</li><li>Six</li></ol><ol style=\"list-style:upper-roman inside;margin:0;position:absolute;left:260px;top:24px\"><li>Roman</li><li>inside</li></ol><ol type=\"a\" start=\"3\" style=\"position:absolute;left:260px;top:110px;margin:0\"><li>c</li><li>d</li></ol><ul style=\"list-style:square;position:absolute;left:260px;top:190px;margin:0\" class=\"m\"><li>coloured</li></ul><ul style=\"list-style-type:'→ ';position:absolute;left:430px;top:24px;margin:0\"><li>arrow</li></ul></div>"
+},
+{
+"id": "columns",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:16px\"><div style=\"column-count:3;column-gap:24px;column-rule:2px solid #c0392b;background:#fff;padding:12px\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all. The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all. The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</div><div style=\"columns:180px 2;column-gap:30px;margin-top:16px;width:480px\"><p style=\"margin:0 0 8px\">Para one is short.</p><p style=\"margin:0 0 8px\">Para two is a bit longer than that.</p><p style=\"margin:0\">Para three.</p></div></div>"
+},
+{
+"id": "first-letter",
+"name": "html",
+"html": "<style>.d{margin:0;width:460px} .d::first-letter{font-size:66px;float:left;line-height:.9;font-weight:800;color:#c0392b;padding-right:8px}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:20px\"><p class=\"d\">The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all. The quick brown fox jumps over the lazy dog while the band plays on and nobody minds the noise at all.</p></div>"
+},
+{
+"id": "cjk",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:24px;font-family:Noto Sans CJK JP\"><div style=\"width:260px;background:#fff\">日本語の文章は、どこでも改行できます。「かぎ括弧」も使えます。</div><div style=\"width:200px;margin-top:12px;background:#fff;word-break:keep-all\">한국어 단어는 띄어쓰기로 나뉩니다</div><div style=\"writing-mode:vertical-rl;position:absolute;right:40px;top:30px;height:200px\">縦書きの日本語テキスト、二行</div></div>"
+},
+{
+"id": "line-boxes",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:20px\"><div style=\"background:#fff;line-height:2\">Tall <span style=\"font-size:40px;line-height:1\">Big</span> <img src=\"c.png\" style=\"width:60px;height:40px;vertical-align:middle\"> mid <img src=\"c.png\" style=\"width:60px;height:40px;vertical-align:text-top\"> top <img src=\"c.png\" style=\"width:60px;height:40px;vertical-align:-10px\"> low</div><div style=\"background:#ffe08a;margin-top:14px;font-size:30px\">x<sup>2</sup> + y<sub>i</sub> = <small>small</small> <code style=\"font-family:Inter;background:#ddd;padding:2px 6px;border-radius:4px\">code</code> <mark>mark</mark></div><div style=\"margin-top:14px;text-align:justify;text-align-last:center;width:360px\">Justified lines with a centred last one, which is not so common</div></div>"
+}
+]

@@ -1,7 +1,7 @@
 namespace blotion
 
 /// Sets words with HarfBuzz and FreeType, once each, and hands them back as stamps.
-pub struct Setter { faces: Vec<i64> }
+pub struct Setter { faces: Vec<i64>, tunes: Vec<str> }
 
 /// `slot` is a font opened with `Setter.font`. `weight` picks from fonts that hold a range of weights.
 @derive(Copy)
@@ -12,9 +12,13 @@ pub struct Font { pub slot: u64 = 0, pub size: f64, pub tracking: f64 = 0.0, pub
     pub slant: f64 = 0.0
     /// Thickens letters, for fonts without a bold.
     pub bold: bool = false
+    /// Features and axes asked for with `Setter.tune`. 0 for none.
+    pub tuning: u64 = 0
+    /// Sets from right to left.
+    pub back: bool = false
 }
 
-pub fn Setter.new() -> Setter { Setter { faces: [] } }
+pub fn Setter.new() -> Setter { Setter { faces: [], tunes: [] } }
 
 /// Opens a font file and returns its slot.
 pub fn Setter.font(mut t: Setter, path: str) -> u64 needs { Native } fails { Refused } {
@@ -26,7 +30,20 @@ pub fn Setter.font(mut t: Setter, path: str) -> u64 needs { Native } fails { Ref
 }
 
 /// Tells a font how the next calls want it.
-fn Setter.dress(t: Setter, f: Font) needs { Native } { if f.slot < t.faces.len() { let _ = Native.dress(t.faces[f.slot], f.optical, f.slant, if f.bold { 1.0 } else { 0.0 }) } }
+fn Setter.dress(t: Setter, f: Font) needs { Native } {
+    if f.slot >= t.faces.len() { return }
+    let _ = Native.dress(t.faces[f.slot], f.optical, f.slant, if f.bold { 1.0 } else { 0.0 })
+    let s: view str = if f.tuning > 0 && f.tuning <= t.tunes.len() { t.tunes[f.tuning - 1] } else { "" }
+    let _ = Native.tune(t.faces[f.slot], s, if f.back { 1 } else { 0 })
+}
+
+/// Font features and axes as one number for `Font.tuning`: `tnum=1,ss01=1,` then a bar, then axes such as `wdth=80,`.
+pub fn Setter.tune(mut t: Setter, s: str) -> u64 {
+    if s == "" { return 0 }
+    for i in 0..t.tunes.len() { if t.tunes[i] == s { return i + 1 } }
+    t.tunes.push(s.clone())
+    t.tunes.len()
+}
 
 /// A shaped line: each glyph's number, place and first byte in the text, and the whole width.
 pub struct Line { glyphs: Vec<f64>, count: u64, pub width: f64 }
@@ -149,20 +166,29 @@ pub fn Setter.letters(t: Setter, s: str, f: Font, height: f64) -> Path needs { N
     let y = std.f64.floor((height - r.up - r.down) / 2.0 + r.up + 0.5)
     let o = Path.new()
     let b: Vec<f64> = Vec.filled<f64>(7 * 4096, 0.0f64)
-    for i in 0..l.count {
-        let n = Native.outline(t.faces[f.slot], f.size, f.weight, l.glyphs[i * 4].to_u32(), l.glyphs[i * 4 + 1], l.glyphs[i * 4 + 2] + y, mut b.items.slice_mut(0, 7 * 4096))
-        if n < 0 { fail refused() }
-        for k in 0..n.to_u64() {
-            let c = k * 7
-            let what = b[c].to_u64()
-            if what == 0 { if k > 0 { o.d.close() }; o.d.move_to(b[c + 1], b[c + 2]) }
-            else if what == 1 { o.d.line_to(b[c + 1], b[c + 2]) }
-            else if what == 2 { o.d.quad_to(b[c + 1], b[c + 2], b[c + 3], b[c + 4]) }
-            else { o.d.cubic_to(b[c + 1], b[c + 2], b[c + 3], b[c + 4], b[c + 5], b[c + 6]) }
-        }
-        if n > 0 { o.d.close() }
-    }
+    for i in 0..l.count { t.glyph_path(l, i, f, y, mut b, mut o)? }
     o
+}
+
+/// The outline of one glyph of a shaped line, from the start of the line on its baseline.
+fn Setter.one_glyph(t: Setter, l: Line, i: u64, f: Font) -> Path needs { Native } fails { Refused } {
+    let b: Vec<f64> = Vec.filled<f64>(7 * 4096, 0.0f64)
+    let o = Path.new()
+    t.glyph_path(l, i, f, 0.0, mut b, mut o)?
+    o
+}
+fn Setter.glyph_path(t: Setter, l: Line, i: u64, f: Font, y: f64, mut b: Vec<f64>, mut o: Path) needs { Native } fails { Refused } {
+    let n = Native.outline(t.faces[f.slot], f.size, f.weight, l.glyphs[i * 4].to_u32(), l.glyphs[i * 4 + 1], l.glyphs[i * 4 + 2] + y, mut b.items.slice_mut(0, 7 * 4096))
+    if n < 0 { fail refused() }
+    for k in 0..n.to_u64() {
+        let c = k * 7
+        let what = b[c].to_u64()
+        if what == 0 { if k > 0 { o.d.close() }; o.d.move_to(b[c + 1], b[c + 2]) }
+        else if what == 1 { o.d.line_to(b[c + 1], b[c + 2]) }
+        else if what == 2 { o.d.quad_to(b[c + 1], b[c + 2], b[c + 3], b[c + 4]) }
+        else { o.d.cubic_to(b[c + 1], b[c + 2], b[c + 3], b[c + 4], b[c + 5], b[c + 6]) }
+    }
+    if n > 0 { o.d.close() }
 }
 
 /// A colour emoji from a font such as Noto Color Emoji, at the size the font holds. `@remotion/animated-emoji` without the animation.

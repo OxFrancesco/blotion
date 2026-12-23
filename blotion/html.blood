@@ -1,21 +1,44 @@
 namespace blotion
 
-/// An element, or a piece of text when `tag` is `#text`. Places are relative to the parent's corner.
-struct Node { tag: str, text: str, up: u64, attrs: Vec<(str, str)>, kids: Vec<u64>, style: Style, x: f64, y: f64, w: f64, h: f64, rows: Vec<TextRow> }
+/// An element that takes up room, or a piece of text when `tag` is `#text`. `el` is where it stands in the markup, and `scope` where its
+/// variables are. Places are relative to the parent's corner. `halves` are the parts of its content each column shows, from and to.
+struct Node { tag: str, text: str, up: u64, el: u64, scope: u64, kids: Vec<u64>, style: Style, x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, rows: Vec<TextRow> = [], halves: Vec<(f64, f64)> = [], step: f64 = 0.0, gone: bool = false, tracks: [Vec<f64>; 2] = [[], []], most: f64 = -1.0, least: f64 = -1.0, asked: [f64; 4] = [-9.0, -9.0, -9.0, -9.0], turned: u8 = 0, head: f64 = 0.0 }
 
 /// A line of text with what stands on it. `y` is its top and `base` its baseline, from the element's corner.
 struct TextRow { y: f64, h: f64, base: f64, bits: Vec<TextBit> }
-/// A word, or an element that stands in the line, at `x`.
-struct TextBit { node: u64, text: str, x: f64, w: f64, lift: f64, atom: bool }
+/// A word, or an element that stands in the line, at `x`. `back` says it reads from right to left.
+struct TextBit { node: u64, text: str, x: f64, w: f64, lift: f64, atom: bool, back: bool = false }
 
-struct Tree { nodes: Vec<Node>, k: Units }
+/// A box that text flows around, in the places of the block that holds it in.
+@derive(Copy)
+struct Afloat { left: bool, x0: f64, x1: f64, y0: f64, y1: f64 }
+/// A counter, and the element it goes away with.
+struct Count { name: str, value: i64, home: u64 }
 
-fn Node.attr(n: Node, name: str) -> str { for a in n.attrs { if a.0 == name { return a.1.clone() } }; "" }
+struct Tree { nodes: Vec<Node>, k: Units, dom: Dom, said: Vec<Vec<(str, str)>>, passed: Vec<Vec<(str, str)>>, cast: Cast, counts: Vec<Count> = [], quoted: u64 = 0, foreign: Vec<(u64, u64)> = [], afloat: Vec<Afloat> = [], fx: f64 = 0.0, fy: f64 = 0.0, lines_left: i64 = -1 }
 
+fn Tree.attr(t: Tree, i: u64, name: str) -> str { if t.nodes[i].tag.starts_with("#") { "" } else { t.dom.marks[t.nodes[i].el].get(name) } }
+
+const ENTITIES: str = " lt < gt > quot \" apos ' nbsp \u{a0} mdash — ndash – hellip … copy © times × reg ® trade ™ laquo « raquo » lsquo ‘ rsquo ’ ldquo “ rdquo ” bull • middot · deg ° euro € pound £ yen ¥ cent ¢ larr ← rarr → uarr ↑ darr ↓ harr ↔ check ✓ star ★ hearts ♥ infin ∞ ne ≠ le ≤ ge ≥ plusmn ± divide ÷ frac12 ½ frac14 ¼ sup2 ² sup3 ³ micro µ para ¶ sect § thinsp \u{2009} ensp \u{2002} emsp \u{2003} zwj \u{200d} zwnj \u{200c} shy \u{ad} eacute é egrave è agrave à ouml ö uuml ü auml ä szlig ß ntilde ñ ccedil ç iexcl ¡ iquest ¿ "
 fn unescape(s: str) -> str {
     if !s.contains("&") { return s.clone() }
-    let t = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&nbsp;", "\u{a0}").replace("&mdash;", "—").replace("&ndash;", "–").replace("&hellip;", "…").replace("&copy;", "©").replace("&times;", "×")
-    t.replace("&amp;", "&")
+    let o = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let e = i + 1
+        if s.byte(i) == '&' { while e < s.len() && e < i + 12 && s.byte(e) != ';' && s.byte(e) > ' ' && s.byte(e) != '&' { e += 1 } }
+        if s.byte(i) != '&' || e >= s.len() || s.byte(e) != ';' { o.push_byte(s.byte(i)); i += 1; continue }
+        let n = "${s[i + 1..e]}"
+        if n.starts_with("#x") || n.starts_with("#X") { let v: u32 = 0; for q in 2..n.len() { v = v * 16 + hex_of(n.byte(q)) % 16 }; put_char(mut o, v) }
+        else if n.starts_with("#") { put_char(mut o, css_num("${n[1..n.len()]}", 32.0).to_u32()) }
+        else if n == "amp" { o.push_byte('&') }
+        else {
+            let a = ENTITIES.find(" $n ") catch { _ => ENTITIES.len() }
+            if a >= ENTITIES.len() { o.push_str("&$n;") } else { let v = a + n.len() + 2; let z = ENTITIES.find_from(" ", v) catch { _ => v }; o.push_str(ENTITIES[v..z]) }
+        }
+        i = e + 1
+    }
+    std.text.from_utf8_lossy(o.view_of())
 }
 
 fn escape(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
@@ -23,163 +46,452 @@ fn escape(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(
 pub fn html_text(s: str) -> str { escape(s) }
 
 /// What a browser gives each element before any styles.
-fn sheet_for(tag: str) -> str {
-    if tag == "div" || tag == "section" || tag == "main" || tag == "header" || tag == "footer" || tag == "article" || tag == "nav" || tag == "ul" || tag == "ol" || tag == "li" || tag == "figure" || tag == "form" || tag == "AbsoluteFill" { "display:block" }
-    else if tag == "p" { "display:block;margin:1em 0" }
-    else if tag == "h1" { "display:block;font-size:2em;margin:.67em 0;font-weight:700" }
-    else if tag == "h2" { "display:block;font-size:1.5em;margin:.83em 0;font-weight:700" }
-    else if tag == "h3" { "display:block;font-size:1.17em;margin:1em 0;font-weight:700" }
-    else if tag == "h4" { "display:block;margin:1.33em 0;font-weight:700" }
-    else if tag == "b" || tag == "strong" { "font-weight:700" }
-    else if tag == "i" || tag == "em" { "font-style:italic" }
-    else if tag == "u" { "text-decoration:underline" }
-    else if tag == "s" || tag == "del" { "text-decoration:line-through" }
-    else if tag == "small" { "font-size:.833em" }
-    else if tag == "sup" { "font-size:.833em;vertical-align:super" }
-    else if tag == "sub" { "font-size:.833em;vertical-align:sub" }
-    else if tag == "pre" { "display:block;white-space:pre;margin:1em 0" }
-    else if tag == "center" { "display:block;text-align:center" }
-    else { "" }
-}
+const BROWSER: str = """
+address,article,aside,blockquote,center,dd,details,dialog,div,dl,dt,fieldset,figcaption,figure,footer,form,h1,h2,h3,h4,h5,h6,header,hgroup,hr,legend,main,menu,nav,ol,p,pre,search,section,summary,ul{display:block}
+head,script,style,template,title,meta,link,base,noscript,datalist,param,source,track,area,option,rp,dialog:not([open]){display:none}
+AbsoluteFill{display:flex;flex-direction:column;position:absolute;top:0;left:0;right:0;bottom:0;width:100%;height:100%}
+p,dl,ul,ol,menu,blockquote,figure,pre,fieldset{margin-block:1em}
+blockquote,figure{margin-inline:40px} dd{margin-inline-start:40px}
+h1{font-size:2em;margin-block:.67em;font-weight:700} h2{font-size:1.5em;margin-block:.83em;font-weight:700} h3{font-size:1.17em;margin-block:1em;font-weight:700} h4{margin-block:1.33em;font-weight:700} h5{font-size:.83em;margin-block:1.67em;font-weight:700} h6{font-size:.67em;margin-block:2.33em;font-weight:700}
+b,strong,th{font-weight:bolder} i,em,cite,var,dfn,address{font-style:italic} u,ins{text-decoration:underline} s,del,strike{text-decoration:line-through}
+small{font-size:.8333333em} sup{font-size:.8333333em;vertical-align:super} sub{font-size:.8333333em;vertical-align:sub} mark{background:#ff0;color:#000}
+code,kbd,samp,pre,tt{font-family:monospace;font-size:.8125em} pre{white-space:pre} center{text-align:center} nobr{white-space:nowrap}
+ul,menu{list-style-type:disc;padding-inline-start:40px} ol{list-style-type:decimal;padding-inline-start:40px} li{display:list-item} summary{display:block}
+ul ul,ol ul{list-style-type:circle} ul ul ul,ol ul ul,ul ol ul,ol ol ul{list-style-type:square} ul ul,ul ol,ol ul,ol ol{margin-block:0}
+hr{border:1px inset #808080;margin:.5em auto;color:#808080;overflow:hidden} a[href]{color:#0000ee;text-decoration:underline}
+table{display:table;border-spacing:2px;text-indent:0;box-sizing:border-box} thead,tbody,tfoot{display:table-row-group;vertical-align:middle} tr{display:table-row;vertical-align:inherit} td,th{display:table-cell;padding:1px;vertical-align:inherit} th{text-align:center} caption{display:table-caption;text-align:center} col,colgroup{display:table-column}
+q::before{content:open-quote} q::after{content:close-quote}
+img,video,Img,Video,OffthreadVideo,canvas,svg,iframe,audio,embed,object{display:inline}
+button,input,select,textarea{display:inline-block;font-weight:400;font-size:13.3333px;font-style:normal;letter-spacing:normal;word-spacing:normal;line-height:normal;text-transform:none;text-indent:0;text-align:start;color:#000}
+button{text-align:center;padding:1px 6px;border:2px outset #000;background-color:#efefef;box-sizing:border-box} input,textarea{padding:1px 2px;border:2px inset #767676;background-color:#fff;white-space:pre} select{border:1px solid #767676;background-color:#fff;border-radius:0} textarea{white-space:pre-wrap} input::placeholder{color:#757575}
+bdi,bdo,[dir]{unicode-bidi:isolate} legend{padding-inline:2px} fieldset{border:2px groove #c0c0c0;padding:.35em .75em .625em;margin-inline:2px}
+"""
 
-/// Reads markup into a tree. It's forgiving: unknown elements act like spans, and what isn't closed closes itself.
-fn Tree.read(src: str, w: f64, h: f64) -> Tree {
-    let k = Units { em: 16.0, rem: 16.0, vw: w, vh: h }
-    let root = Style.root()
-    root.width = px_len(w)
-    root.height = px_len(h)
-    root.stand = .Relative
-    let t = Tree { nodes: [Node { tag: "#root", text: "", up: 0, attrs: [], kids: [], style: move root, x: 0.0, y: 0.0, w: 0.0, h: 0.0, rows: [] }], k }
-    let rules: Vec<(str, str)> = []
+fn is_empty_tag(t: str) -> bool { t == "br" || t == "img" || t == "Img" || t == "hr" || t == "input" || t == "wbr" || t == "meta" || t == "link" || t == "col" || t == "source" || t == "track" || t == "area" || t == "base" || t == "embed" }
+
+/// Reads markup. It's forgiving: unknown elements act like spans, and what isn't closed closes itself. What `<style>` holds goes to `css`.
+fn Dom.read(src: str, mut css: str) -> Dom {
+    let d = Dom { marks: [Tag { tag: "#root", attrs: [], kids: [], text: "" }] }
     let open: Vec<u64> = [0]
-    let b = std.bytes.of_str(src)
     let i: u64 = 0
-    while i < b.len() {
+    let n = src.len()
+    while i < n {
         let top = open[open.len() - 1]
-        if b[i] != '<' {
-            let e = i
-            while e < b.len() && b[e] != '<' { e += 1 }
-            t.add_text(top, unescape("${src[i..e]}"))
+        if src.byte(i) != '<' || i + 1 < n && src.byte(i + 1) <= ' ' {
+            let e = i + 1
+            while e < n && src.byte(e) != '<' { e += 1 }
+            d.marks.push(Tag { tag: "#text", attrs: [], kids: [], text: unescape("${src[i..e]}"), up: top })
+            let q = d.marks.len() - 1
+            d.marks[top].kids.push(q)
             i = e
             continue
         }
-        if src[i..b.len()].starts_with("<!--") { i = src.find_from("-->", i) catch { _ => b.len() - 3 }; i += 3; continue }
+        if i + 3 < n && src.byte(i + 1) == '!' && src.byte(i + 2) == '-' { i = (src.find_from("-->", i) catch { _ => n }) + 3; continue }
         // The end of the tag, past any `>` inside quotes.
         let e = i + 1
         let quote: u8 = 0
-        while e < b.len() && (b[e] != '>' || quote != 0) { if quote != 0 { if b[e] == quote { quote = 0 } } else if b[e] == '"' || b[e] == '\'' { quote = b[e] }; e += 1 }
-        let inner = "${src[i + 1..std.num.min(e, b.len())].trim()}"
-        let next = std.num.min(e + 1, b.len())
-        if inner.starts_with("/") {
-            let name = "${inner[1..inner.len()].trim()}"
-            let at = open.len()
-            while at > 1 { at -= 1; if t.nodes[open[at]].tag == name { open.truncate(at); break } }
-            i = next
-            continue
-        }
-        let shut = inner.ends_with("/")
-        let (tag, attrs) = read_tag(if shut { "${inner[0..inner.len() - 1]}" } else { inner })
-        if tag == "style" || tag == "svg" {
-            let end = src.find_from("</$tag>", i) catch { _ => b.len() }
-            if tag == "style" { read_rules("${src[next..std.num.max(next, end)]}", mut rules) }
-            else {
-                let stop = std.num.min(end + 6, b.len())
-                let n = t.add(top, tag, attrs, rules)
-                t.nodes[n].text = "${src[i..stop]}"
-            }
-            i = std.num.min(end + tag.len() + 3, b.len())
-            continue
-        }
-        let n = t.add(top, tag, attrs, rules)
-        if !(shut || tag == "br" || tag == "img" || tag == "Img" || tag == "hr" || tag == "video" && false) { open.push(n) }
+        while e < n && (src.byte(e) != '>' || quote != 0) { let c = src.byte(e); if quote != 0 { if c == quote { quote = 0 } } else if c == '"' || c == '\'' { quote = c }; e += 1 }
+        let a = i + 1
+        let next = std.num.min(e + 1, n)
         i = next
+        if a >= n || src.byte(a) == '!' || src.byte(a) == '?' { continue }
+        if src.byte(a) == '/' {
+            let name = "${src[a + 1..e]}".trim()
+            let at = open.len()
+            while at > 1 { at -= 1; if d.marks[open[at]].tag == name { open.truncate(at); break } }
+            continue
+        }
+        let shut = e > a && src.byte(e - 1) == '/'
+        let (tag, attrs) = read_tag(src, a, if shut { e - 1 } else { e })
+        // A new item, paragraph or cell ends the one before.
+        let last = d.marks[top].tag.clone()
+        if open.len() > 1 && (tag == last && (tag == "li" || tag == "p" || tag == "tr" || tag == "option") || (tag == "td" || tag == "th") && (last == "td" || last == "th")) { open.truncate(open.len() - 1); top = open[open.len() - 1] }
+        let vector = tag == "svg" || d.marks[top].vector && d.marks[top].tag != "foreignObject"
+        let names: Vec<str> = []
+        for q in 0..attrs.len() {
+            if vector { attrs[q].0 = svg_name(attrs[q].0) }
+            if attrs[q].0 == "class" || attrs[q].0 == "className" { attrs[q].0 = "class"; names = css_split(attrs[q].1.replace("(", "\u{1}").replace(")", "\u{2}").replace("[", "\u{3}").replace("]", "\u{4}"), ' '); for r in 0..names.len() { names[r] = names[r].replace("\u{1}", "(").replace("\u{2}", ")").replace("\u{3}", "[").replace("\u{4}", "]") } }
+        }
+        d.marks.push(Tag { tag: tag.clone(), attrs: move attrs, kids: [], text: "", up: top, names: move names, vector })
+        let q = d.marks.len() - 1
+        d.marks[top].kids.push(q)
+        if shut || is_empty_tag(tag) && !vector { continue }
+        if tag == "style" || tag == "script" || tag == "textarea" {
+            let end = src.find_from("</$tag", next) catch { _ => n }
+            if tag == "style" { css.push(src[next..end]); css.push("\n") } else if tag == "textarea" { d.marks.push(Tag { tag: "#text", attrs: [], kids: [], text: unescape("${src[next..end]}"), up: q }); let z = d.marks.len() - 1; d.marks[q].kids.push(z) }
+            i = std.num.min((src.find_from(">", end) catch { _ => n }) + 1, n)
+            continue
+        }
+        open.push(q)
     }
-    t
+    d
 }
 
-/// The name of a tag and its attributes.
-fn read_tag(s: str) -> (str, Vec<(str, str)>) {
-    let b = std.bytes.of_str(s)
-    let i: u64 = 0
-    while i < b.len() && b[i] > ' ' { i += 1 }
-    let tag = "${s[0..i]}"
+/// The name of a tag and its attributes, between two places of the text.
+fn read_tag(s: str, from: u64, to: u64) -> (str, Vec<(str, str)>) {
+    let i = from
+    while i < to && s.byte(i) > ' ' { i += 1 }
+    let tag = "${s[from..i]}"
     let o: Vec<(str, str)> = []
-    while i < b.len() {
-        while i < b.len() && b[i] <= ' ' { i += 1 }
+    while i < to {
+        while i < to && s.byte(i) <= ' ' { i += 1 }
         let a = i
-        while i < b.len() && b[i] != '=' && b[i] > ' ' { i += 1 }
+        while i < to && s.byte(i) != '=' && s.byte(i) > ' ' { i += 1 }
         if i == a { break }
         let name = "${s[a..i]}"
-        if i >= b.len() || b[i] != '=' { o.push((name, "true")); continue }
+        if i >= to || s.byte(i) != '=' { o.push((name, "true")); continue }
         i += 1
-        if i < b.len() && (b[i] == '"' || b[i] == '\'') {
-            let q = b[i]
-            let v = i + 1
+        if i < to && (s.byte(i) == '"' || s.byte(i) == '\'') {
+            let q = s.byte(i)
             i += 1
-            while i < b.len() && b[i] != q { i += 1 }
+            let v = i
+            while i < to && s.byte(i) != q { i += 1 }
             o.push((name, unescape("${s[v..i]}")))
-            i = std.num.min(i + 1, b.len())
-        } else { let v = i; while i < b.len() && b[i] > ' ' { i += 1 }; o.push((name, unescape("${s[v..i]}"))) }
+            i = std.num.min(i + 1, to)
+        } else { let v = i; while i < to && s.byte(i) > ' ' { i += 1 }; o.push((name, unescape("${s[v..i]}"))) }
     }
     (tag, o)
 }
 
-/// Rules of a `<style>` element: tags, `.class`, `#id` and `*`, and lists of them.
-fn read_rules(s: str, mut o: Vec<(str, str)>) {
-    let at: u64 = 0
-    while at < s.len() {
-        let a = s.find_from("{", at) catch { _ => return }
-        let b = s.find_from("}", a) catch { _ => return }
-        for q in css_split("${s[at..a]}", ',') { o.push((q.clone(), "${s[a + 1..b]}")) }
-        at = b + 1
-    }
+/// A tree without a `Web` around it, for tests.
+fn Tree.read(src: str, w: f64, h: f64) -> Tree {
+    let css = ""
+    let d = Dom.read(src, mut css)
+    let k = Units { em: 16.0, rem: 16.0, vw: w, vh: h }
+    let base = Rules.read(BROWSER, k)
+    let rules = Rules.read(css, k)
+    Tree.of(move d, Cast { base: move base, rules: move rules, scopes: [Scope { up: 0, list: [] }], k, time: 0.0 }, w, h)
 }
 
-fn Tree.add(mut t: Tree, parent: u64, tag: str, attrs: Vec<(str, str)>, rules: Vec<(str, str)>) -> u64 {
-    let s = t.nodes[parent].style.child()
-    let k = Units { em: s.size, ..t.k }
-    let base = sheet_for(tag)
-    if base != "" { s.apply(base, k) }
-    if tag == "AbsoluteFill" { s.apply("position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column", k) }
-    let class = ""
-    let id = ""
-    let style = ""
-    for a in attrs { if a.0 == "class" || a.0 == "className" { class = a.1.clone() } else if a.0 == "id" { id = a.1.clone() } else if a.0 == "style" { style = a.1.clone() } }
-    let names = class.split(" ")
-    for r in rules {
-        let hit = r.0 == "*" || r.0 == tag || r.0 == "#$id" && id != ""
-        for c in names { if c != "" && r.0 == ".$c" { hit = true } }
-        if hit { s.apply(r.1, k) }
+/// Gives every element its style and builds the boxes that will be laid out.
+fn Tree.of(move d: Dom, move c: Cast, w: f64, h: f64) -> Tree {
+    let said: Vec<Vec<(str, str)>> = []
+    let passed: Vec<Vec<(str, str)>> = []
+    for _ in d.marks { said.push([]); passed.push([]) }
+    let k = c.k
+    let t = Tree { nodes: [], k, dom: move d, said: move said, passed: move passed, cast: move c }
+    let root = Style.root()
+    let (list, scope) = t.cast.list(t.dom, 0, 0, 0)
+    let bare = Style.root()
+    root.take(list, t.k, bare)
+    t.k.rem = root.size
+    t.cast.k.rem = root.size
+    root.show = .Block
+    root.width = px_len(w)
+    root.height = px_len(h)
+    root.stand = .Relative
+    root.margin = [Len {}, Len {}, Len {}, Len {}]
+    t.nodes.push(Node { tag: "#root", text: "", up: 0, el: 0, scope, kids: [], style: move root })
+    let kids = t.dom.marks[0].kids.clone()
+    for q in kids { t.grow(q, 0, 0) }
+    t.mend_tables(0)
+    t
+}
+
+/// Adds an element under the box `p`. Its style comes down from `look`, which is another box when the element between has none of its own.
+fn Tree.grow(mut t: Tree, el: u64, p: u64, look: u64) {
+    if t.dom.marks[el].tag == "#text" { let text = t.dom.marks[el].text.clone(); t.add_text(p, look, text); return }
+    let (list, scope) = t.cast.list(t.dom, el, t.nodes[look].scope, 0)
+    let s = t.nodes[look].style.child()
+    s.take(list, Units { em: t.nodes[look].style.size, ..t.k }, t.nodes[look].style)
+    if s.show == Show.None { return }
+    let tag = t.dom.marks[el].tag.clone()
+    // Lines and fills of drawings can be set on an element around them.
+    if !t.dom.marks[el].vector { for q in list { if q.0.starts_with("stroke") || q.0.starts_with("fill") { t.passed[el].push((q.0.clone(), q.1.clone())) } } }
+    if s.show == Show.Contents {
+        t.nodes.push(Node { tag: "#contents", text: "", up: p, el, scope, kids: [], style: move s })
+        let n = t.nodes.len() - 1
+        let kids = t.dom.marks[el].kids.clone()
+        for q in kids { t.grow(q, p, n) }
+        return
     }
-    for a in attrs { if a.0 == "width" && !a.1.contains("%") { s.width = css_len(a.1, k) } else if a.0 == "height" && !a.1.contains("%") { s.height = css_len(a.1, k) } }
-    if style != "" { s.apply(style, k) }
+    let n = t.add(p, tag, "", el, scope, move s)
+    if t.dom.marks[el].vector { t.move_svg(el, mut list); t.said[el] = move list; let kids = t.dom.marks[el].kids.clone(); for q in kids { t.note_svg(q, scope, n) }; return }
+    if tag == "br" || tag == "img" || tag == "Img" || tag == "video" || tag == "Video" || tag == "OffthreadVideo" || tag == "canvas" || tag == "iframe" { return }
+    t.count(n, el)
+    if t.nodes[n].style.item { t.add_marker(n, el, scope) }
+    let sides = t.cast.rules.sides || tag == "q" || tag == "input"
+    if sides { t.add_side(n, el, scope, 1) }
+    if tag == "input" || tag == "select" { t.add_value(n, el, scope) } else { let kids = t.dom.marks[el].kids.clone(); for q in kids { t.grow(q, n, n) } }
+    if sides { t.add_side(n, el, scope, 2); t.add_letter(n, el, scope) }
+    if tag == "wbr" { t.add_text(n, n, "\u{200b}") }
+    t.leave(n)
+    t.mend_tables(n)
+    // A block inside of an inline element breaks the line, so the two stand as blocks.
+    if t.nodes[n].style.show == Show.Inline { for q in t.nodes[n].kids { if !t.nodes[q].is_inline() && !t.nodes[q].is_out() && t.nodes[q].style.float == 0 { t.nodes[n].style.show = .Block; break } } }
+}
+
+fn Tree.add(mut t: Tree, p: u64, tag: str, text: str, el: u64, scope: u64, move s: Style) -> u64 {
     // What's taken out of the flow stands as a block, and so do the children of flex and grid.
-    let p = t.nodes[parent].style.show
-    if (s.show == Show.Inline || s.show == Show.InlineBlock) && (s.stand == Stand.Absolute || s.stand == Stand.Fixed || p == Show.Flex || p == Show.Grid) { s.show = .Block }
-    let list: Vec<(str, str)> = []
-    for a in attrs { list.push((a.0.clone(), a.1.clone())) }
-    t.nodes.push(Node { tag: tag.clone(), text: "", up: parent, attrs: move list, kids: [], style: move s, x: 0.0, y: 0.0, w: 0.0, h: 0.0, rows: [] })
+    let q = t.nodes[p].style.show
+    if q == Show.Flex || q == Show.Grid { s.float = 0; s.clear = 0 }
+    if s.stand == Stand.Absolute || s.stand == Stand.Fixed { s.float = 0 }
+    if s.stand == Stand.Absolute || s.stand == Stand.Fixed || q == Show.Flex || q == Show.Grid || s.float > 0 {
+        s.in_line = false
+        if s.show == Show.Inline || s.show == Show.InlineBlock || s.show == Show.Cell || s.show == Show.Row || s.show == Show.Group { if s.show == Show.InlineBlock || s.show == Show.Cell { s.root = true }; s.show = .Block }
+    }
+    // Raised text inside raised text goes up twice.
+    if s.show == Show.Inline && t.nodes[p].style.show == Show.Inline { s.valign += t.nodes[p].style.valign }
+    t.nodes.push(Node { tag: tag.clone(), text: text.clone(), up: p, el, scope, kids: [], style: move s })
     let n = t.nodes.len() - 1
-    t.nodes[parent].kids.push(n)
+    t.nodes[p].kids.push(n)
     n
 }
 
-fn Tree.add_text(mut t: Tree, parent: u64, text: str) {
-    let p = t.nodes[parent].style.show
-    let blank = text.trim() == "" && !t.nodes[parent].style.pre
-    if blank && (p == Show.Flex || p == Show.Grid || text.contains("\n") && t.nodes[parent].kids.len() == 0) { return }
-    let to = parent
-    if p == Show.Flex || p == Show.Grid {
+fn Tree.add_text(mut t: Tree, p: u64, look: u64, text: str) {
+    let q = t.nodes[p].style.show
+    let boxed = q == Show.Flex || q == Show.Grid
+    let blank = !t.nodes[look].style.pre && is_blank(text)
+    if blank && (boxed || q == Show.Table || q == Show.Group || q == Show.Row || t.nodes[p].kids.len() == 0 && !t.nodes[p].is_inline()) { return }
+    let to = p
+    let s = t.nodes[look].style.child()
+    if boxed {
         // Bare text in a flex container gets a box of its own.
-        let s = t.nodes[parent].style.child()
-        s.show = .Block
-        t.nodes.push(Node { tag: "#box", text: "", up: parent, attrs: [], kids: [], style: move s, x: 0.0, y: 0.0, w: 0.0, h: 0.0, rows: [] })
-        to = t.nodes.len() - 1
-        t.nodes[parent].kids.push(to)
+        let b = t.nodes[look].style.child()
+        b.show = .Block
+        to = t.add(p, "#box", "", t.nodes[p].el, t.nodes[look].scope, move b)
     }
-    let s = t.nodes[to].style.child()
     s.valign = if t.nodes[to].style.show == Show.Inline { t.nodes[to].style.valign } else { 0.0 }
-    t.nodes.push(Node { tag: "#text", text: text.clone(), up: to, attrs: [], kids: [], style: move s, x: 0.0, y: 0.0, w: 0.0, h: 0.0, rows: [] })
+    let n = t.add(to, "#text", text, t.nodes[p].el, t.nodes[look].scope, move s)
+    let _ = n
+}
+fn is_blank(s: str) -> bool { for i in 0..s.len() { if s.byte(i) > ' ' { return false } }; true }
+
+/// Elements of an SVG keep the list of what's said about them. HTML inside of a `<foreignObject>` grows as a page of its own.
+fn Tree.note_svg(mut t: Tree, el: u64, up: u64, look: u64) {
+    if t.dom.marks[el].tag == "#text" { return }
+    let (list, scope) = t.cast.list(t.dom, el, up, 0)
+    t.move_svg(el, mut list)
+    t.said[el] = move list
+    let kids = t.dom.marks[el].kids.clone()
+    if t.dom.marks[el].tag != "foreignObject" { for q in kids { t.note_svg(q, scope, look) }; return }
+    let s = t.nodes[look].style.child()
+    s.show = .Block
+    s.stand = .Relative
+    s.root = true
+    let m = t.dom.marks[el]
+    s.width = css_len(m.get("width"), t.k)
+    s.height = css_len(m.get("height"), t.k)
+    t.nodes.push(Node { tag: "#foreign", text: "", up: 0, el, scope, kids: [], style: move s })
     let n = t.nodes.len() - 1
-    t.nodes[to].kids.push(n)
+    t.foreign.push((el, n))
+    for q in kids { t.grow(q, n, n) }
+}
+
+// ---- what styles add: text before and after, counters, markers
+
+/// Does what `counter-reset`, `counter-increment` and lists say.
+fn Tree.count(mut t: Tree, n: u64, el: u64) {
+    let tag = t.nodes[n].tag.clone()
+    let home = t.nodes[n].up
+    if tag == "ul" || tag == "ol" || tag == "menu" { let from = t.dom.marks[el].get("start"); t.reset("list-item", if from == "" { 0 } else { css_num(from, 1.0).to_i64() - 1 }, home) }
+    for q in pairs_of(t.nodes[n].style.count_reset, 0) { t.reset(q.0, q.1, home) }
+    if t.nodes[n].style.item { let v = if tag == "li" { t.dom.marks[el].get("value") } else { "" }; if v != "" { t.set_count("list-item", css_num(v, 1.0).to_i64()) } else { t.bump("list-item", 1, home) } }
+    for q in pairs_of(t.nodes[n].style.count_up, 1) { t.bump(q.0, q.1, home) }
+    for q in pairs_of(t.nodes[n].style.count_set, 0) { t.set_count(q.0, q.1) }
+}
+fn pairs_of(s: str, other: i64) -> Vec<(str, i64)> {
+    let o: Vec<(str, i64)> = []
+    if s == "" || s == "none" { return o }
+    for w in css_split(s, ' ') { let n = o.len(); if read_number(w, 0).1 > 0 { if n > 0 { o[n - 1].1 = css_num(w, 0.0).to_i64() } } else { o.push((w.clone(), other)) } }
+    o
+}
+fn Tree.reset(mut t: Tree, name: str, v: i64, home: u64) { for i in 0..t.counts.len() { if t.counts[i].name == name && t.counts[i].home == home { t.counts[i].value = v; return } }; t.counts.push(Count { name: name.clone(), value: v, home }) }
+fn Tree.set_count(mut t: Tree, name: str, v: i64) { let i = t.counts.len(); while i > 0 { i -= 1; if t.counts[i].name == name { t.counts[i].value = v; return } } }
+fn Tree.bump(mut t: Tree, name: str, by: i64, home: u64) { let i = t.counts.len(); while i > 0 { i -= 1; if t.counts[i].name == name { t.counts[i].value += by; return } }; t.counts.push(Count { name: name.clone(), value: by, home }) }
+/// Counters made by the children of an element end with it.
+fn Tree.leave(mut t: Tree, n: u64) { while t.counts.len() > 0 && t.counts[t.counts.len() - 1].home == n { t.counts.truncate(t.counts.len() - 1) } }
+
+fn roman(n: i64) -> str {
+    let v: [i64; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let s: [str; 13] = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"]
+    let o = ""
+    let q = n
+    for i in 0..13u64 { while q >= v[i] { o.push(s[i]); q -= v[i] } }
+    o
+}
+/// A number the way a list writes it.
+fn list_number(n: i64, how: str) -> str {
+    if how == "decimal-leading-zero" { return if n >= 0 && n < 10 { "0$n" } else { "$n" } }
+    if n > 0 && n < 4000 && how.ends_with("roman") { let r = roman(n); return if how == "upper-roman" { std.text.upper(r) } else { r } }
+    if n > 0 && (how.ends_with("alpha") || how.ends_with("latin") || how == "lower-greek") {
+        let o = ""
+        let q = n
+        let greek = how == "lower-greek"
+        let base: i64 = if greek { 24 } else { 26 }
+        while q > 0 {
+            let d = ((q - 1) % base).to_u32()
+            let b = std.bytes.Bytes.new()
+            put_char(mut b, if greek { 0x3B1 + d + if d > 16 { 1 } else { 0 } } else if how.starts_with("upper") { 65 + d } else { 97 + d })
+            o = "${std.text.from_utf8_lossy(b.view_of())}$o"
+            q = (q - 1) / base
+        }
+        return o
+    }
+    if how == "none" { return "" }
+    if how == "disc" { return "•" }
+    if how == "circle" { return "◦" }
+    if how == "square" { return "▪" }
+    "$n"
+}
+
+/// The text of `content`.
+fn Tree.content_of(mut t: Tree, v: str, el: u64, quotes: str) -> Option<str> {
+    if v == "" || v == "none" || v == "normal" { return .None }
+    let o = ""
+    for w in css_split(css_first(v, '/'), ' ') {
+        let (n, args) = css_call(w)
+        let c = w.byte(0)
+        if c == '"' || c == '\'' { o.push(css_text(unquote(w))) }
+        else if n == "attr" { let p = css_split(args, ','); if p.len() > 0 { o.push(t.dom.marks[el].get(css_first(p[0], ' '))) } }
+        else if n == "counter" || n == "counters" {
+            let p = css_split(args, ',')
+            if p.len() == 0 { continue }
+            let how = if n == "counter" { nth_or(p, 1, "decimal") } else { nth_or(p, 2, "decimal") }
+            let all: Vec<str> = []
+            for q in t.counts { if q.name == p[0] { all.push(list_number(q.value, how)) } }
+            if all.len() == 0 { all.push(list_number(0, how)) }
+            o.push(if n == "counter" { all[all.len() - 1].clone() } else { std.text.join(all, unquote(nth_or(p, 1, "."))) })
+        }
+        else if w == "open-quote" || w == "close-quote" {
+            let q = css_split(if quotes == "" || quotes == "auto" { "\"“\" \"”\" \"‘\" \"’\"" } else { quotes }, ' ')
+            if w == "close-quote" && t.quoted > 0 { t.quoted -= 1 }
+            let i = std.num.min(t.quoted * 2, (std.num.max(q.len(), 2) - 2) / 2 * 2) + if w == "close-quote" { 1 } else { 0 }
+            if i < q.len() { o.push(unquote(q[i])) }
+            if w == "open-quote" { t.quoted += 1 }
+        }
+    }
+    .Some(o)
+}
+fn nth_or(p: Vec<str>, i: u64, other: str) -> str { if i < p.len() { p[i].clone() } else { other.clone() } }
+/// Text of a style sheet with its escapes read: `\2014`, `\a`.
+fn css_text(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let o = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '\\' { o.push_byte(s.byte(i)); i += 1; continue }
+        i += 1
+        let v: u32 = 0
+        let n: u64 = 0
+        while i < s.len() && n < 6 && hex_of(s.byte(i)) < 16 { v = v * 16 + hex_of(s.byte(i)); i += 1; n += 1 }
+        if n > 0 { if i < s.len() && s.byte(i) == ' ' { i += 1 }; put_char(mut o, v) } else if i < s.len() { o.push_byte(s.byte(i)); i += 1 }
+    }
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+/// `::before` (1) or `::after` (2).
+fn Tree.add_side(mut t: Tree, n: u64, el: u64, up: u64, side: u8) {
+    let (list, scope) = t.cast.list(t.dom, el, up, side)
+    if list.len() == 0 { return }
+    let s = t.nodes[n].style.child()
+    s.take(list, Units { em: t.nodes[n].style.size, ..t.k }, t.nodes[n].style)
+    if s.show == Show.None { return }
+    let (inner, quotes) = (s.inner.clone(), s.quotes.clone())
+    let picture = css_call(css_first(inner, ' '))
+    if picture.0 == "url" { s.show = if s.show == Show.Inline { .InlineBlock } else { s.show }; let q = t.add(n, "#picture", unquote(picture.1), el, scope, move s); let _ = q; return }
+    let home = n
+    for q in pairs_of(s.count_reset, 0) { t.reset(q.0, q.1, home) }
+    for q in pairs_of(s.count_up, 1) { t.bump(q.0, q.1, home) }
+    let .Some(text) = t.content_of(inner, el, quotes) else { return }
+    let q = t.add(n, if side == 1 { "#before" } else { "#after" }, "", el, scope, move s)
+    if text != "" { t.add_text(q, q, text) }
+}
+
+/// The dot or number of a list item.
+fn Tree.add_marker(mut t: Tree, n: u64, el: u64, up: u64) {
+    let how = t.nodes[n].style.list_type.clone()
+    let (list, scope) = t.cast.list(t.dom, el, up, 3)
+    let s = t.nodes[n].style.child()
+    s.take(list, Units { em: t.nodes[n].style.size, ..t.k }, t.nodes[n].style)
+    let inner = s.inner.clone()
+    let text = if t.content_of(inner, el, "") is .Some(v) { v } else if how.starts_with("\"") || how.starts_with("'") { css_text(unquote(how)) } else if how == "none" { return } else if how == "disc" || how == "circle" || how == "square" { how.clone() } else { let v: i64 = 0; for q in t.counts { if q.name == "list-item" { v = q.value } }; "${list_number(v, how)}. " }
+    s.show = .InlineBlock
+    s.pre = true
+    s.no_wrap = true
+    s.stand = .Static
+    s.indent = Len {}
+    let _ = t.add(n, "#marker", text, el, scope, move s)
+}
+
+/// What a form field shows.
+fn Tree.add_value(mut t: Tree, n: u64, el: u64, scope: u64) {
+    let v = t.dom.marks[el].get("value")
+    if t.nodes[n].tag == "select" { for q in t.dom.marks[el].kids { if t.dom.marks[q].tag == "option" && (v == "" || t.dom.marks[q].has("selected")) && t.dom.marks[q].kids.len() > 0 { v = t.dom.marks[t.dom.marks[q].kids[0]].text.clone(); if t.dom.marks[q].has("selected") { break } } } }
+    if t.nodes[n].style.width.auto && t.nodes[n].tag == "input" { t.nodes[n].style.width = px_len(153.0) }
+    if v != "" { t.add_text(n, n, v); return }
+    let hint = t.dom.marks[el].get("placeholder")
+    if hint == "" { return }
+    let (list, at) = t.cast.list(t.dom, el, scope, 5)
+    let s = t.nodes[n].style.child()
+    s.take(list, Units { em: t.nodes[n].style.size, ..t.k }, t.nodes[n].style)
+    let q = t.add(n, "#hint", "", el, at, move s)
+    t.add_text(q, q, hint)
+}
+
+/// `::first-letter`: the letter leaves its text for a box of its own.
+fn Tree.add_letter(mut t: Tree, n: u64, el: u64, up: u64) {
+    let (list, scope) = t.cast.list(t.dom, el, up, 4)
+    if list.len() == 0 || t.nodes[n].is_inline() { return }
+    let q = n
+    while t.nodes[q].tag != "#text" { let next = q; for c in t.nodes[q].kids { if t.nodes[c].tag == "#text" && is_blank(t.nodes[c].text) || t.nodes[c].is_out() || t.nodes[c].tag == "#marker" { continue }; next = c; break }; if next == q { return }; q = next }
+    let text = std.text.trim_start(t.nodes[q].text)
+    let l = letters(text)
+    let e: u64 = 0
+    // Quotes and brackets go with it.
+    let i: u64 = 0
+    while i < l.len() { e += l[i].len(); let c = l[i].byte(0); i += 1; if is_word(c) && l[i - 1] != "“" && l[i - 1] != "‘" && l[i - 1] != "«" { break } }
+    let p = t.nodes[q].up
+    let s = t.nodes[p].style.child()
+    s.take(list, Units { em: t.nodes[p].style.size, ..t.k }, t.nodes[p].style)
+    t.nodes[q].text = "${text[e..text.len()]}"
+    let b = t.add(p, "#letter", "", el, scope, move s)
+    t.add_text(b, b, "${text[0..e]}")
+    // To the front of where the text stands.
+    let kids: Vec<u64> = []
+    for c in t.nodes[p].kids { if c == b { continue }; if c == q { kids.push(b) }; kids.push(c) }
+    t.nodes[p].kids = move kids
+}
+
+/// Every character as a text of its own.
+fn letters(s: str) -> Vec<str> {
+    let o: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let e = i + 1
+        while e < s.len() && s.byte(e) >= 0x80 && s.byte(e) < 0xC0 { e += 1 }
+        o.push("${s[i..e]}")
+        i = e
+    }
+    o
+}
+
+/// Cells without a row and rows without a table get what they miss.
+fn Tree.mend_tables(mut t: Tree, n: u64) {
+    let show = t.nodes[n].style.show
+    let any = show == Show.Table || show == Show.Group || show == Show.Row
+    if !any { for c in t.nodes[n].kids { let q = t.nodes[c].style.show; if q == Show.Cell || q == Show.Row || q == Show.Group || q == Show.Caption { any = true; break } } }
+    if !any { return }
+    if show == Show.Row { t.wrap(n, .Cell) { q => q == Show.Cell }; return }
+    if show == Show.Table || show == Show.Group { t.wrap(n, .Row) { q => q == Show.Row || q == Show.Group || q == Show.Caption || q == Show.Column }; return }
+    t.wrap(n, .Table) { q => q != Show.Cell && q != Show.Row && q != Show.Group && q != Show.Caption && q != Show.Column }
+}
+/// Puts runs of children that don't belong into a box of the kind that's missing.
+fn Tree.wrap(mut t: Tree, n: u64, kind: Show, fits: Show -> bool) {
+    let old = std.mem.take(mut t.nodes[n].kids)
+    let now: Option<u64> = .None
+    let made: Vec<u64> = []
+    for c in old {
+        if fits(t.nodes[c].style.show) || t.nodes[c].is_out() { t.nodes[n].kids.push(c); now = .None; continue }
+        if now is .None {
+            let s = t.nodes[n].style.child()
+            s.show = kind
+            if kind == Show.Cell { s.root = true }
+            let q = t.add(n, "#part", "", t.nodes[n].el, t.nodes[n].scope, move s)
+            now = .Some(q)
+            made.push(q)
+        }
+        if now is .Some(q) { t.nodes[q].kids.push(c); t.nodes[c].up = q }
+    }
+    for q in made { t.mend_tables(q) }
 }

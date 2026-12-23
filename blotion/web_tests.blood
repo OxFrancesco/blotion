@@ -27,8 +27,8 @@ test "css reads lengths, colours and shorthands" {
 
 test "markup keeps attributes, entities and nesting" {
     let t = page("<div class='a'><b title=\"x > y\">1 &lt; 2</b><br/>end</div>")
-    assert t.nodes[1].tag == "div" && t.nodes[1].attr("class") == "a"
-    assert t.nodes[2].tag == "b" && t.nodes[2].attr("title") == "x > y"
+    assert t.nodes[1].tag == "div" && t.attr(1, "class") == "a"
+    assert t.nodes[2].tag == "b" && t.attr(2, "title") == "x > y"
     assert t.nodes[3].text == "1 < 2"
     assert t.nodes[4].tag == "br" && t.nodes[4].up == 1
     assert html_text("a < b & c") == "a &lt; b &amp; c"
@@ -64,7 +64,7 @@ test "grids place their cells" {
 
 test "gradients settle their stops" {
     let c = Px { a: 1.0 }
-    let (s, a, z) = settle([Mark2 { c, at: .None }, Mark2 { c, at: .None }, Mark2 { c, at: .Some(Len { part: 0.8 }) }], 100.0)
+    let (s, a, z) = settle([Mark2 { c, at: .None }, Mark2 { c, at: .None }, Mark2 { c, at: .Some(Len { part: 0.8 }) }], 100.0, 0, 0)
     assert a == 0.0 && z == 0.8 && s[1].at == 0.5
     assert grade_at(1.25, 0.0, 1.0, true) == 0.25
 }
