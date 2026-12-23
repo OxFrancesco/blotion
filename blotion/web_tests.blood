@@ -225,3 +225,18 @@ test "moving drawings, and numbers inside of paths" {
     assert a == 1 && b == 2 && e == 0.5
     assert svg_time("1:30") == 90.0 && svg_time("2min") == 120.0 && svg_time("300ms") == 0.3
 }
+
+test "a page follows the frame's clock and the sheets it's given" {
+    provide { Native, std.sys.SystemFs } {
+        let w = Web.new()
+        w.style("@keyframes go { to { width: 100px } } .m { width: 0px; height: 5px; animation: go 1s linear both } .late { --blotion-start: .5s }")
+        let f = Frame.new(640, 360)
+        f.now = 0.5
+        let t = w.grow(f, "<div class='m'></div><div class='late'><div class='m'></div></div>", 640.0, 360.0)
+        assert std.f64.abs(t.nodes[1].style.width.px - 50.0) < 0.001 && t.nodes[3].style.width.px == 0.0
+        w.done(mut t)
+        w.time = .Some(0.75)
+        let u = w.grow(f, "<div class='m'></div><div class='late'><div class='m'></div></div>", 640.0, 360.0)
+        assert u.nodes[1].style.width.px == 75.0 && std.f64.abs(u.nodes[3].style.width.px - 25.0) < 0.001
+    }
+}

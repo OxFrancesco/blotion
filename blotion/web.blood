@@ -192,10 +192,12 @@ fn Tree.collect(t: Tree, i: u64, x: f64, y: f64, chain: u64, hold: u64, mode: u8
             continue
         }
         if n.style.hidden && !n.is_media() { ch.push(Chain { up: chain, node: c, x: cx, y: cy }); inner = ch.len() - 1 }
-        let keep = n.style.float > 0 || n.is_atom() || t.is_item(c)
+        // A picture that's a block of its own isn't part of any line.
+        let piece = n.is_atom() && n.is_inline()
+        let keep = n.style.float > 0 || piece || t.is_item(c)
         if keep {
             // Text paints the pieces that stand in it when it comes to them.
-            if mode < 2 && !n.is_atom() || mode < 2 && t.is_item(c) { let op = Op { what: 2, node: c, x: cx, y: cy, chain, z: 0 }; if n.style.float > 0 { s.side.push(op) } else { s.text.push(op) } }
+            if mode < 2 && (!piece || t.is_item(c) || n.style.float > 0) { let op = Op { what: 2, node: c, x: cx, y: cy, chain, z: 0 }; if n.style.float > 0 { s.side.push(op) } else { s.text.push(op) } }
             if mode != 1 { t.collect(c, cx, cy, inner, hold, 2, mut s, mut ch) }
             continue
         }
@@ -476,7 +478,9 @@ fn Tree.apply_mask(t: Tree, mut w: Web, mut g: Frame, i: u64, x: f64, y: f64, ow
     while q > 0 {
         q -= 1
         let k = g.open()
-        t.paint_back(mut w, mut k, l[q], i, x, y, own, .None)?
+        let from: Option<u64> = if l[q].what is .Picture(n) && n.starts_with("#") { t.dom.find(n) } else { .None }
+        // A `<mask>` of a drawing on this page.
+        if from is .Some(m) { w.mask_shape(mut k, t, m, Place { x, y, w: t.nodes[i].w, h: t.nodes[i].h }, own)? } else { t.paint_back(mut w, mut k, l[q], i, x, y, own, .None)? }
         g.take_back(mut k)
         marks.push(k.mark.to_f64())
         marks.push(l[q].join.to_f64())

@@ -51,7 +51,7 @@ fn Web.grow(mut w: Web, f: Frame, src: str, wide: f64, high: f64) -> Tree needs 
             w.add_font(q.family, at, if q.high > q.low { 0.0 } else { q.low }, q.slant) catch { _ => () }
         }
     }
-    Tree.of(move d, Cast { base: std.mem.replace(mut w.base, Rules.new()), rules: std.mem.replace(mut w.sheet, Rules.new()), scopes: [Scope { up: 0, list: [] }], k, time: w.time ?? f.seconds() }, wide, high)
+    Tree.of(move d, Cast { base: std.mem.replace(mut w.base, Rules.new()), rules: std.mem.replace(mut w.sheet, Rules.new()), scopes: [Scope { up: 0, list: [] }], k, time: w.time ?? f.now }, wide, high)
 }
 /// The page once more, when it asks about the size of its containers: the first layout says how large they are.
 fn Web.grow_again(mut w: Web, move t: Tree, mut f: Frame, wide: f64, high: f64) -> Tree needs { Native, std.sys.Fs } fails { Refused } {
@@ -71,8 +71,6 @@ fn Web.grow_again(mut w: Web, move t: Tree, mut f: Frame, wide: f64, high: f64) 
 }
 /// Puts the sheets back for the next page.
 fn Web.done(mut w: Web, mut t: Tree) { std.mem.swap(mut w.base, mut t.cast.base); std.mem.swap(mut w.sheet, mut t.cast.rules) }
-/// The moment a frame shows, from its number.
-fn Frame.seconds(f: Frame) -> f64 { if f.turn > 0 { (f.turn - 1).to_f64() * f.lean * 2.0 } else { 0.0 } }
 
 /// Space taken by padding and borders: across, then down.
 fn Style.frame_x(s: Style, whole: f64) -> f64 { s.padding[1].of(whole) + s.padding[3].of(whole) + s.border[1] + s.border[3] }
@@ -121,8 +119,47 @@ fn Tree.is_island(t: Tree, i: u64) -> bool {
 fn Web.path_of(w: Web, src: str) -> str { if src.starts_with("/") || w.root == "" { src.clone() } else { "${w.root}/$src" } }
 
 fn Web.load(mut w: Web, src: str) -> (f64, f64) needs { Native, std.sys.Fs } fails { Refused } {
-    if w.pics.get_view(src) is .None { let at = w.path_of(src); let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(src.clone(), p) }
+    if w.pics.get_view(src) is .None {
+        let at = w.path_of(src)
+        if src.starts_with("data:") || src.ends_with(".svg") {
+            let bytes = if src.starts_with("data:") { data_of(src)? } else { std.sys.Fs.read(at) catch { _ => fail Refused { why: "cannot read picture $at" } } }
+            if src.starts_with("data:image/svg") || src.ends_with(".svg") { w.load_svg(src, std.text.from_utf8_lossy(bytes.view_of()))? }
+            else {
+                let i = image.decode(bytes.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "a picture written into the page as data: can't be read" } }
+                w.pics.insert(src.clone(), Pic.of_rgba(i.w.to_u64(), i.h.to_u64(), i.pixels.view_of()))
+            }
+        } else { let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(src.clone(), p) }
+    }
+    if w.spots.lookup("size $src") is .Some(s) { return (s.0, s.1) }
     if w.pics.get_view(src) is .Some(p) { (p.w.to_f64(), p.h.to_f64()) } else { (0.0, 0.0) }
+}
+/// What a `data:` address holds.
+fn data_of(src: str) -> Vec<u8> fails { Refused } {
+    let cut = src.find(",") catch { _ => fail Refused { why: "a data: address without a comma" } }
+    let body: view str = src[cut + 1..src.len()]
+    let raw = std.enc.percent_decode_bytes(body) catch { _ => std.bytes.of_str(body) }
+    if !src[0..cut].ends_with(";base64") { return raw }
+    std.enc.base64_decode_vec(raw.view_of(), .Standard) catch { _ => fail Refused { why: "a data: address with broken base64" } }
+}
+/// A drawing used as a picture. It's drawn larger than it says, so it stays sharp when it's shown larger.
+fn Web.load_svg(mut w: Web, src: str, doc: str) needs { Native, std.sys.Fs } fails { Refused } {
+    let css = ""
+    let d = Dom.read(doc, mut css)
+    let (nw, nh) = (300.0f64, 150.0f64)
+    for m in d.marks { if m.tag == "svg" { let v = css_split(m.get("viewBox").replace(",", " "), ' '); if v.len() == 4 { nw = css_num(v[2], nw); nh = css_num(v[3], nh) }; let (a, b) = (css_num(m.get("width"), 0.0), css_num(m.get("height"), 0.0)); if m.get("width").ends_with("%") { a = 0.0 }; if m.get("height").ends_with("%") { b = 0.0 }; if a > 0.0 && b > 0.0 { nw = a; nh = b } else if a > 0.0 { nh = nh * a / nw; nw = a } else if b > 0.0 { nw = nw * b / nh; nh = b }; break } }
+    if nw <= 0.0 || nh <= 0.0 { fail Refused { why: "the drawing $src has no size" } }
+    let k = std.num.max(1.0f64, std.num.min(8.0f64, std.f64.ceil(1200.0 / std.num.max(nw, nh))))
+    let (pw, ph) = (std.num.max(4u64, std.f64.ceil(nw * k / 2.0).to_u64() * 2), std.num.max(4u64, std.f64.ceil(nh * k / 2.0).to_u64() * 2))
+    let g = Frame.glass(pw, ph)
+    // Without a view of its own a drawing wouldn't grow with its room.
+    let at = doc.find("<svg") catch { _ => 0 }
+    let whole = if doc.contains("viewBox") || at + 4 > doc.len() { doc.clone() } else { "${doc[0..at + 4]} viewBox='0 0 $nw $nh'${doc[at + 4..doc.len()]}" }
+    let kept = std.mem.replace(mut w.css, "")
+    g.svg(mut w, whole, place(0, 0, pw, ph))?
+    w.css = kept
+    let soft = halve_side(g.alpha.view_of(), pw, ph)
+    w.pics.insert(src.clone(), Pic { w: pw, h: ph, px: g.px.clone(), al: g.alpha.clone(), soft: move soft, key: std.hash.wyhash(doc, pw), smaller: [] }.steps())
+    w.spots.insert("size $src", (nw, nh, 1.0))
 }
 fn Tree.source(t: Tree, i: u64) -> str { if t.nodes[i].tag == "#picture" { t.nodes[i].text.clone() } else { t.attr(i, "src") } }
 

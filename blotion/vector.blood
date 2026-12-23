@@ -339,6 +339,16 @@ fn Web.clip_shape(mut w: Web, mut g: Frame, d: Tree, q: u64, r: Place, b: Brush)
     for j in d.dom.marks[q].kids { w.lay_mark(mut g, d, j, c, u, Brush {}, k, true)? }
 }
 
+/// Fills a layer with a `<mask>`, for an HTML element whose box is `r`.
+fn Web.mask_shape(mut w: Web, mut g: Frame, d: Tree, q: u64, r: Place, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    let whole = d.dom.marks[q].get("maskContentUnits") == "objectBoundingBox"
+    let m = (if whole { Matrix {}.scale(r.w, r.h) } else { Matrix {} }).move_by(r.x, r.y).then(b.m ?? Matrix {})
+    let k = Units { em: 16.0, rem: 16.0, vw: if whole { 1.0 } else { r.w }, vh: if whole { 1.0 } else { r.h } }
+    let c = Coat { fill: "black", stroke: "none", width: 1.0, cap: "butt", join: "miter", miter: 4.0, dash: [], shift: 0.0, fill_a: 1.0, stroke_a: 1.0, odd: false, first: false, color: Px { a: 1.0 }, seen: true, anchor: "start", base: "", type: Style.root(), clip_odd: false, firm: false, ends: ["", "", ""] }
+    for j in d.dom.marks[q].kids { w.lay_mark(mut g, d, j, c, m, Brush {}, k, false)? }
+    if style_of(d.said[q], "mask-type") != "alpha" { g.light_as_alpha() }
+}
+
 /// The box around an element and everything in it, in its own units.
 fn Tree.mark_bounds(d: Tree, mut w: Web, i: u64, k: Units) -> Place needs { Native, std.sys.Fs } fails { Refused } {
     if d.outline(i, k) is .Some(p) { return p.bounds() }

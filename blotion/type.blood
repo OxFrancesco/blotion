@@ -48,7 +48,9 @@ pub fn Setter.tune(mut t: Setter, s: str) -> u64 {
 /// A shaped line: each glyph's number, place and first byte in the text, and the whole width.
 pub struct Line { glyphs: Vec<f64>, count: u64, pub width: f64 }
 
-pub fn Setter.shape(t: Setter, s: str, f: Font) -> Line needs { Native } fails { Refused } {
+pub fn Setter.shape(t: Setter, s: str, asked: Font) -> Line needs { Native } fails { Refused } {
+    // Hebrew, Arabic and the like run to the left without being told.
+    let f = Font { back: asked.back || is_right(s), ..asked }
     if f.slot >= t.faces.len() { fail Refused { why: "there is no font in slot ${f.slot}" } }
     t.dress(f)
     let b = std.bytes.of_str(s)

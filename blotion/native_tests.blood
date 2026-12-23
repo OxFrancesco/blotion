@@ -131,3 +131,15 @@ test "loudness and the wave itself" {
     assert near(w[0], 0.25, 1.0e-6) && near(w[9], -0.5, 1.0e-6)
     assert near(smooth([(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]).length(), 20.0, 0.001)
 }
+
+test "Hebrew runs to the left without being told" {
+    provide { Native } {
+        let t = Setter.new()
+        let slot = t.font("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")?
+        let l = t.shape("אב", Font { slot, size: 20.0 })?
+        // The first letter stands on the right: the glyph on the left comes from later in the text.
+        assert l.count == 2 && l.glyphs[3] > l.glyphs[7]
+        let e = t.shape("ab", Font { slot, size: 20.0 })?
+        assert e.glyphs[3] < e.glyphs[7]
+    }
+}
