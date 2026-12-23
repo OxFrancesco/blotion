@@ -1,0 +1,220 @@
+namespace blotion
+
+// Rain, snow and lightning. Sizes, speeds and fades are measured from Remotion's output. Where each drop, flake or fork
+// goes is Blotion's own chance, so single ones differ.
+
+/// Adds a colour over what's in a see-through layer.
+@inline
+fn lay_over(mut v: [f32], i: u64, c: Px, k: f32) {
+    let q = 1.0 - c.a * k
+    v[i] = v[i] * q + c.r * k
+    v[i + 1] = v[i + 1] * q + c.g * k
+    v[i + 2] = v[i + 2] * q + c.b * k
+    v[i + 3] = v[i + 3] * q + c.a * k
+}
+/// Puts a finished layer over the picture, or keeps the lighter of the two, or shows it alone.
+fn Sheet.take_layer(mut s: Sheet, v: Vec<f32>, with: bool, lighten: bool) {
+    let w = s.w
+    s.shade { _, x, y, p => {
+        let i = (y.to_u64() * w + x.to_u64()) * 4
+        let q = Px { r: v[i], g: v[i + 1], b: v[i + 2], a: v[i + 3] }
+        if !with { q } else if lighten { Px { r: std.num.max(p.r, q.r), g: std.num.max(p.g, q.g), b: std.num.max(p.b, q.b), a: std.num.max(p.a, q.a) } } else { p.under(q) }
+    } }
+}
+/// How far from a place to the line from `a` to `b`.
+fn off_line(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let l = (bx - ax) * (bx - ax) + (by - ay) * (by - ay)
+    let t = if l > 0.0 { sat(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l) } else { 0.0 }
+    std.f32.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay))
+}
+/// The whole pixels from `a` to `b`, kept inside `n`.
+fn span_in(a: f32, b: f32, n: u64) -> (u64, u64) { let m = n.to_f32(); (std.num.clamp(std.f32.floor(a), 0.0, m).to_u64(), std.num.clamp(std.f32.ceil(b), 0.0, m).to_u64()) }
+
+/// `rainFall`: falling rain. `time` is in seconds.
+pub struct RainFall { pub time: f64 = 0.0, pub drops: f64 = 100000.0, pub size: f64 = 1.0, pub sceneDepth: f64 = 5000.0, pub speed: f64 = 4000.0, pub wind: f64 = 0.0, pub windVariation: f64 = 0.0, pub spread: f64 = 0.0, pub color: str = "#cccccc", pub opacity: f64 = 0.25, pub transferMode: str = "lighten", pub compositeWithOriginal: bool = true, pub appearance: str = "refracting", pub offset: [f64; 2] = [0.5, 0.5], pub seed: f64 = 0.0 }
+pub fn Sheet.rain_fall(mut s: Sheet, o: RainFall) {
+    if s.noted("rainFall", "${o.time} ${o.drops} ${o.size} ${o.sceneDepth} ${o.speed} ${o.wind} ${o.windVariation} ${o.spread} ${o.color} ${o.opacity} ${o.transferMode} ${o.compositeWithOriginal} ${o.appearance} ${o.offset[0]} ${o.offset[1]} ${o.seed}") { return }
+    let v: Vec<f32> = Vec.filled<f32>(s.w * s.h * 4, 0.0f32)
+    let len = v.len()
+    let ink = css(o.color)
+    let glassy = o.appearance != "soft-solid"
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let seed = std.num.max(o.seed, 0.0).to_u64()
+    let t = o.time.to_f32()
+    for i in 0..std.num.clamp(o.drops, 0.0, 100000.0).to_u64() {
+        let n = i.to_i64()
+        // Far drops are smaller, slower and fainter.
+        let near = 1.0 / (1.0 + chance(seed, n, 1, 0) * o.sceneDepth.to_f32() / 2150.0)
+        let wind = o.wind.to_f32() * (1.0 + (chance(seed, n, 2, 0) * 2.0 - 1.0) * o.windVariation.to_f32()) + (chance(seed, n, 3, 0) * 2.0 - 1.0) * o.spread.to_f32()
+        let r = 0.65 * o.size.to_f32() * near
+        let lx = wind * 0.0145 * o.size.to_f32() * near / 2.0
+        let ly = o.speed.to_f32() * 0.0072 * o.size.to_f32() * near / 2.0
+        let (mx, my) = (std.f32.abs(lx) + r + 1.0 + w * 0.1, std.f32.abs(ly) + r + 1.0 + h * 0.1)
+        let x = modulo(chance(seed, n, 4, 0) * (w + 2.0 * mx) + wind * 0.37 * near * t + (o.offset[0].to_f32() - 0.5) * w, w + 2.0 * mx) - mx
+        let y = modulo(chance(seed, n, 5, 0) * (h + 2.0 * my) + o.speed.to_f32() * 0.185 * near * t + (o.offset[1].to_f32() - 0.5) * h, h + 2.0 * my) - my
+        let fade = o.opacity.to_f32() * (0.4 + 0.6 * near)
+        let c = if glassy { let q = s.near(x + (chance(seed, n, 6, 0) - 0.5) * 12.0, y + (chance(seed, n, 7, 0) - 0.5) * 12.0); q.mix(ink, 0.5) } else { ink }
+        let (x0, x1) = span_in(x - std.f32.abs(lx) - r - 1.0, x + std.f32.abs(lx) + r + 1.0, s.w)
+        let (y0, y1) = span_in(y - std.f32.abs(ly) - r - 1.0, y + std.f32.abs(ly) + r + 1.0, s.h)
+        // A streak thinner than a pixel is fainter instead.
+        let thin = std.num.min(r * 2.0, 1.0)
+        let wide = std.num.max(r, 0.5)
+        for j in y0..y1 {
+            for q in x0..x1 {
+                let k = sat(wide + 0.5 - off_line(q.to_f32() + 0.5, j.to_f32() + 0.5, x - lx, y - ly, x + lx, y + ly)) * thin
+                if k > 0.0 { lay_over(mut v.items.slice_mut(0, len), (j * s.w + q) * 4, c, k * fade) }
+            }
+        }
+    }
+    s.take_layer(v, o.compositeWithOriginal, o.transferMode == "lighten")
+}
+
+/// `snowFall`: drifting snow. `time` is in seconds.
+pub struct SnowFall { pub time: f64 = 0.0, pub flakes: f64 = 10000.0, pub size: f64 = 3.0, pub sizeVariation: f64 = 0.5, pub sceneDepth: f64 = 5000.0, pub speed: f64 = 100.0, pub speedVariation: f64 = 0.5, pub wind: f64 = 25.0, pub windVariation: f64 = 0.5, pub spread: f64 = 0.0, pub wiggleAmount: f64 = 2.0, pub wiggleAmountVariation: f64 = 0.5, pub wiggleFrequency: f64 = 1.0, pub wiggleFrequencyVariation: f64 = 0.5, pub color: str = "#ffffff", pub opacity: f64 = 1.0, pub transferMode: str = "composite", pub compositeWithOriginal: bool = true, pub offset: [f64; 2] = [0.5, 0.5], pub seed: f64 = 0.0 }
+pub fn Sheet.snow_fall(mut s: Sheet, o: SnowFall) {
+    if s.noted("snowFall", "${o.time} ${o.flakes} ${o.size} ${o.sizeVariation} ${o.sceneDepth} ${o.speed} ${o.speedVariation} ${o.wind} ${o.windVariation} ${o.spread} ${o.wiggleAmount} ${o.wiggleAmountVariation} ${o.wiggleFrequency} ${o.wiggleFrequencyVariation} ${o.color} ${o.opacity} ${o.transferMode} ${o.compositeWithOriginal} ${o.offset[0]} ${o.offset[1]} ${o.seed}") { return }
+    let v: Vec<f32> = Vec.filled<f32>(s.w * s.h * 4, 0.0f32)
+    let len = v.len()
+    let ink = css(o.color)
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let seed = std.num.max(o.seed, 0.0).to_u64() + 40
+    let t = o.time.to_f32()
+    for i in 0..std.num.clamp(o.flakes, 0.0, 200000.0).to_u64() {
+        let n = i.to_i64()
+        let near = 1.0 / (1.0 + chance(seed, n, 1, 0) * o.sceneDepth.to_f32() / 2150.0)
+        let r = o.size.to_f32() / 2.0 * near * vary(seed, n, 2, o.sizeVariation)
+        let fall = o.speed.to_f32() * 0.3 * near * vary(seed, n, 3, o.speedVariation)
+        let blow = (o.wind.to_f32() * vary(seed, n, 4, o.windVariation) + (chance(seed, n, 5, 0) * 2.0 - 1.0) * o.spread.to_f32()) * 0.3 * near
+        let swing = o.wiggleAmount.to_f32() * near * vary(seed, n, 6, o.wiggleAmountVariation) * std.f32.sin((t * o.wiggleFrequency.to_f32() * vary(seed, n, 7, o.wiggleFrequencyVariation) + chance(seed, n, 8, 0)) * 6.2831855)
+        let m = r + 1.0
+        let x = modulo(chance(seed, n, 9, 0) * (w + 2.0 * m) + blow * t + (o.offset[0].to_f32() - 0.5) * w, w + 2.0 * m) - m + swing
+        let y = modulo(chance(seed, n, 10, 0) * (h + 2.0 * m) + fall * t + (o.offset[1].to_f32() - 0.5) * h, h + 2.0 * m) - m
+        let fade = o.opacity.to_f32() * (0.55 + 0.45 * near) * std.num.min(1.0, r * r * 1.8)
+        let wide = std.num.max(r, 0.75)
+        let (x0, x1) = span_in(x - wide, x + wide, s.w)
+        let (y0, y1) = span_in(y - wide, y + wide, s.h)
+        for j in y0..y1 {
+            for q in x0..x1 {
+                let d = std.f32.hypot(q.to_f32() + 0.5 - x, j.to_f32() + 0.5 - y) / wide
+                if d < 1.0 { lay_over(mut v.items.slice_mut(0, len), (j * s.w + q) * 4, ink, fade * (1.0 - smoothstep(0.15, 1.0, d))) }
+            }
+        }
+    }
+    s.take_layer(v, o.compositeWithOriginal, o.transferMode == "lighten")
+}
+/// 1, more or less by up to `by`.
+fn vary(seed: u64, n: i64, what: i64, by: f64) -> f32 { 1.0 + (chance(seed, n, what, 0) * 2.0 - 1.0) * by.to_f32() }
+
+/// `lightning`: a branching bolt with a glow.
+pub struct Lightning { pub lightningType: str = "strike", pub origin: [f64; 2] = [0.5, 0.0], pub direction: [f64; 2] = [0.5, 1.0], pub conductivityState: f64 = 10.0, pub coreRadius: f64 = 3.0, pub coreOpacity: f64 = 0.75, pub coreColor: str = "#ffffff", pub glowRadius: f64 = 50.0, pub glowOpacity: f64 = 0.5, pub glowColor: str = "#4059ff", pub turbulence: f64 = 1.0, pub forking: f64 = 0.25, pub decay: f64 = 0.3, pub decayMainCore: bool = false, pub alphaObstacle: f64 = 0.0, pub compositeOnOriginal: bool = true, pub complexity: f64 = 6.0, pub minForkDistance: f64 = 0.0, pub terminationThreshold: f64 = 0.05, pub mainCoreCollisionOnly: bool = false, pub fractalType: str = "linear", pub coreDrain: f64 = 0.0, pub forkStrength: f64 = 0.5, pub forkVariation: f64 = 0.0, pub seed: f64 = 0.0 }
+/// One straight piece of a bolt, how bright it is, and whether it's on a fork.
+@derive(Copy)
+struct Bolt { ax: f32, ay: f32, bx: f32, by: f32, k: f32, fork: bool }
+pub fn Sheet.lightning(mut s: Sheet, o: Lightning) {
+    if s.noted("lightning", "${o.lightningType} ${o.origin[0]} ${o.origin[1]} ${o.direction[0]} ${o.direction[1]} ${o.conductivityState} ${o.coreRadius} ${o.coreOpacity} ${o.coreColor} ${o.glowRadius} ${o.glowOpacity} ${o.glowColor} ${o.turbulence} ${o.forking} ${o.decay} ${o.decayMainCore} ${o.alphaObstacle} ${o.compositeOnOriginal} ${o.complexity} ${o.minForkDistance} ${o.terminationThreshold} ${o.mainCoreCollisionOnly} ${o.fractalType} ${o.coreDrain} ${o.forkStrength} ${o.forkVariation} ${o.seed}") { return }
+    let n = s.w * s.h
+    let core: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    let glow: Vec<f32> = Vec.filled<f32>(n, 0.0f32)
+    let r = std.num.max(o.coreRadius, 0.3).to_f32()
+    let g = if o.glowRadius > 0.5 { o.glowRadius.to_f32() } else { 0.0 }
+    let m = std.num.max(r, g) + 1.0
+    let row = s.w
+    for b in s.bolts(o) {
+        let (x0, x1) = span_in(std.num.min(b.ax, b.bx) - m, std.num.max(b.ax, b.bx) + m, s.w)
+        let (y0, y1) = span_in(std.num.min(b.ay, b.by) - m, std.num.max(b.ay, b.by) + m, s.h)
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let d = off_line(x.to_f32() + 0.5, y.to_f32() + 0.5, b.ax, b.ay, b.bx, b.by)
+                let i = y * row + x
+                core[i] = std.num.max(core[i], sat(r + 0.5 - d) * b.k)
+                if d < g { let q = d / g * 2.0; glow[i] = std.num.max(glow[i], std.f32.exp(0.0 - q * q) * b.k) }
+            }
+        }
+    }
+    let white = css(o.coreColor).scale(o.coreOpacity.to_f32())
+    let blue = css(o.glowColor).scale(o.glowOpacity.to_f32() * 0.4)
+    let with = o.compositeOnOriginal
+    s.shade { _, x, y, p => { let i = y.to_u64() * row + x.to_u64(); (if with { p } else { Px {} }).add(white.scale(core[i])).add(blue.scale(glow[i])) } }
+}
+
+/// Every piece of the bolt: the main ones, split over and over, and the forks they grow.
+fn Sheet.bolts(s: Sheet, o: Lightning) -> Vec<Bolt> {
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let seed = std.num.max(o.seed, 0.0).to_u64() * 7919 + std.num.max(o.conductivityState, 0.0).to_u64()
+    let (ax, ay) = (o.origin[0].to_f32() * w, o.origin[1].to_f32() * h)
+    let (bx, by) = (o.direction[0].to_f32() * w, o.direction[1].to_f32() * h)
+    let far = std.f32.hypot(bx - ax, by - ay)
+    let kind = o.lightningType
+    let v: Vec<Bolt> = []
+    if kind == "omni" || kind == "anywhere" {
+        let reach = std.num.max(far, std.num.min(w, h) / 4.0)
+        for i in 0..4u64 {
+            let t = (i.to_f32() + chance(seed, i.to_i64(), 1, 1)) * 1.5707964
+            let d = reach * (if kind == "omni" { 1.0 } else { 0.3 + 0.7 * chance(seed, i.to_i64(), 2, 1) })
+            v.push(Bolt { ax, ay, bx: ax + d * std.f32.cos(t), by: ay + d * std.f32.sin(t), k: 1.0, fork: false })
+        }
+    }
+    else if kind == "direction" { v.push(Bolt { ax, ay, bx: ax + (bx - ax) * 3.0, by: ay + (by - ay) * 3.0, k: 1.0, fork: false }) }
+    else if kind == "vertical" { v.push(Bolt { ax, ay, bx: ax, by: h, k: 1.0, fork: false }) }
+    else if kind == "two-way-strike" {
+        v.push(Bolt { ax, ay, bx: (ax + bx) / 2.0, by: (ay + by) / 2.0, k: 1.0, fork: false })
+        v.push(Bolt { ax: bx, ay: by, bx: (ax + bx) / 2.0, by: (ay + by) / 2.0, k: 1.0, fork: false })
+    }
+    else { v.push(Bolt { ax, ay, bx, by, k: 1.0, fork: false }) }
+    let spline = o.fractalType == "spline"
+    let bend = o.turbulence.to_f32() * (if kind == "bouncy" { 0.4 } else { 0.22 }) * (if spline { 0.5 } else if o.fractalType == "semi-linear" { 0.7 } else { 1.0 })
+    let forks = o.forking.to_f32() * (if kind == "breaking" { 1.0 + far / std.num.max(w, h) } else { 1.0 })
+    let steps = std.num.clamp(o.complexity, 1.0, 12.0).to_u64() + (if spline { 1u64 } else { 0u64 })
+    for step in 0..steps { v = s.split_bolts(o, v, seed, step, bend, forks) }
+    for i in 0..v.len() {
+        let b = v[i]
+        let d = sat(std.f32.hypot((b.ax + b.bx) / 2.0 - ax, (b.ay + b.by) / 2.0 - ay) / std.num.max(far, 1.0))
+        let k = b.k
+        if !b.fork { k *= 1.0 - o.coreDrain.to_f32() * d }
+        if o.decayMainCore { k *= 1.0 - o.decay.to_f32() * d }
+        v[i] = Bolt { ax: b.ax, ay: b.ay, bx: b.bx, by: b.by, k, fork: b.fork }
+    }
+    v
+}
+/// Bends every piece in its middle, and lets some middles grow a fork.
+fn Sheet.split_bolts(s: Sheet, o: Lightning, v: Vec<Bolt>, seed: u64, step: u64, bend: f32, forks: f32) -> Vec<Bolt> {
+    let r: Vec<Bolt> = []
+    let block = o.alphaObstacle.to_f32()
+    for i in 0..v.len() {
+        let b = v[i]
+        let id = i.to_i64()
+        let round = step.to_i64() + 10
+        let (dx, dy) = (b.bx - b.ax, b.by - b.ay)
+        let push = (chance(seed, id, round, 2) * 2.0 - 1.0) * bend
+        if block != 0.0 && (!b.fork || !o.mainCoreCollisionOnly) {
+            // Solid parts push the bolt to the other side, or pull it over.
+            let there = s.solid_at((b.ax + b.bx) / 2.0 - dy * push, (b.ay + b.by) / 2.0 + dx * push)
+            let other = s.solid_at((b.ax + b.bx) / 2.0 + dy * push, (b.ay + b.by) / 2.0 - dx * push)
+            if (there - other) * block > 0.0 { push = 0.0 - push }
+        }
+        let mx = (b.ax + b.bx) / 2.0 - dy * push
+        let my = (b.ay + b.by) / 2.0 + dx * push
+        r.push(Bolt { ax: b.ax, ay: b.ay, bx: mx, by: my, k: b.k, fork: b.fork })
+        r.push(Bolt { ax: mx, ay: my, bx: b.bx, by: b.by, k: b.k, fork: b.fork })
+        let k = b.k * (1.0 - o.decay.to_f32()) * o.forkStrength.to_f32() * 2.0 * (1.0 - chance(seed, id, round, 3) * o.forkVariation.to_f32())
+        if chance(seed, id, round, 4) < forks && k >= o.terminationThreshold.to_f32() && std.f32.hypot(dx, dy) >= o.minForkDistance.to_f32() {
+            let side = if chance(seed, id, round, 5) < 0.5 { -1.0f32 } else { 1.0f32 }
+            let t = side * (0.35 + 0.5 * chance(seed, id, round, 6))
+            let (sn, cs) = (std.f32.sin(t) * 0.45, std.f32.cos(t) * 0.45)
+            let q = Bolt { ax: mx, ay: my, bx: mx + dx * cs - dy * sn, by: my + dx * sn + dy * cs, k: std.num.min(k, 1.0), fork: true }
+            if block <= 0.0 || s.solid_at(q.bx, q.by) < 0.5 { r.push(q) }
+        }
+    }
+    r
+}
+
+fn Sheet.weather_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "rain-fall" { let d = RainFall {}; s.rain_fall(RainFall { time: o.num("time", 0.0), drops: o.num("drops", d.drops), size: o.num("size", d.size), sceneDepth: o.num("sceneDepth", d.sceneDepth), speed: o.num("speed", d.speed), wind: o.num("wind", 0.0), windVariation: o.num("windVariation", 0.0), spread: o.num("spread", 0.0), color: o.text("color", d.color), opacity: o.num("opacity", d.opacity), transferMode: o.text("transferMode", d.transferMode), compositeWithOriginal: o.on("compositeWithOriginal", true), appearance: o.text("appearance", d.appearance), offset: o.pair("offset", d.offset), seed: o.num("seed", 0.0) }) }
+    else if name == "snow-fall" { let d = SnowFall {}; s.snow_fall(SnowFall { time: o.num("time", 0.0), flakes: o.num("flakes", d.flakes), size: o.num("size", d.size), sizeVariation: o.num("sizeVariation", d.sizeVariation), sceneDepth: o.num("sceneDepth", d.sceneDepth), speed: o.num("speed", d.speed), speedVariation: o.num("speedVariation", d.speedVariation), wind: o.num("wind", d.wind), windVariation: o.num("windVariation", d.windVariation), spread: o.num("spread", 0.0), wiggleAmount: o.num("wiggleAmount", d.wiggleAmount), wiggleAmountVariation: o.num("wiggleAmountVariation", d.wiggleAmountVariation), wiggleFrequency: o.num("wiggleFrequency", d.wiggleFrequency), wiggleFrequencyVariation: o.num("wiggleFrequencyVariation", d.wiggleFrequencyVariation), color: o.text("color", d.color), opacity: o.num("opacity", d.opacity), transferMode: o.text("transferMode", d.transferMode), compositeWithOriginal: o.on("compositeWithOriginal", true), offset: o.pair("offset", d.offset), seed: o.num("seed", 0.0) }) }
+    else if name == "lightning" { let d = Lightning {}; s.lightning(Lightning { lightningType: o.text("lightningType", d.lightningType), origin: o.pair("origin", d.origin), direction: o.pair("direction", d.direction), conductivityState: o.num("conductivityState", d.conductivityState), coreRadius: o.num("coreRadius", d.coreRadius), coreOpacity: o.num("coreOpacity", d.coreOpacity), coreColor: o.text("coreColor", d.coreColor), glowRadius: o.num("glowRadius", d.glowRadius), glowOpacity: o.num("glowOpacity", d.glowOpacity), glowColor: o.text("glowColor", d.glowColor), turbulence: o.num("turbulence", d.turbulence), forking: o.num("forking", d.forking), decay: o.num("decay", d.decay), decayMainCore: o.on("decayMainCore", false), alphaObstacle: o.num("alphaObstacle", 0.0), compositeOnOriginal: o.on("compositeOnOriginal", true), complexity: o.num("complexity", d.complexity), minForkDistance: o.num("minForkDistance", 0.0), terminationThreshold: o.num("terminationThreshold", d.terminationThreshold), mainCoreCollisionOnly: o.on("mainCoreCollisionOnly", false), fractalType: o.text("fractalType", d.fractalType), coreDrain: o.num("coreDrain", 0.0), forkStrength: o.num("forkStrength", d.forkStrength), forkVariation: o.num("forkVariation", 0.0), seed: o.num("seed", 0.0) }) }
+    else { return s.shatter_effect(name, o) }
+    true
+}

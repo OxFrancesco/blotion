@@ -1,0 +1,173 @@
+namespace blotion
+
+/// `shatter`: breaks the picture into pieces that fly apart, tumble and fall. `time` is in seconds. Which way each piece
+/// goes is Blotion's own chance, so single pieces differ from Remotion's.
+pub struct Shatter { pub time: f64 = 0.5, pub pattern: str = "bricks", pub repetitions: f64 = 10.0, pub direction: f64 = 0.0, pub origin: [f64; 2] = [0.5, 0.5], pub center: [f64; 2] = [0.5, 0.5], pub radius: f64 = 0.4, pub depth: f64 = 0.1, pub strength: f64 = 5.0, pub rotationSpeed: f64 = 0.2, pub randomness: f64 = 0.1, pub viscosity: f64 = 0.1, pub massVariance: f64 = 0.3, pub gravity: f64 = 3.0, pub seed: f64 = 0.0, pub extrusionDepth: f64 = 0.05 }
+
+/// One piece: its corners in order, and where its middle is.
+struct Shard { at: Vec<(f32, f32)>, cx: f32, cy: f32 }
+/// Where a piece has got to: its middle, how near it is, how it's turned, and whether it came loose.
+struct Flight { x: f32, y: f32, z: f32, spin: Spin, loose: bool }
+
+pub fn Sheet.shatter(mut s: Sheet, o: Shatter) {
+    if s.noted("shatter", "${o.time} ${o.pattern} ${o.repetitions} ${o.direction} ${o.origin[0]} ${o.origin[1]} ${o.center[0]} ${o.center[1]} ${o.radius} ${o.depth} ${o.strength} ${o.rotationSpeed} ${o.randomness} ${o.viscosity} ${o.massVariance} ${o.gravity} ${o.seed} ${o.extrusionDepth}") { return }
+    if o.time <= 0.0 { return }
+    let from = s.copy_of()
+    s.clear()
+    let w = s.w.to_f32()
+    let cell = w / std.num.clamp(o.repetitions, 1.0, 100.0).to_f32()
+    let thick = o.extrusionDepth.to_f32() * cell
+    let shards = shards_of(o, w, s.h.to_f32(), cell)
+    // The ones that stay put lie furthest back, then the loose ones from far to near.
+    let order: Vec<(f32, u64)> = []
+    for i in 0..shards.len() { let f = flight_of(o, shards[i], i, w, s.h.to_f32()); order.push((if f.loose { f.z } else { -1000000.0 }, i)) }
+    order.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+    for q in order {
+        let f = flight_of(o, shards[q.1], q.1, w, s.h.to_f32())
+        if f.loose && thick > 0.0 {
+            // The sides, pale like broken plaster, a pixel of depth at a time.
+            let n = std.num.clamp(std.f32.ceil(thick), 1.0, 40.0).to_u64()
+            for k in 0..n { s.draw_shard(from, shards[q.1], f, 0.0 - thick * (n - k).to_f32() / n.to_f32(), true) }
+        }
+        s.draw_shard(from, shards[q.1], f, 0.0, false)
+    }
+}
+
+/// The physics of one piece at `time`. Everything counts in widths of the picture.
+fn flight_of(o: Shatter, p: Shard, i: u64, w: f32, h: f32) -> Flight {
+    let seed = std.num.max(o.seed, 0.0).to_u64() + 90
+    let n = i.to_i64()
+    let dx = (p.cx - o.center[0].to_f32() * w) / w
+    let dy = (p.cy - o.center[1].to_f32() * h) / w
+    let dz = 0.0 - o.depth.to_f32()
+    let d = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    let r = o.radius.to_f32()
+    if d >= r || r <= 0.0 { return Flight { x: p.cx, y: p.cy, z: 0.0, spin: spin_of(0.0, 0.0, 0.0), loose: false } }
+    let t = o.time.to_f32()
+    let shake = o.randomness.to_f32()
+    let mass = 1.0 + (chance(seed, n, 1, 0) * 2.0 - 1.0) * o.massVariance.to_f32() * 0.8
+    // The force fades towards the rim of its sphere.
+    let give = 1.0 - d / r
+    let push = o.strength.to_f32() * 0.12 * give / mass
+    // Resistance slows a piece down more and more.
+    let drag = o.viscosity.to_f32() * 3.0
+    let run = if drag > 0.0 { (1.0 - std.f32.exp(0.0 - drag * t)) / drag } else { t }
+    let k = push / std.num.max(d, 0.02) * run * w
+    let jx = (chance(seed, n, 2, 0) - 0.5) * shake * push * run * w * 2.0
+    let jy = (chance(seed, n, 3, 0) - 0.5) * shake * push * run * w * 2.0
+    let turn = o.rotationSpeed * 360.0 * (run * give).to_f64() * 8.0
+    Flight { x: p.cx + dx * k + jx, y: p.cy + dy * k + jy + o.gravity.to_f32() * 0.1 * w * t * t / 2.0, z: 0.0 - dz * k,
+        spin: spin_of(turn * (chance(seed, n, 4, 0) * 2.0 - 1.0).to_f64(), turn * (chance(seed, n, 5, 0) * 2.0 - 1.0).to_f64(), turn * 0.5 * (chance(seed, n, 6, 0) * 2.0 - 1.0).to_f64()), loose: true }
+}
+
+/// Draws one face of a piece, `back` pixels behind its front. The sides take no picture.
+fn Sheet.draw_shard(mut s: Sheet, from: Sheet, p: Shard, f: Flight, back: f32, side: bool) {
+    let m = f.spin.m
+    let ox = f.x + m[2] * back
+    let oy = f.y + m[5] * back
+    let det = m[0] * m[4] - m[1] * m[3]
+    if std.f32.abs(det) < 0.002 { return }
+    let (x0, y0, x1, y1) = (1000000.0f32, 1000000.0f32, -1000000.0f32, -1000000.0f32)
+    for q in p.at {
+        let (a, b) = (q.0 - p.cx, q.1 - p.cy)
+        let x = ox + m[0] * a + m[1] * b
+        let y = oy + m[3] * a + m[4] * b
+        x0 = std.num.min(x0, x)
+        x1 = std.num.max(x1, x)
+        y0 = std.num.min(y0, y)
+        y1 = std.num.max(y1, y)
+    }
+    let (i0, i1) = span_in(x0, x1, s.w)
+    let (j0, j1) = span_in(y0, y1, s.h)
+    // Faces turned away from the light are a little darker.
+    let lit = if f.loose { 0.75 + 0.25 * std.f32.abs(m[8]) } else { 1.0 }
+    for j in j0..j1 {
+        for i in i0..i1 {
+            let x = i.to_f32() + 0.5 - ox
+            let y = j.to_f32() + 0.5 - oy
+            let u = p.cx + (m[4] * x - m[1] * y) / det
+            let v = p.cy + (m[0] * y - m[3] * x) / det
+            if !p.holds(u, v) { continue }
+            let c = from.at(u / s.w.to_f32(), v / s.h.to_f32())
+            if u < 0.0 || v < 0.0 || u > s.w.to_f32() || v > s.h.to_f32() || c.a <= 0.0 { continue }
+            let q = (j * s.w + i) * 4
+            let ink = if side { Px { r: 0.92, g: 0.92, b: 0.92, a: 1.0 }.scale(c.a) } else { c.shaded(lit) }
+            s.put(q, s.get(i.to_i64(), j.to_i64()).under(ink))
+        }
+    }
+}
+/// Whether a place lies inside the piece, whose corners go round one way.
+fn Shard.holds(p: Shard, x: f32, y: f32) -> bool {
+    let n = p.at.len()
+    let up = false
+    let down = false
+    for i in 0..n {
+        let a = p.at[i]
+        let b = p.at[(i + 1) % n]
+        let c = (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0)
+        if c > 0.0 { up = true }
+        if c < 0.0 { down = true }
+    }
+    !(up && down)
+}
+
+/// All the pieces of a pattern that touch the picture.
+fn shards_of(o: Shatter, w: f32, h: f32, cell: f32) -> Vec<Shard> {
+    let v: Vec<Shard> = []
+    let (sn, cs) = sin_cos32(o.direction)
+    let ox = o.origin[0].to_f32() * w
+    let oy = o.origin[1].to_f32() * h
+    let n = (std.f32.hypot(w, h) * 1.5 / cell).to_i64() + 3
+    let seed = std.num.max(o.seed, 0.0).to_u64() + 60
+    for j in 0..n * 4 + 1 {
+        for i in 0..n * 2 + 1 {
+            for part in 0..(if o.pattern == "triangles" || o.pattern == "glass" { 2i64 } else { 1i64 }) {
+                let at: Vec<(f32, f32)> = []
+                let (cx, cy) = (0.0f32, 0.0f32)
+                for q in corners_of(o.pattern, i - n, j - n * 2, part, cell, seed) { let x = ox + q.0 * cs - q.1 * sn; let y = oy + q.0 * sn + q.1 * cs; at.push((x, y)); cx += x; cy += y }
+                let k = at.len().to_f32()
+                let p = Shard { at: move at, cx: cx / k, cy: cy / k }
+                if p.cx > 0.0 - cell * 2.0 && p.cx < w + cell * 2.0 && p.cy > 0.0 - cell * 2.0 && p.cy < h + cell * 2.0 { v.push(move p) }
+            }
+        }
+    }
+    v
+}
+/// The corners of one cell, around the origin.
+fn corners_of(pattern: str, i: i64, j: i64, part: i64, cell: f32, seed: u64) -> Vec<(f32, f32)> {
+    let x = i.to_f32() * cell
+    if pattern == "bricks" {
+        let a = x + (if j % 2 == 0 { 0.0 } else { cell / 2.0 })
+        let b = j.to_f32() * cell / 2.0
+        return [(a, b), (a + cell, b), (a + cell, b + cell / 2.0), (a, b + cell / 2.0)]
+    }
+    if pattern == "hexagons" {
+        let r = cell / std.f32.sqrt(3.0)
+        let a = x + (if j % 2 == 0 { 0.0 } else { cell / 2.0 })
+        let b = j.to_f32() * r * 1.5
+        let half = cell / 2.0
+        return [(a, b - r), (a + half, b - r / 2.0), (a + half, b + r / 2.0), (a, b + r), (a - half, b + r / 2.0), (a - half, b - r / 2.0)]
+    }
+    if pattern == "triangles" {
+        let tall = cell * 0.8660254
+        let b = j.to_f32() * tall
+        let a = x + (if j % 2 == 0 { 0.0 } else { cell / 2.0 })
+        return if part == 0 { [(a, b + tall), (a + cell, b + tall), (a + cell / 2.0, b)] } else { [(a + cell / 2.0, b), (a + cell * 1.5, b), (a + cell, b + tall)] }
+    }
+    if pattern == "glass" {
+        // A grid with its corners knocked about, each cell cracked in two.
+        let (a, b, c, d) = (knocked(i, j, cell, seed), knocked(i + 1, j, cell, seed), knocked(i + 1, j + 1, cell, seed), knocked(i, j + 1, cell, seed))
+        if chance(seed, i, j, 3) < 0.5 { return if part == 0 { [a, b, c] } else { [a, c, d] } }
+        return if part == 0 { [a, b, d] } else { [b, c, d] }
+    }
+    let b = j.to_f32() * cell
+    [(x, b), (x + cell, b), (x + cell, b + cell), (x, b + cell)]
+}
+fn knocked(i: i64, j: i64, cell: f32, seed: u64) -> (f32, f32) { ((i.to_f32() + (chance(seed, i, j, 1) - 0.5) * 0.7) * cell, (j.to_f32() + (chance(seed, i, j, 2) - 0.5) * 0.7) * cell) }
+
+fn Sheet.shatter_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name != "shatter" { return false }
+    let d = Shatter {}
+    s.shatter(Shatter { time: o.num("time", d.time), pattern: o.text("pattern", d.pattern), repetitions: o.num("repetitions", d.repetitions), direction: o.num("direction", 0.0), origin: o.pair("origin", d.origin), center: o.pair("center", d.center), radius: o.num("radius", d.radius), depth: o.num("depth", d.depth), strength: o.num("strength", d.strength), rotationSpeed: o.num("rotationSpeed", d.rotationSpeed), randomness: o.num("randomness", d.randomness), viscosity: o.num("viscosity", d.viscosity), massVariance: o.num("massVariance", d.massVariance), gravity: o.num("gravity", d.gravity), seed: o.num("seed", 0.0), extrusionDepth: o.num("extrusionDepth", d.extrusionDepth) })
+    true
+}

@@ -1,0 +1,227 @@
+namespace blotion
+
+// Effects driven by noise. The masks, sizes and colours are measured from Remotion's output. The noise itself is
+// Blotion's own, so the pattern differs from Remotion's while its size and strength match.
+
+/// A repeatable number from 0 to 1.
+fn chance(seed: u64, a: i64, b: i64, c: i64) -> f32 {
+    let h = std.hash.wymix(seed ^ 0x9E37_79B9_7F4A_7C15, bits_of(a) ^ 0xD1B5_4A32_D192_ED03)
+    let g = std.hash.wymix(h ^ bits_of(b), 0xA076_1D64_78BD_642F)
+    let k = std.hash.wymix(g ^ bits_of(c), 0xE703_7ED1_A0B4_28DB)
+    (k >> 40).to_f32() / 16777216.0
+}
+/// Any whole number as bits, negative ones too.
+fn bits_of(x: i64) -> u64 { if x < 0 { (0 - x).to_u64() * 2 + 1 } else { x.to_u64() * 2 } }
+
+/// Smooth noise from -1 to 1, with a new value at every whole place.
+fn soft_noise(seed: u64, x: f32, y: f32) -> f32 {
+    let ix = std.f32.floor(x)
+    let iy = std.f32.floor(y)
+    let a = smoothstep(0.0, 1.0, x - ix)
+    let b = smoothstep(0.0, 1.0, y - iy)
+    let i = ix.to_i64()
+    let j = iy.to_i64()
+    let t = chance(seed, i, j, 0) * (1.0 - a) + chance(seed, i + 1, j, 0) * a
+    let u = chance(seed, i, j + 1, 0) * (1.0 - a) + chance(seed, i + 1, j + 1, 0) * a
+    (t * (1.0 - b) + u * b) * 2.0 - 1.0
+}
+/// Layers of it, each half the size and half as strong.
+fn layered_noise(seed: u64, x: f32, y: f32, layers: u64) -> f32 {
+    let sum = 0.0f32
+    let all = 0.0f32
+    let k = 1.0f32
+    let f = 1.0f32
+    for i in 0..layers { sum += soft_noise(seed + i, x * f, y * f) * k; all += k; k /= 2.0; f *= 2.0 }
+    sum / all
+}
+
+/// Slopes at whole places, blended: Ken Perlin's noise. `turns` is how many steps of `z` come round again, or 0 for never.
+fn slope_noise(seed: u64, x: f32, y: f32, z: f32, turns: i64) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let fz = std.f32.floor(z)
+    let (px, py, pz) = (x - fx, y - fy, z - fz)
+    let (a, b, c) = (fade5(px), fade5(py), fade5(pz))
+    let sum = 0.0f32
+    for i in 0..8u64 {
+        let ox = (i % 2).to_f32()
+        let oy = (i / 2 % 2).to_f32()
+        let oz = (i / 4).to_f32()
+        let k = (if ox > 0.0 { a } else { 1.0 - a }) * (if oy > 0.0 { b } else { 1.0 - b }) * (if oz > 0.0 { c } else { 1.0 - c })
+        if k <= 0.0 { continue }
+        let layer = fz.to_i64() + oz.to_i64()
+        if turns > 0 { layer = ((layer % turns) + turns) % turns }
+        let r = (chance(seed, fx.to_i64() + ox.to_i64(), fy.to_i64() + oy.to_i64(), layer) * 12.0).to_u64()
+        let s = if r % 2 == 0 { 1.0f32 } else { -1.0f32 }
+        let t = if r / 2 % 2 == 0 { 1.0f32 } else { -1.0f32 }
+        let (dx, dy, dz) = (px - ox, py - oy, pz - oz)
+        sum += k * (if r < 4 { dx * s + dy * t } else if r < 8 { dx * s + dz * t } else { dy * s + dz * t })
+    }
+    sum
+}
+fn fade5(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+/// `noiseDisplacement`: shakes a round part of the picture with noise.
+pub struct NoiseDisplacement { pub center: [f64; 2] = [0.5, 0.5], pub radius: f64 = 0.5, pub strength: f64 = 36.0, pub seed: f64 = 0.0, pub grainSize: f64 = 8.0, pub passes: f64 = 6.0, pub blur: f64 = 0.0, pub feather: f64 = 0.25, pub biasDirection: f64 = 0.0, pub biasAmount: f64 = 0.0 }
+pub fn Sheet.noise_displacement(mut s: Sheet, o: NoiseDisplacement) {
+    if s.noted("noiseDisplacement", "${o.center[0]} ${o.center[1]} ${o.radius} ${o.strength} ${o.seed} ${o.grainSize} ${o.passes} ${o.blur} ${o.feather} ${o.biasDirection} ${o.biasAmount}") { return }
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let r = o.radius.to_f32() * std.num.min(w, h)
+    let cx = o.center[0].to_f32() * w
+    let cy = o.center[1].to_f32() * h
+    let f = o.feather.to_f32() * r
+    let far = o.strength.to_f32()
+    let (sn, cs) = sin_cos32(o.biasDirection)
+    let bias = far * o.biasAmount.to_f32()
+    let grain = std.num.max(o.grainSize, 0.01).to_f32()
+    let n = std.num.clamp(o.passes, 1.0, 12.0).to_u64()
+    // A seed can have a fraction, so its bits count and not its size.
+    let seed = std.hash.wyhash(std.bytes.of_str("${o.seed}").view_of(), 11)
+    let soft = s.copy_of()
+    if o.blur > 0.0 { soft.smear(o.blur, true, true) }
+    let blurs = o.blur > 0.0
+    s.shade { from, x, y, p => {
+        let d = std.f32.hypot(x - cx, y - cy)
+        if d >= r { p } else {
+            let m = if f > 0.0 { smoothstep(0.0, f, r - d) } else { 1.0 }
+            let dx = (soft_noise(seed, x / grain, y / grain) * far + cs * bias) * m
+            let dy = (soft_noise(seed + 77, x / grain, y / grain) * far + sn * bias) * m
+            let sum = Px {}
+            let all = 0.0f32
+            for i in 0..n {
+                // Later looks count less.
+                let t = if n > 1 { i.to_f32() / (n - 1).to_f32() } else { 1.0 }
+                let k = 1.0 - 0.6 * t
+                let u = (x + dx * t) / w
+                let v = (y + dy * t) / h
+                let c = from.at(u, v)
+                sum = sum.add((if blurs { c.mix(soft.at(u, v), m) } else { c }).scale(k))
+                all += k
+            }
+            sum.scale(1.0 / all)
+        }
+    } }
+}
+
+/// `turbulentDisplace`: bends the picture with slow, rolling noise.
+pub struct TurbulentDisplace { pub displacement: str = "turbulent", pub amount: f64 = 50.0, pub size: f64 = 100.0, pub offset: [f64; 2] = [0.5, 0.5], pub complexity: f64 = 1.0, pub evolution: f64 = 0.0, pub cycleEvolution: bool = false, pub cycle: f64 = 1.0, pub seed: f64 = 0.0, pub pinning: str = "all" }
+/// What the noise needs to know: its seed, the place it starts, its size, how many layers, how much each next one counts, how far it has evolved and when that repeats.
+struct Rolling { seed: u64, ox: f32, oy: f32, size: f32, layers: f32, less: f32, z: f32, turns: i64 }
+pub fn Sheet.turbulent_displace(mut s: Sheet, o: TurbulentDisplace) {
+    if s.noted("turbulentDisplace", "${o.displacement} ${o.amount} ${o.size} ${o.offset[0]} ${o.offset[1]} ${o.complexity} ${o.evolution} ${o.cycleEvolution} ${o.cycle} ${o.seed} ${o.pinning}") { return }
+    if o.amount == 0.0 { return }
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let smoother = o.displacement.ends_with("-smoother")
+    let kind = o.displacement.replace("-smoother", "")
+    let r = Rolling { seed: std.num.max(o.seed, 0.0).to_u64(), ox: o.offset[0].to_f32() * w, oy: o.offset[1].to_f32() * h, size: std.num.max(o.size, 1.0).to_f32(), layers: std.num.clamp(o.complexity, 1.0, 10.0).to_f32(), less: if smoother { 0.35 } else { 0.5 }, z: (o.evolution / 360.0).to_f32(), turns: if o.cycleEvolution { std.num.max(o.cycle, 1.0).to_i64() } else { 0 } }
+    let k = o.amount.to_f32() * 0.68
+    let locked = o.pinning.ends_with("-locked")
+    let pin = o.pinning.replace("-locked", "")
+    let edge = std.num.min(w, h) * (if locked { 0.25 } else { 0.1 })
+    let left = pin == "all" || pin == "vertical" || pin == "left"
+    let right = pin == "all" || pin == "vertical" || pin == "right"
+    let top = pin == "all" || pin == "horizontal" || pin == "top"
+    let bottom = pin == "all" || pin == "horizontal" || pin == "bottom"
+    let sloped = kind == "bulge" || kind == "twist"
+    s.shade { from, x, y, _ => {
+        // Pinned edges hold the picture still, and let go a little further in.
+        let near = edge
+        if left { near = std.num.min(near, x) }
+        if right { near = std.num.min(near, w - x) }
+        if top { near = std.num.min(near, y) }
+        if bottom { near = std.num.min(near, h - y) }
+        let m = k * near / edge
+        let (dx, dy) = if sloped {
+            // Along the slope of the noise, or across it.
+            let e = r.size * 0.02
+            let gx = (r.at(x + e, y, 0) - r.at(x - e, y, 0)) / 0.04 * 0.15
+            let gy = (r.at(x, y + e, 0) - r.at(x, y - e, 0)) / 0.04 * 0.15
+            if kind == "bulge" { (gx, gy) } else { (0.0 - gy, gx) }
+        } else {
+            let a = if kind == "vertical" { 0.0f32 } else { r.at(x, y, 0) }
+            (a, if kind == "horizontal" { 0.0f32 } else if kind == "cross" { a } else { r.at(x, y, 5000) })
+        }
+        let u = (x + dx * m) / w
+        let v = (y + dy * m) / h
+        if locked { from.at(u, v) } else { from.inside(u, v) }
+    } }
+}
+fn Rolling.at(r: Rolling, x: f32, y: f32, other: u64) -> f32 {
+    let sum = 0.0f32
+    let all = 0.0f32
+    let k = 1.0f32
+    let f = 1.0f32 / r.size
+    let left = r.layers
+    let i: u64 = 0
+    while left > 0.0 {
+        // A part of a layer comes in gently.
+        let part = k * std.num.min(left, 1.0)
+        sum += slope_noise(r.seed * 131 + other + i, (x - r.ox) * f, (y - r.oy) * f, r.z, r.turns) * part
+        all += part
+        k *= r.less
+        f *= 2.0
+        left -= 1.0
+        i += 1
+    }
+    sum / all
+}
+
+/// `roughenEdges`: frays the outline of what's on a see-through picture.
+pub struct RoughenEdges { pub amount: f64 = 1.0, pub border: f64 = 26.5, pub scale: f64 = 0.07, pub seed: f64 = 231.2 }
+pub fn Sheet.roughen_edges(mut s: Sheet, o: RoughenEdges) {
+    if s.noted("roughenEdges", "${o.amount} ${o.border} ${o.scale} ${o.seed}") { return }
+    if o.amount <= 0.0 || o.border <= 0.0 { return }
+    // A blur as wide as the border says where an edge is close enough to matter.
+    let close = s.copy_of()
+    close.smear(o.border, true, true)
+    let far = (o.border * o.amount).to_f32() * 0.9
+    let cell = std.num.max(o.scale, 0.001).to_f32() * 38.0
+    let seed = std.hash.wyhash(std.bytes.of_str("${o.seed}").view_of(), 23)
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { from, x, y, p => {
+        let c = close.get(x.to_i64(), y.to_i64()).a
+        if c <= 0.004 || c >= 0.996 { p } else {
+            let dx = layered_noise(seed, x / cell, y / cell, 3) * far
+            let dy = layered_noise(seed + 901, x / cell, y / cell, 3) * far
+            from.inside((x + dx) / w, (y + dy) / h)
+        }
+    } }
+}
+
+/// `filmBurn`: holes with charred rims and glowing edges eat into the picture.
+pub struct FilmBurn { pub progress: f64 = 0.0, pub center: [f64; 2] = [0.5, 0.5], pub seed: f64 = 0.0 }
+pub fn Sheet.film_burn(mut s: Sheet, o: FilmBurn) {
+    if s.noted("filmBurn", "${o.progress} ${o.center[0]} ${o.center[1]} ${o.seed}") { return }
+    if o.progress <= 0.0 { return }
+    if o.progress >= 1.0 { s.clear(); return }
+    let p = o.progress.to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let cx = o.center[0].to_f32() * w
+    let cy = o.center[1].to_f32() * h
+    let far = std.f32.hypot(std.num.max(cx, w - cx), std.num.max(cy, h - cy))
+    let cell = std.num.min(w, h) * 0.17
+    let seed = std.num.max(o.seed, 0.0).to_u64() * 977 + 5
+    s.shade { _, x, y, c => {
+        // How much longer this place has. The middle goes first.
+        let left = 0.345 + 0.155 * std.f32.hypot(x - cx, y - cy) / far + 0.28 * layered_noise(seed, x / cell, y / cell, 4) - p
+        if left <= 0.0 { Px {} } else {
+            let char_ = 0.145 + 0.855 * smoothstep(0.1, 0.3, left)
+            let there = smoothstep(0.02, 0.105, left)
+            let heat = 0.415 * (1.0 - smoothstep(0.03, 0.105, left)) * c.a
+            Px { r: c.r * char_ * there + heat * 0.9, g: c.g * char_ * there + heat * 0.42, b: c.b * char_ * there, a: c.a * there + heat }.held()
+        }
+    } }
+}
+
+fn Sheet.rough_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "noise-displacement" { let d = NoiseDisplacement {}; s.noise_displacement(NoiseDisplacement { center: o.pair("center", d.center), radius: o.num("radius", d.radius), strength: o.num("strength", d.strength), seed: o.num("seed", 0.0), grainSize: o.num("grainSize", d.grainSize), passes: o.num("passes", d.passes), blur: o.num("blur", 0.0), feather: o.num("feather", d.feather), biasDirection: o.num("biasDirection", 0.0), biasAmount: o.num("biasAmount", 0.0) }) }
+    else if name == "turbulent-displace" { let d = TurbulentDisplace {}; s.turbulent_displace(TurbulentDisplace { displacement: o.text("displacement", d.displacement), amount: o.num("amount", d.amount), size: o.num("size", d.size), offset: o.pair("offset", d.offset), complexity: o.num("complexity", 1.0), evolution: o.num("evolution", 0.0), cycleEvolution: o.on("cycleEvolution", false), cycle: o.num("cycle", 1.0), seed: o.num("seed", 0.0), pinning: o.text("pinning", d.pinning) }) }
+    else if name == "roughen-edges" { let d = RoughenEdges {}; s.roughen_edges(RoughenEdges { amount: o.num("amount", d.amount), border: o.num("border", d.border), scale: o.num("scale", d.scale), seed: o.num("seed", d.seed) }) }
+    else if name == "film-burn" { let d = FilmBurn {}; s.film_burn(FilmBurn { progress: o.num("progress", d.progress), center: o.pair("center", d.center), seed: o.num("seed", d.seed) }) }
+    else { return false }
+    true
+}

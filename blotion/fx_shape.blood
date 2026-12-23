@@ -1,6 +1,320 @@
 namespace blotion
 
-// Effects that move pixels, blur them, bend the picture into a shape or break it up.
+// Effects that move pixels, blur them, bend the picture into a shape or break it up. This file moves them, and hands the
+// rest on to `fx_blur`, `fx_lens`, `fx_edge`, `fx_wipe`, `fx_solid`, `fx_rough`,
+// `fx_weather` and `fx_shatter`.
+// Remotion's shaders count upwards from the bottom, which shows in which way some of these turn. That's copied here.
 
-/// `mirror` and the others come here.
-fn Sheet.shape_effect(mut s: Sheet, name: str, o: Options) -> bool { let _ = s.w; let _ = o; let _ = name; false }
+/// Fills every pixel from somewhere else: `how` gets the middle of a pixel and says where to look, both in pixels from the
+/// top left. Outside the picture there's nothing.
+fn Sheet.pull(mut s: Sheet, how: (f32, f32) -> (f32, f32)) {
+    let w = s.w
+    let h = s.h
+    let from = Sheet { w, h, px: s.px.clone(), plan: false, mark: 0 }
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = how(x.to_f32() + 0.5, y.to_f32() + 0.5)
+            s.put((y * w + x) * 4, from.inside(u / fw, v / fh))
+        }
+    }
+}
+
+/// The nearest pixel to a place in pixels, with edges that go on for ever.
+fn Sheet.near(s: Sheet, x: f32, y: f32) -> Px {
+    let mx = (s.w - 1).to_f32()
+    let my = (s.h - 1).to_f32()
+    let cx = std.num.clamp(std.f32.floor(x), 0.0, mx)
+    let cy = std.num.clamp(std.f32.floor(y), 0.0, my)
+    s.get(cx.to_i64(), cy.to_i64())
+}
+
+fn sin_cos32(degrees: f64) -> (f32, f32) { let (s, c) = std.f64.sin_cos(degrees * PI / 180.0); (s.to_f32(), c.to_f32()) }
+fn tan_of(degrees: f64) -> f32 { let (s, c) = std.f64.sin_cos(degrees * PI / 180.0); (s / c).to_f32() }
+fn modulo(x: f32, n: f32) -> f32 { x - std.f32.floor(x / n) * n }
+/// A repeatable number from 0 to 1 for a place. The usual one-line shader hash.
+fn hash21(x: f32, y: f32) -> f32 { let v = std.f64.sin(x.to_f64() * 12.9898 + y.to_f64() * 78.233) * 43758.5453; (v - std.f64.floor(v)).to_f32() }
+
+/// `barrelDistortion`: bends the picture like an old screen. `amount` runs from 0 to 1.
+pub struct BarrelDistortion { pub amount: f64 = 0.25 }
+pub fn Sheet.barrel_distortion(mut s: Sheet, o: BarrelDistortion) {
+    if s.noted("barrelDistortion", "${o.amount}") { return }
+    let k = o.amount.to_f32()
+    let hw = s.w.to_f32() / 2.0
+    let hh = s.h.to_f32() / 2.0
+    s.pull { x, y => { let nx = x / hw - 1.0; let ny = y / hh - 1.0; (hw + hw * nx * (1.0 + k * ny * ny), hh + hh * ny * (1.0 + k * nx * nx)) } }
+}
+
+/// `chromaticAberration`: pulls red and blue apart by `amount` pixels each way.
+pub struct ChromaticAberration { pub amount: f64 = 8.0, pub angle: f64 = 0.0 }
+pub fn Sheet.chromatic_aberration(mut s: Sheet, o: ChromaticAberration) {
+    if s.noted("chromaticAberration", "${o.amount} ${o.angle}") { return }
+    let (sn, cs) = sin_cos32(o.angle)
+    let dx = cs * o.amount.to_f32()
+    let dy = 0.0 - sn * o.amount.to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { from, x, y, p => Px { r: from.at((x - dx) / w, (y - dy) / h).r, g: p.g, b: from.at((x + dx) / w, (y + dy) / h).b, a: p.a } }
+}
+
+/// `cornerPin`: puts the picture's four corners somewhere else, from 0 to 1 across and down.
+pub struct CornerPin { pub topLeft: [f64; 2] = [0.0, 0.0], pub topRight: [f64; 2] = [1.0, 0.0], pub bottomRight: [f64; 2] = [1.0, 1.0], pub bottomLeft: [f64; 2] = [0.0, 1.0] }
+pub fn Sheet.corner_pin(mut s: Sheet, o: CornerPin) {
+    if s.noted("cornerPin", "${o.topLeft[0]} ${o.topLeft[1]} ${o.topRight[0]} ${o.topRight[1]} ${o.bottomRight[0]} ${o.bottomRight[1]} ${o.bottomLeft[0]} ${o.bottomLeft[1]}") { return }
+    let (p, q, r, t) = (o.topLeft, o.topRight, o.bottomRight, o.bottomLeft)
+    // The projection from the unit square to the four corners, and then its inverse.
+    let sx = p[0] - q[0] + r[0] - t[0]
+    let sy = p[1] - q[1] + r[1] - t[1]
+    let (ax, ay, bx, by) = (q[0] - r[0], q[1] - r[1], t[0] - r[0], t[1] - r[1])
+    let det = ax * by - bx * ay
+    if det == 0.0 { return }
+    let g = (sx * by - bx * sy) / det
+    let k = (ax * sy - sx * ay) / det
+    let (a, b, c) = (q[0] - p[0] + g * q[0], t[0] - p[0] + k * t[0], p[0])
+    let (d, e, f) = (q[1] - p[1] + g * q[1], t[1] - p[1] + k * t[1], p[1])
+    let n: [f32; 9] = [0.0f32; 9]
+    let v: [f64; 9] = [e - f * k, c * k - b, b * f - c * e, f * g - d, a - c * g, c * d - a * f, d * k - e * g, b * g - a * k, a * e - b * d]
+    for i in 0..9u64 { n[i] = v[i].to_f32() }
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.pull { x, y => {
+        let u = x / w
+        let v = y / h
+        let z = n[6] * u + n[7] * v + n[8]
+        if z == 0.0 { (-9.0f32, -9.0f32) } else { ((n[0] * u + n[1] * v + n[2]) / z * w, (n[3] * u + n[4] * v + n[5]) / z * h) }
+    } }
+}
+
+/// `fisheye`: a very wide lens. `fieldOfView` is in radians.
+pub struct Fisheye { pub fieldOfView: f64 = 2.5, pub center: [f64; 2] = [0.5, 0.5], pub radius: f64 = 1.0, pub zoom: f64 = 1.0 }
+pub fn Sheet.fisheye(mut s: Sheet, o: Fisheye) {
+    if s.noted("fisheye", "${o.fieldOfView} ${o.center[0]} ${o.center[1]} ${o.radius} ${o.zoom}") { return }
+    let half = (std.num.min(o.fieldOfView, 3.1415) / 2.0).to_f32()
+    let r = o.radius.to_f32() * s.h.to_f32()
+    let zoom = o.zoom.to_f32()
+    let cx = o.center[0].to_f32() * s.w.to_f32()
+    let cy = o.center[1].to_f32() * s.h.to_f32()
+    let far = std.f32.tan(half)
+    s.pull { x, y => {
+        let d = std.f32.hypot(x - cx, y - cy)
+        let k = if d >= r { 1.0f32 } else if half <= 0.0 || d <= 0.0 { 1.0 / zoom } else { std.f32.tan(d / r * half) / far * r / d / zoom }
+        (cx + (x - cx) * k, cy + (y - cy) * k)
+    } }
+}
+
+/// `magnify`: enlarges a round or square area like a magnifying glass.
+pub struct Magnify { pub shape: str = "circle", pub center: [f64; 2] = [0.5, 0.5], pub magnification: f64 = 200.0, pub link: str = "none", pub size: f64 = 100.0, pub feather: f64 = 0.0, pub opacity: f64 = 1.0, pub scaling: str = "standard", pub blendingMode: str = "normal" }
+pub fn Sheet.magnify(mut s: Sheet, o: Magnify) {
+    if s.noted("magnify", "${o.shape} ${o.center[0]} ${o.center[1]} ${o.magnification} ${o.link} ${o.size} ${o.feather} ${o.opacity} ${o.scaling} ${o.blendingMode}") { return }
+    let k = (o.magnification / 100.0).to_f32()
+    let size = o.size.to_f32() * (if o.link == "none" { 1.0 } else { k })
+    let soft = o.feather.to_f32() * (if o.link == "size-and-feather" { k } else { 1.0 })
+    let cx = o.center[0].to_f32() * s.w.to_f32()
+    let cy = o.center[1].to_f32() * s.h.to_f32()
+    let op = o.opacity.to_f32()
+    let round = o.shape != "square"
+    let alone = o.blendingMode == "none"
+    let how: u8 = if o.scaling == "soft" { 1 } else if o.scaling == "scatter" { 2 } else { 0 }
+    s.shade { from, x, y, p => {
+        let dx = x - cx
+        let dy = y - cy
+        let d = size - (if round { std.f32.hypot(dx, dy) } else { std.num.max(std.f32.abs(dx), std.f32.abs(dy)) })
+        let m = op * (if size <= 0.0 { 0.0 } else if soft > 0.0 { smoothstep(0.0, soft, d) } else { sat(d + 0.5) })
+        if m <= 0.0 { if alone { Px {} } else { p } } else {
+            let u = cx + dx / k
+            let v = cy + dy / k
+            let c = if how == 1 { from.cubic(u, v) } else if how == 2 { from.scattered(u, v, x, y) } else { from.near(u, v) }
+            if alone { c.scale(m) } else { p.mix(c, m) }
+        }
+    } }
+}
+
+/// The nearest pixel's middle, shaken by up to a third of a pixel. Remotion's jitter is its own, so this one differs.
+fn Sheet.scattered(s: Sheet, u: f32, v: f32, x: f32, y: f32) -> Px {
+    let a = (hash21(x, y) - 0.5) * 0.7 + 0.5
+    let b = (hash21(x + 19.19, y + 7.73) - 0.5) * 0.7 + 0.5
+    s.at((std.f32.floor(u) + a) / s.w.to_f32(), (std.f32.floor(v) + b) / s.h.to_f32())
+}
+/// The picture at a place in pixels, with Catmull-Rom weights.
+fn Sheet.cubic(s: Sheet, x: f32, y: f32) -> Px {
+    let ix = std.f32.floor(x - 0.5)
+    let iy = std.f32.floor(y - 0.5)
+    let a = catmull(x - 0.5 - ix)
+    let b = catmull(y - 0.5 - iy)
+    let o = Px {}
+    for j in 0..4u64 { for i in 0..4u64 { o = o.add(s.near(ix + i.to_f32() - 1.0 + 0.5, iy + j.to_f32() - 1.0 + 0.5).scale(a[i] * b[j])) } }
+    Px { r: sat(o.r), g: sat(o.g), b: sat(o.b), a: sat(o.a) }
+}
+fn catmull(t: f32) -> [f32; 4] { [((2.0 - t) * t - 1.0) * t / 2.0, ((3.0 * t - 5.0) * t * t + 2.0) / 2.0, ((4.0 - 3.0 * t) * t + 1.0) * t / 2.0, (t - 1.0) * t * t / 2.0] }
+
+/// `mirror`: one side of the picture shown on both.
+pub struct Mirror { pub direction: str = "horizontal", pub position: f64 = 0.5, pub invert: bool = false }
+pub fn Sheet.mirror(mut s: Sheet, o: Mirror) {
+    if s.noted("mirror", "${o.direction} ${o.position} ${o.invert}") { return }
+    let down = o.direction == "vertical"
+    let at = o.position.to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { from, x, y, p => {
+        let u = if down { 1.0 - y / h } else { x / w }
+        if (u > at) == o.invert { p } else if down { from.at(x / w, 1.0 - (2.0 * at - u)) } else { from.at(2.0 * at - u, y / h) }
+    } }
+}
+
+/// `pattern`: a small copy of the picture, over and over.
+pub struct Pattern { pub scale: f64 = 0.1, pub cropLeft: f64 = 0.0, pub cropTop: f64 = 0.0, pub cropRight: f64 = 0.0, pub cropBottom: f64 = 0.0, pub gapX: f64 = 0.0, pub gapY: f64 = 0.0, pub offsetU: f64 = 0.0, pub offsetV: f64 = 0.0, pub rowOffset: f64 = 0.0, pub rowOffsetEvery: f64 = 0.0, pub columnOffset: f64 = 0.0, pub columnOffsetEvery: f64 = 0.0, pub origin: [f64; 2] = [0.0, 0.0], pub wrap: bool = true }
+pub fn Sheet.pattern(mut s: Sheet, o: Pattern) {
+    if s.noted("pattern", "${o.scale} ${o.cropLeft} ${o.cropTop} ${o.cropRight} ${o.cropBottom} ${o.gapX} ${o.gapY} ${o.offsetU} ${o.offsetV} ${o.rowOffset} ${o.rowOffsetEvery} ${o.columnOffset} ${o.columnOffsetEvery} ${o.origin[0]} ${o.origin[1]} ${o.wrap}") { return }
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let k = o.scale.to_f32()
+    let (left, top) = (o.cropLeft.to_f32(), o.cropTop.to_f32())
+    let tw = (w - left - o.cropRight.to_f32()) * k
+    let th = (h - top - o.cropBottom.to_f32()) * k
+    if tw <= 0.0 || th <= 0.0 { s.shade { _, _, _, _ => Px {} }; return }
+    let pw = tw + o.gapX.to_f32()
+    let ph = th + o.gapY.to_f32()
+    let ox = (o.origin[0] + o.offsetU).to_f32() * w
+    let oy = (o.origin[1] + o.offsetV).to_f32() * h
+    let (ro, re, co, ce) = (o.rowOffset.to_f32(), o.rowOffsetEvery.to_f32(), o.columnOffset.to_f32(), o.columnOffsetEvery.to_f32())
+    // Columns that slide can bring a tile in from rows away. Look at every row that could reach.
+    let most = std.f32.abs(co) * (if ce > 0.0 { ce } else { std.f32.ceil((std.num.max(w, h) * 2.0 + std.f32.abs(ro) * h / ph) / pw) + 1.0 })
+    let all = if co == 0.0 { 0.0f32 } else { std.f32.ceil(most / ph) + 1.0 }
+    // Tiny tiles that slide far would take for ever, so then only look around the likeliest row.
+    let many = all > 64.0
+    let reach: i64 = if many { 64 } else { all.to_i64() }
+    s.pull { x, y => {
+        let dx = x - ox
+        let dy = y - oy
+        let near = std.f32.floor(dx / pw)
+        let base = std.f32.floor((if many { dy - co * (if ce > 0.0 { modulo(near, ce) } else { near }) } else { dy }) / ph)
+        let found = (-9.0f32, -9.0f32)
+        for i in 0..2 * reach + 1 {
+            let row = base + (i - reach).to_f32()
+            let gx = dx - ro * (if re > 0.0 { modulo(row, re) } else { row })
+            let col = std.f32.floor(gx / pw)
+            let gy = dy - row * ph - co * (if ce > 0.0 { modulo(col, ce) } else { col })
+            let lx = gx - col * pw
+            // Where two tiles meet in one place, the one from the row above shows.
+            if gy >= 0.0 && gy < th && lx < tw && (o.wrap || (col >= 0.0 && row >= 0.0)) { found = (left + lx / k, top + gy / k); break }
+        }
+        found
+    } }
+}
+
+/// `pixelate`: blocks of one colour.
+pub struct Pixelate { pub blockSize: f64 = 20.0 }
+pub fn Sheet.pixelate(mut s: Sheet, o: Pixelate) {
+    if s.noted("pixelate", "${o.blockSize}") { return }
+    let b = std.num.max(o.blockSize, 1.0).to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    // The blocks start at the bottom left.
+    s.shade { from, x, y, _ => from.at((std.f32.floor(x / b) + 0.5) * b / w, 1.0 - (std.f32.floor((h - y) / b) + 0.5) * b / h) }
+}
+
+/// `scale`: larger or smaller about the middle.
+pub struct Scale { pub scale: f64 = 1.0, pub horizontal: bool = true, pub vertical: bool = true }
+pub fn Sheet.scale(mut s: Sheet, o: Scale) {
+    if s.noted("scale", "${o.scale} ${o.horizontal} ${o.vertical}") { return }
+    let kx = if o.horizontal { o.scale.to_f32() } else { 1.0 }
+    let ky = if o.vertical { o.scale.to_f32() } else { 1.0 }
+    let cx = s.w.to_f32() / 2.0
+    let cy = s.h.to_f32() / 2.0
+    s.pull { x, y => (cx + (x - cx) / kx, cy + (y - cy) / ky) }
+}
+
+/// `skew`: leans the picture, in degrees.
+pub struct Skew { pub x: f64 = 20.0, pub y: f64 = 0.0, pub origin: [f64; 2] = [0.5, 0.5] }
+pub fn Sheet.skew(mut s: Sheet, o: Skew) {
+    if s.noted("skew", "${o.x} ${o.y} ${o.origin[0]} ${o.origin[1]}") { return }
+    let tx = tan_of(o.x)
+    let ty = tan_of(o.y)
+    let cx = o.origin[0].to_f32() * s.w.to_f32()
+    let cy = o.origin[1].to_f32() * s.h.to_f32()
+    s.pull { x, y => { let v = y - cy + ty * (x - cx); (x + tx * v, cy + v) } }
+}
+
+/// `tile`: repeats the part of the picture that isn't see-through, every other copy mirrored.
+pub struct Tile { pub horizontal: bool = true, pub vertical: bool = true }
+pub fn Sheet.tile(mut s: Sheet, o: Tile) {
+    if s.noted("tile", "${o.horizontal} ${o.vertical}") { return }
+    let (x0, y0, x1, y1) = s.filled()
+    if x1 <= x0 { return }
+    s.pull { x, y => (fold(x, x0, x1, o.horizontal), fold(y, y0, y1, o.vertical)) }
+}
+/// Where `x` lands in the stretch from `a` to `b`, going back and forth.
+fn fold(x: f32, a: f32, b: f32, on: bool) -> f32 {
+    if !on { return if x < a || x > b { -9.0 } else { x } }
+    let t = modulo((x - a) / (b - a), 2.0)
+    a + (if t > 1.0 { 2.0 - t } else { t }) * (b - a)
+}
+/// The box around everything that isn't fully see-through: left, top, right, bottom. A side with no solid pixel gives up one.
+fn Sheet.filled(s: Sheet) -> (f32, f32, f32, f32) {
+    let cols: Vec<u8> = Vec.filled<u8>(s.w, 0u8)
+    let rows: Vec<u8> = Vec.filled<u8>(s.h, 0u8)
+    for y in 0..s.h {
+        for x in 0..s.w { let a = s.px[(y * s.w + x) * 4 + 3]; cols[x] = std.num.max(cols[x], a); rows[y] = std.num.max(rows[y], a) }
+    }
+    let (x0, x1) = ends(cols.view_of())
+    let (y0, y1) = ends(rows.view_of())
+    (x0, y0, x1, y1)
+}
+fn ends(a: [u8]) -> (f32, f32) {
+    let lo: u64 = 0
+    let hi = a.len
+    while lo < hi && a[lo] == 0 { lo += 1 }
+    while hi > lo && a[hi - 1] == 0 { hi -= 1 }
+    if hi > lo + 2 && a[lo] < 255 { lo += 1 }
+    if hi > lo + 2 && a[hi - 1] < 255 { hi -= 1 }
+    (lo.to_f32(), hi.to_f32())
+}
+
+/// `uvTranslate`: moves the picture by parts of its own size.
+pub struct UvTranslate { pub u: f64 = 0.0, pub v: f64 = 0.0 }
+pub fn Sheet.uv_translate(mut s: Sheet, o: UvTranslate) {
+    if s.noted("uvTranslate", "${o.u} ${o.v}") { return }
+    let dx = o.u.to_f32() * s.w.to_f32()
+    let dy = o.v.to_f32() * s.h.to_f32()
+    s.pull { x, y => (x - dx, y - dy) }
+}
+
+/// `xyTranslate`: moves the picture by pixels.
+pub struct XyTranslate { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+pub fn Sheet.xy_translate(mut s: Sheet, o: XyTranslate) {
+    if s.noted("xyTranslate", "${o.x} ${o.y}") { return }
+    let dx = o.x.to_f32()
+    let dy = o.y.to_f32()
+    s.pull { x, y => (x - dx, y - dy) }
+}
+
+/// `wave`: a sine wave through the picture. `phase` is in radians.
+pub struct Wave { pub phase: f64 = 0.0, pub direction: str = "horizontal", pub amplitude: f64 = 60.0, pub wavelength: f64 = 240.0 }
+pub fn Sheet.wave(mut s: Sheet, o: Wave) {
+    if s.noted("wave", "${o.phase} ${o.direction} ${o.amplitude} ${o.wavelength}") { return }
+    let k = (2.0 * PI / o.wavelength).to_f32()
+    let a = o.amplitude.to_f32()
+    let p = o.phase.to_f32()
+    let h = s.h.to_f32()
+    if o.direction == "vertical" { s.pull { x, y => (x - a * std.f32.sin((h - y) * k + p), y) } } else { s.pull { x, y => (x, y + a * std.f32.sin(x * k + p)) } }
+}
+
+fn Sheet.shape_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "barrel-distortion" { let d = BarrelDistortion {}; s.barrel_distortion(BarrelDistortion { amount: o.num("amount", d.amount) }) }
+    else if name == "chromatic-aberration" { let d = ChromaticAberration {}; s.chromatic_aberration(ChromaticAberration { amount: o.num("amount", d.amount), angle: o.num("angle", d.angle) }) }
+    else if name == "corner-pin" { let d = CornerPin {}; s.corner_pin(CornerPin { topLeft: o.pair("topLeft", d.topLeft), topRight: o.pair("topRight", d.topRight), bottomRight: o.pair("bottomRight", d.bottomRight), bottomLeft: o.pair("bottomLeft", d.bottomLeft) }) }
+    else if name == "fisheye" { let d = Fisheye {}; s.fisheye(Fisheye { fieldOfView: o.num("fieldOfView", d.fieldOfView), center: o.pair("center", d.center), radius: o.num("radius", d.radius), zoom: o.num("zoom", d.zoom) }) }
+    else if name == "magnify" { let d = Magnify {}; s.magnify(Magnify { shape: o.text("shape", d.shape), center: o.pair("center", d.center), magnification: o.num("magnification", d.magnification), link: o.text("link", d.link), size: o.num("size", d.size), feather: o.num("feather", d.feather), opacity: o.num("opacity", d.opacity), scaling: o.text("scaling", d.scaling), blendingMode: o.text("blendingMode", d.blendingMode) }) }
+    else if name == "mirror" { let d = Mirror {}; s.mirror(Mirror { direction: o.text("direction", d.direction), position: o.num("position", d.position), invert: o.on("invert", d.invert) }) }
+    else if name == "pattern" { let d = Pattern {}; s.pattern(Pattern { scale: o.num("scale", d.scale), cropLeft: o.num("cropLeft", 0.0), cropTop: o.num("cropTop", 0.0), cropRight: o.num("cropRight", 0.0), cropBottom: o.num("cropBottom", 0.0), gapX: o.num("gapX", 0.0), gapY: o.num("gapY", 0.0), offsetU: o.num("offsetU", 0.0), offsetV: o.num("offsetV", 0.0), rowOffset: o.num("rowOffset", 0.0), rowOffsetEvery: o.num("rowOffsetEvery", 0.0), columnOffset: o.num("columnOffset", 0.0), columnOffsetEvery: o.num("columnOffsetEvery", 0.0), origin: o.pair("origin", d.origin), wrap: o.on("wrap", d.wrap) }) }
+    else if name == "pixelate" { let d = Pixelate {}; s.pixelate(Pixelate { blockSize: o.num("blockSize", d.blockSize) }) }
+    else if name == "scale" { let d = Scale {}; s.scale(Scale { scale: o.num("scale", d.scale), horizontal: o.on("horizontal", true), vertical: o.on("vertical", true) }) }
+    else if name == "skew" { let d = Skew {}; s.skew(Skew { x: o.num("x", d.x), y: o.num("y", d.y), origin: o.pair("origin", d.origin) }) }
+    else if name == "tile" { s.tile(Tile { horizontal: o.on("horizontal", true), vertical: o.on("vertical", true) }) }
+    else if name == "uv-translate" { s.uv_translate(UvTranslate { u: o.num("u", 0.0), v: o.num("v", 0.0) }) }
+    else if name == "xy-translate" { s.xy_translate(XyTranslate { x: o.num("x", 0.0), y: o.num("y", 0.0) }) }
+    else if name == "wave" { let d = Wave {}; s.wave(Wave { phase: o.num("phase", d.phase), direction: o.text("direction", d.direction), amplitude: o.num("amplitude", d.amplitude), wavelength: o.num("wavelength", d.wavelength) }) }
+    else { return s.blur_effect(name, o) || s.edge_effect(name, o) || s.wipe_effect(name, o) || s.solid_effect(name, o) || s.rough_effect(name, o) || s.weather_effect(name, o) }
+    true
+}
