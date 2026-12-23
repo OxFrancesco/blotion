@@ -1,0 +1,124 @@
+namespace blotion
+
+// The effects a Lottie layer can carry. The numbers are the format's own, and the maths is that of the SVG filters lottie-web
+// builds for them (https://github.com/airbnb/lottie-web, MIT).
+
+fn LotFx.at(x: LotFx, i: u64, t: f64) -> f64 { if i < x.v.len() { x.v[i].one(t) } else { 0.0 } }
+fn LotFx.rgb(x: LotFx, i: u64, t: f64) -> [f64; 3] { if i < x.v.len() { [x.v[i].at(t, 0), x.v[i].at(t, 1), x.v[i].at(t, 2)] } else { [0.0, 0.0, 0.0] } }
+
+/// The transform effect, which comes before the layer's own.
+fn LotFx.moved(x: LotFx, t: f64) -> Matrix {
+    if x.v.len() < 8 { return Matrix {} }
+    let tall = x.at(3, t)
+    let wide = if x.at(2, t) == 1.0 { tall } else { x.at(4, t) }
+    LotMat {}.shift(0.0 - x.v[0].at(t, 0), 0.0 - x.v[0].at(t, 1), 0.0).scale(wide / 100.0, tall / 100.0, 1.0).turn(x.at(7, t)).skew(x.at(5, t), x.at(6, t) + 90.0).shift(x.v[1].at(t, 0), x.v[1].at(t, 1), 0.0).flat()
+}
+
+fn lot_linear(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+fn lot_unlinear(x: f64) -> f64 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 } }
+
+fn Lottie.filter(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, t: f64, m: Matrix) {
+    let k = lot_scale(m)
+    for x in y.fx {
+        if x.kind == 29 {
+            let s = x.at(0, t) * 0.3 * k
+            let way = x.at(1, t)
+            g.lot_blur(if way == 3.0 { 0.0 } else { s }, if way == 2.0 { 0.0 } else { s })
+        } else if x.kind == 25 { l.drop_shadow(mut g, mut p, y, x, t, m) }
+        else if x.kind == 20 || x.kind == 21 || x.kind == 23 || x.kind == 24 { g.lot_tint(x, t) }
+    }
+}
+
+/// Blurs across and down by different amounts.
+fn Frame.lot_blur(mut f: Frame, across: f64, down: f64) {
+    if across == down { f.blur(across); return }
+    let (u, v, n, w, h) = (f.at_u(), f.at_v(), f.px.len(), f.w, f.h)
+    lot_smear(mut f.px.items.slice_mut(0, u), w, h, across, down, 16)
+    lot_smear(mut f.px.items.slice_mut(u, v), w / 2, h / 2, across / 2.0, down / 2.0, 128)
+    lot_smear(mut f.px.items.slice_mut(v, n), w / 2, h / 2, across / 2.0, down / 2.0, 128)
+    lot_smear(mut f.alpha.items.slice_mut(0, u), w, h, across, down, 0)
+}
+fn lot_smear(mut p: [u8], w: u64, h: u64, across: f64, down: f64, zero: u8) {
+    let o: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
+    let sum: Vec<u32> = []
+    if across >= 0.3 { for r in boxes(across) { if r > 0 { smear_rows(p, mut o.items.slice_mut(0, w * h), w, h, r, .Nothing(zero)); copy(mut p, o.view_of()) } } }
+    if down >= 0.3 { for r in boxes(down) { if r > 0 { smear_cols(p, mut o.items.slice_mut(0, w * h), w, h, r, mut sum, .Nothing(zero)); copy(mut p, o.view_of()) } } }
+}
+
+/// A soft copy of the layer's outline underneath it. lottie-web cuts layer and shadow to the box around the layer's shapes, and so does this.
+fn Lottie.drop_shadow(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, x: LotFx, t: f64, m: Matrix) {
+    let s = Stamp.of(g.w, g.h, g.alpha.clone())
+    let k = lot_scale(m)
+    let soft = x.at(4, t) / 4.0 * k
+    let c = x.rgb(0, t)
+    let (sn, cs) = std.f64.sin_cos((x.at(2, t) - 90.0) * PI / 180.0)
+    let far = x.at(3, t)
+    let to = Matrix { a: m.a, b: m.b, d: m.d, e: m.e }.at(cs * far, sn * far)
+    let h = g.open()
+    let q = if soft >= 0.3 { s.blur(soft) } else { s }
+    h.stamp(q, to.0, to.1, ink(lot_ink([lot_round(c[0]), lot_round(c[1]), lot_round(c[2])])), Look { opacity: unit(x.at(1, t) / 255.0) })
+    let n = g.w * g.h
+    h.lay_picture(g.w, g.h, g.px.view_of(), g.alpha.view_of(), halve_side(g.alpha.view_of(), g.w, g.h).view_of(), place(0, 0, g.w, g.h), edge_of(place(0, 0, g.w, g.h), 0.0), 255)
+    std.mem.swap(mut g.px, mut h.px)
+    std.mem.swap(mut g.alpha, mut h.alpha)
+    g.drop_group(move h)
+    // The box is the shapes' own, before the layer's transform.
+    p.measure = true
+    p.seen = .None
+    l.content(mut g, mut p, y, t, Matrix {}, 1.0)
+    p.measure = false
+    if p.seen is .Some(b) { if p.veil(lot_box(m, b), false) is .Some(c) { g.mask(c, 0.0, 0.0) } }
+}
+
+/// Fill, tint, tritone and levels, pixel by pixel.
+fn Frame.lot_tint(mut g: Frame, x: LotFx, t: f64) {
+    let s = g.sheet()
+    let kind = x.kind
+    let a = x.rgb(if kind == 21 { 2 } else { 0 }, t)
+    let b = x.rgb(1, t)
+    let c = x.rgb(2, t)
+    let much = unit(if kind == 21 { x.at(6, t) } else { x.at(2, t) / 100.0 })
+    // Lightness is a third of each colour, in linear light.
+    let line: Vec<f64> = []
+    let back: Vec<f64> = []
+    for i in 0..256u64 { line.push(lot_linear(i.to_f64() / 255.0)) }
+    for i in 0..1025u64 { back.push(lot_unlinear(i.to_f64() / 1024.0)) }
+    let lv: [Vec<f64>; 4] = [x.level(3, 10, t), x.level(3, 17, t), x.level(3, 24, t), x.level(0, 31, t)]
+    let n = s.w * s.h
+    for i in 0..n {
+        let q = s.px[i * 4 + 3].to_f64() / 255.0
+        if q <= 0.0 { continue }
+        let v: [f64; 3] = [0.0, 0.0, 0.0]
+        for k in 0..3u64 { v[k] = std.num.min(1.0, s.px[i * 4 + k].to_f64() / 255.0 / q) }
+        let o = v
+        let e = q
+        if kind == 21 { o = a; e = q * much }
+        else if kind == 24 { for k in 0..3u64 { o[k] = lv[k][(v[k] * 255.0 + 0.5).to_u64()] }; e = lv[3][(q * 255.0 + 0.5).to_u64()] }
+        else {
+            let grey = 0.0f64
+            for k in 0..3u64 { grey += line[(v[k] * 255.0 + 0.5).to_u64()] * 0.3333 }
+            let l = back[(unit(grey) * 1024.0).to_u64()]
+            for k in 0..3u64 {
+                o[k] = if kind == 23 { if l < 0.5 { c[k] + (b[k] - c[k]) * l * 2.0 } else { b[k] + (a[k] - b[k]) * (l * 2.0 - 1.0) } }
+                    else { lot_unlinear(lot_linear(v[k]) * (1.0 - much) + lot_linear(unit(a[k] + (b[k] - a[k]) * l)) * much) }
+            }
+        }
+        for k in 0..3u64 { s.px[i * 4 + k] = (unit(o[k]) * e * 255.0 + 0.5).to_u8() }
+        s.px[i * 4 + 3] = (unit(e) * 255.0 + 0.5).to_u8()
+    }
+    g.lay_sheet(s)
+}
+
+/// A levels curve: one channel's, and after it the one for all channels when `all` isn't 0.
+fn LotFx.level(x: LotFx, all: u64, from: u64, t: f64) -> Vec<f64> {
+    let o: Vec<f64> = []
+    if x.kind != 24 { return o }
+    for i in 0..256u64 { let v = x.curve(from, i.to_f64() / 255.0, t); o.push(if all > 0 { x.curve(all, v, t) } else { v }) }
+    o
+}
+fn LotFx.curve(x: LotFx, i: u64, v: f64, t: f64) -> f64 {
+    let (a, b, g, c, d) = (x.at(i, t), x.at(i + 1, t), x.at(i + 2, t), x.at(i + 3, t), x.at(i + 4, t))
+    if v <= std.num.min(a, b) { return if b < a { d } else { c } }
+    if v >= std.num.max(a, b) { return if b < a { c } else { d } }
+    unit(c + (d - c) * std.f64.pow((v - a) / (b - a), 1.0 / std.num.max(g, 1.0e-6)))
+}

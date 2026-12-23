@@ -1,0 +1,6 @@
+/// Draws moments of Lottie files, one a frame, for `match.sh` to score against lottie-web. `lottiematch sequence FOLDER --transparent -- LIST.json`.
+Package {
+    name: "lottiematch"
+    entry: "lottiematch.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

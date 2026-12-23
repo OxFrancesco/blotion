@@ -1,0 +1,343 @@
+namespace blotion
+
+// Text layers: letters set one by one, as lottie-web does (https://github.com/airbnb/lottie-web, MIT), and the animators that move them.
+
+/// One character of a font: how wide it is at size 100, and its outline there with the baseline at 0.
+struct LotGlyph { ch: u32, face: u64, width: f64, d: svg.PathBuf }
+/// A font the file names. `up` is how far it reaches above the baseline, in parts of a hundred.
+struct LotFace { name: str, family: str, style: str, up: f64 }
+
+/// A letter in its place in the line. `an`, `add`, `group` and `extra` say what it turns and grows around.
+struct LotLetter { glyph: Option<u64>, w: f64, an: f64, add: f64, brk: bool, group: u64, extra: f64, line: u64, ch: u32, nth: Vec<u64> }
+
+/// What a text layer says from the frame `t` on.
+struct LotDoc { t: f64, text: str, face: u64, size: f64, line: f64, lift: f64, track: f64, just: u64, fill: Option<[f64; 3]>, edge: Option<[f64; 3]>, pen: f64, room: Option<(f64, f64)>, at: Option<(f64, f64)>, letters: Vec<LotLetter>, widths: Vec<f64>, wide: f64, count: Vec<u64> }
+
+/// Which letters an animator reaches, and how far.
+struct LotPick { s: LotTrack, e: LotTrack, o: LotTrack, xe: LotTrack, ne: LotTrack, sm: LotTrack, a: LotTrack, to_end: bool, by_index: bool, base: u64, shape: u64 }
+struct LotMove { pick: LotPick, has: [bool; 16], v: Vec<LotTrack> }
+
+/// Text that runs along one of the layer's masks.
+struct LotAlong { mask: u64, first: LotTrack, back: LotTrack, upright: LotTrack, spread: LotTrack }
+
+struct LotText { docs: Vec<LotDoc>, moves: Vec<LotMove>, align: LotTrack, group: u64, along: Option<LotAlong> }
+
+// The animators' properties, by number.
+const LOT_MOVES: [str; 16] = ["p", "a", "s", "r", "o", "t", "sk", "sa", "rx", "ry", "fc", "sc", "sw", "fh", "fs", "fb"]
+
+fn LotText.read(v: std.json.Value, faces: Vec<LotFace>) -> LotText {
+    let o = LotText { docs: [], moves: [], align: LotTrack.of([0.0, 0.0]), group: 1, along: .None }
+    if v.get_view("d") is .Some(d) {
+        if d.get_view("k") is .Some(k) { for i in 0..k.len() { if k.at_view(i) is .Some(x) { if x.get_view("s") is .Some(s) { o.docs.push(lot_doc(s, lot_num(x, "t", 0.0), faces)) } } } }
+        else { o.docs.push(lot_doc(d, 0.0, faces)) }
+    }
+    if v.get_view("m") is .Some(m) { o.align = lot_track(m, "a", [0.0, 0.0]); o.group = lot_num(m, "g", 1.0).to_u64() }
+    if v.get_view("a") is .Some(a) { for i in 0..a.len() { if a.at_view(i) is .Some(x) { o.moves.push(lot_move(x)) } } }
+    if v.get_view("p") is .Some(p) { if p.get_view("m") is .Some(m) { o.along = .Some(LotAlong { mask: lot_one(m, 0.0).to_u64(), first: lot_track(p, "f", [0.0]), back: lot_track(p, "r", [0.0]), upright: lot_track(p, "p", [0.0]), spread: lot_track(p, "a", [0.0]) }) } }
+    o
+}
+
+fn lot_doc(s: std.json.Value, t: f64, faces: Vec<LotFace>) -> LotDoc {
+    let f = lot_text(s, "f")
+    let face: u64 = 0
+    for i in 0..faces.len() { if faces[i].name == f { face = i } }
+    LotDoc { t, text: lot_text(s, "t"), face, size: lot_num(s, "s", 0.0), line: lot_num(s, "lh", 0.0), lift: lot_num(s, "ls", 0.0), track: lot_num(s, "tr", 0.0), just: lot_num(s, "j", 0.0).to_u64(), fill: lot_rgb(s, "fc"), edge: lot_rgb(s, "sc"), pen: lot_num(s, "sw", 0.0), room: lot_two(s, "sz"), at: if lot_two(s, "ps") is .Some(q) { .Some((q.0, q.1 + (if face < faces.len() { faces[face].up } else { 0.0 }) * lot_num(s, "s", 0.0) / 100.0)) } else { .None }, letters: [], widths: [], wide: 0.0, count: [] }
+}
+fn lot_rgb(s: std.json.Value, k: str) -> Option<[f64; 3]> { let v = lot_side(s, k); if v.len() < 3 { .None } else { .Some([v[0], v[1], v[2]]) } }
+fn lot_two(s: std.json.Value, k: str) -> Option<(f64, f64)> { let v = lot_side(s, k); if v.len() < 2 { .None } else { .Some((v[0], v[1])) } }
+
+fn lot_move(x: std.json.Value) -> LotMove {
+    let none = std.json.Value.Null
+    let s = x.get_view("s") ?? none
+    let a = x.get_view("a") ?? none
+    let o = LotMove { pick: LotPick { s: lot_track(s, "s", [0.0]), e: lot_track(s, "e", [100.0]), o: lot_track(s, "o", [0.0]), xe: lot_track(s, "xe", [0.0]), ne: lot_track(s, "ne", [0.0]), sm: lot_track(s, "sm", [100.0]), a: lot_track(s, "a", [100.0]), to_end: !(s.get_view("e") is .Some(_)), by_index: lot_num(s, "r", 1.0) == 2.0, base: lot_num(s, "b", 1.0).to_u64(), shape: lot_num(s, "sh", 1.0).to_u64() }, has: [false; 16], v: [] }
+    for i in 0..16u64 { o.has[i] = a.get_view(LOT_MOVES[i]) is .Some(_); o.v.push(lot_track(a, LOT_MOVES[i], [0.0, 0.0, 0.0])) }
+    o
+}
+
+// ---- setting
+
+fn lot_chars(s: str) -> Vec<u32> { let o: Vec<u32> = []; for c in s.chars() { let u: u32 = c; o.push(u) }; o }
+
+fn lot_glyph(g: Vec<LotGlyph>, face: u64, ch: u32) -> Option<u64> { for i in 0..g.len() { if g[i].ch == ch && g[i].face == face { return .Some(i) } }; .None }
+
+/// Breaks the text into lines and gives every letter its place.
+fn LotText.set(mut x: LotText, glyphs: Vec<LotGlyph>) { for i in 0..x.docs.len() { x.docs[i].set(glyphs, x.moves, x.group) } }
+
+fn LotDoc.set(mut d: LotDoc, glyphs: Vec<LotGlyph>, moves: Vec<LotMove>, group: u64) {
+    let text = lot_chars(d.text)
+    let gap = d.track / 1000.0 * d.size
+    if d.room is .Some(r) { text = d.wrap(text, glyphs, r.0, gap) }
+    d.letters.clear()
+    d.widths.clear()
+    d.count.clear()
+    let far = 0.0 - gap
+    let most = 0.0f64
+    let spaces = 0.0f64
+    let line: u64 = 0
+    for c in text {
+        let brk = c == 13 || c == 3
+        let g = lot_glyph(glyphs, d.face, c)
+        let w = if brk { 0.0 } else if g is .Some(q) { glyphs[q].width * d.size / 100.0 } else { 0.0 }
+        if brk { d.widths.push(far); most = std.num.max(most, far); far = 0.0 - 2.0 * gap; spaces = 0.0; line += 1 }
+        if c == 32 { spaces += w + gap } else { far += w + gap + spaces; spaces = 0.0 }
+        d.letters.push(LotLetter { glyph: if brk { .None } else { g }, w, an: w, add: 0.0, brk, group: 0, extra: 0.0, line, ch: c, nth: [] })
+    }
+    d.widths.push(far)
+    d.wide = if d.room is .Some(r) { r.0 } else { std.num.max(most, far) }
+    d.bunch(group)
+    for m in moves {
+        let n: u64 = 0
+        let last = d.letters.len()
+        for i in 0..last {
+            d.letters[i].nth.push(n)
+            let l = d.letters[i]
+            let b = m.pick.base
+            if b == 1 && !l.brk || b == 2 && !l.brk && l.ch != 32 || b == 3 && (l.brk || l.ch == 32 || i + 1 == last) || b == 4 && (l.brk || i + 1 == last) { n += 1 }
+        }
+        d.count.push(n)
+    }
+}
+
+/// Letters turn around themselves, their word (2) or their line (3).
+fn LotDoc.bunch(mut d: LotDoc, group: u64) {
+    let n = d.letters.len()
+    if group != 2 && group != 3 { for i in 0..n { d.letters[i].group = i }; return }
+    let size = 0.0f64
+    let from: u64 = 0
+    let g: u64 = 0
+    for i in 0..n {
+        let w = d.letters[i].w
+        d.letters[i].add = size
+        size += w
+        let end = d.letters[i].brk || group == 2 && d.letters[i].ch == 32
+        if !end && i + 1 < n { continue }
+        if end { size -= w }
+        while from <= i { d.letters[from].an = size; d.letters[from].group = g; d.letters[from].extra = w; from += 1 }
+        g += 1
+        size = 0.0
+    }
+}
+
+/// Line breaks at spaces, for text in a box.
+fn LotDoc.wrap(d: LotDoc, text: Vec<u32>, glyphs: Vec<LotGlyph>, room: f64, gap: f64) -> Vec<u32> {
+    let o: Vec<u32> = []
+    let far = 0.0f64
+    let space: Option<u64> = .None
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        let brk = c == 13 || c == 3
+        if brk { far = 0.0; space = .None }
+        if c == 32 { space = .Some(o.len()) }
+        let w = if brk { 0.0 } else if lot_glyph(glyphs, d.face, c) is .Some(q) { glyphs[q].width * d.size / 100.0 } else { 0.0 }
+        if far + w > room && c != 32 && o.len() > 0 && o[o.len() - 1] != 13 {
+            if space is .Some(s) { i = i - (o.len() - s) + 1; o.truncate(s) }
+            o.push(13)
+            far = 0.0
+            space = .None
+            continue
+        }
+        far += w + if brk { 0.0 } else { gap }
+        o.push(c)
+        i += 1
+    }
+    o
+}
+
+// ---- animators
+
+/// How much of an animator the letter numbered `i` of `n` gets.
+fn LotPick.much(k: LotPick, t: f64, i: u64, n: u64) -> f64 {
+    let scale = if k.by_index { 1.0 } else { n.to_f64() / 100.0 }
+    let o = k.o.one(t) * scale
+    let s = k.s.one(t) * scale + o
+    let e = (if k.to_end { if k.by_index { n.to_f64() } else { 100.0 } } else { k.e.one(t) }) * scale + o
+    if s > e { std.mem.swap(mut s, mut e) }
+    let ne = k.ne.one(t) / 100.0
+    let xe = k.xe.one(t) / 100.0
+    let ease: [f64; 4] = [if ne > 0.0 { ne } else { 0.0 }, if ne > 0.0 { 0.0 } else { 0.0 - ne }, if xe > 0.0 { 1.0 - xe } else { 1.0 }, if xe > 0.0 { 1.0 } else { 1.0 + xe }]
+    let x = i.to_f64()
+    let ramp = if e == s { if x >= e { 1.0 } else { 0.0 } } else { unit((0.5 + x - s) / (e - s)) }
+    let q = std.num.min(std.num.max(0.0, x + 0.5 - s), e - s)
+    let m = if k.shape == 2 { ramp } else if k.shape == 3 { 1.0 - ramp }
+        else if k.shape == 4 { if e == s { 0.0 } else if ramp < 0.5 { ramp * 2.0 } else { 2.0 - 2.0 * ramp } }
+        else if k.shape == 5 { if e == s { 0.0 } else { let a = (e - s) / 2.0; std.f64.sqrt(std.num.max(0.0, 1.0 - (q - a) * (q - a) / (a * a))) } }
+        else if k.shape == 6 { if e == s { 0.0 } else { (1.0 - std.f64.cos(2.0 * PI * q / (e - s))) / 2.0 } }
+        else if x < std.f64.floor(s) { 0.0 } else if x < s { unit(std.num.min(e, 1.0) - (s - x)) } else { unit(e - x) }
+    m = lot_ease(ease, m)
+    let sm = k.sm.one(t) / 100.0
+    if sm != 1.0 { if sm <= 0.0 { sm = 1.0e-8 }; let low = 0.5 - sm / 2.0; m = if m < low { 0.0 } else { std.num.min(1.0, (m - low) / sm) } }
+    m * k.a.one(t) / 100.0
+}
+
+/// A letter ready to paint.
+struct LotInk { glyph: u64, m: Matrix, opacity: f64, fill: Option<[f64; 3]>, edge: Option<[f64; 3]>, pen: f64 }
+
+fn LotText.doc_at(x: LotText, t: f64) -> Option<u64> {
+    if x.docs.len() == 0 { return .None }
+    let i: u64 = 0
+    while i + 1 < x.docs.len() && x.docs[i + 1].t <= t { i += 1 }
+    .Some(i)
+}
+
+/// Every letter at `t`, placed on the layer. `mask` is the outline the text runs along, when it does.
+fn LotText.at(x: LotText, t: f64, mask: Option<LotPath>) -> Vec<LotInk> {
+    let o: Vec<LotInk> = []
+    let .Some(k) = x.doc_at(t) else { return o }
+    let d = x.docs[k]
+    let up = d.size * 1.2 * 0.714
+    let gap = d.track / 1000.0 * d.size
+    let (ax, ay) = (x.align.at(t, 0), x.align.at(t, 1))
+    let much: Vec<f64> = []
+    let slack = x.slack(d, t)
+    let road: Option<LotRoad> = .None
+    if mask is .Some(p) { road = .Some(LotRoad.of(p, if x.along is .Some(a) { a.back.one(t) != 0.0 } else { false })) }
+    let first = if x.along is .Some(a) { a.first.one(t) } else { 0.0 }
+    let (px, py, far) = (0.0f64, 0.0f64, first)
+    let line: Option<u64> = .None
+    let group: Option<u64> = .None
+    let fresh = true
+    let n = d.letters.len()
+    for i in 0..n {
+        let l = d.letters[i]
+        if l.brk { px = 0.0; py += (if d.line != 0.0 { d.line } else { d.size * 1.2 }) + if fresh { 1.0 } else { 0.0 }; fresh = false; far = first; continue }
+        much.clear()
+        for j in 0..x.moves.len() { much.push(x.moves[j].pick.much(t, l.nth[j], d.count[j])) }
+        let m = LotMat {}
+        let ride: Option<(f64, f64, f64)> = .None
+        let off = l.an / 2.0 - l.add
+        if road is .Some(r) {
+            if line != .Some(l.line) { line = .Some(l.line); far += (r.all() - d.widths[l.line]) * if d.just == 1 { 1.0 } else if d.just == 2 { 0.5 } else { 0.0 } }
+            if group != .Some(l.group) { if group is .Some(g) { if g < n { far += d.letters[g].extra } }; far += l.an / 2.0; group = .Some(l.group) }
+            far += ax * l.an * 0.005
+            let more = 0.0f64
+            for j in 0..x.moves.len() { for c in 0..2u64 { if x.moves[j].has[c] { more += x.moves[j].v[c].at(t, 0) * much[j] } } }
+            if x.along is .Some(a) { if a.spread.one(t) != 0.0 && n > 1 { far = d.letters[0].an / 2.0 + (r.all() - first - d.letters[0].an / 2.0 - d.letters[n - 1].an / 2.0) * l.group.to_f64() / (n - 1).to_f64() + first } }
+            ride = .Some(r.at(far + more))
+            m = m.shift(0.0 - ax * l.an * 0.005, 0.0 - ay * up * 0.01, 0.0).shift(0.0 - off, 0.0, 0.0)
+        } else { m = m.shift(0.0 - off - ax * l.an * 0.005, 0.0 - ay * up * 0.01, 0.0) }
+        for j in 0..x.moves.len() { if x.moves[j].has[5] && (px != 0.0 || d.just != 0) { let q = x.moves[j].v[5].one(t) * much[j]; if ride is .Some(_) { far += q } else { px += q } } }
+        let ink = LotInk { glyph: l.glyph ?? 0, m: Matrix {}, opacity: 1.0, fill: d.fill, edge: d.edge, pen: d.pen }
+        m = x.bend(m, mut ink, much, t, ride is .Some(_))
+        if ride is .Some(r) {
+            m = m.shift(0.0, 0.0 - d.lift + ay * up * 0.01 + py, 0.0)
+            if x.along is .Some(a) { if a.upright.one(t) != 0.0 { m = m.turn(r.2) } }
+            m = m.shift(r.0, r.1, 0.0)
+            far -= ax * l.an * 0.005
+            if i + 1 < n && d.letters[i + 1].group != l.group { far += l.an / 2.0 + gap }
+        } else {
+            m = m.shift(px + off + ax * l.an * 0.005, py - d.lift + ay * up * 0.01, 0.0)
+            if d.at is .Some(p) { m = m.shift(p.0, p.1, 0.0) }
+            let spare = if d.room is .Some(_) { d.wide - d.widths[l.line] } else { 0.0 - d.widths[l.line] }
+            if d.just == 1 { m = m.shift(slack[i] + spare, 0.0, 0.0) } else if d.just == 2 { m = m.shift(slack[i] + spare / 2.0, 0.0, 0.0) }
+            px += l.w + gap
+        }
+        if l.glyph is .Some(_) { ink.m = m.flat(); o.push(ink) }
+    }
+    o
+}
+
+/// What the animators do to one letter.
+fn LotText.bend(x: LotText, move m: LotMat, mut ink: LotInk, much: Vec<f64>, t: f64, rides: bool) -> LotMat {
+    for j in 0..x.moves.len() { let q = x.moves[j]; let k = much[j]; if q.has[1] { m = m.shift(0.0 - q.v[1].at(t, 0) * k, 0.0 - q.v[1].at(t, 1) * k, q.v[1].at(t, 2) * k) } }
+    for j in 0..x.moves.len() { let q = x.moves[j]; let k = much[j]; if q.has[2] { m = m.scale(1.0 + (q.v[2].at(t, 0) / 100.0 - 1.0) * k, 1.0 + (q.v[2].at(t, 1) / 100.0 - 1.0) * k, 1.0) } }
+    for j in 0..x.moves.len() {
+        let q = x.moves[j]
+        let k = much[j]
+        if q.has[6] { m = m.skew(q.v[6].one(t) * k, q.v[7].one(t) * k) }
+        if q.has[3] { m = m.turn(q.v[3].one(t) * k) }
+        if q.has[9] { m = m.turn_y(q.v[9].one(t) * k) }
+        if q.has[8] { m = m.turn_x(q.v[8].one(t) * k) }
+        if q.has[4] { ink.opacity += (q.v[4].one(t) / 100.0 * k - ink.opacity) * k }
+        if q.has[12] { ink.pen += q.v[12].one(t) * k }
+        if q.has[11] { ink.edge = .Some(lot_mix(ink.edge ?? [0.0, 0.0, 0.0], q.v[11], k, t)) }
+        if ink.fill is .Some(c) {
+            if q.has[10] { c = lot_mix(c, q.v[10], k, t) }
+            if q.has[13] { c = lot_hsv(c, q.v[13].one(t) / 360.0 * k, 0.0, 0.0) }
+            if q.has[14] { c = lot_hsv(c, 0.0, q.v[14].one(t) / 100.0 * k, 0.0) }
+            if q.has[15] { c = lot_hsv(c, 0.0, 0.0, q.v[15].one(t) / 100.0 * k) }
+            ink.fill = .Some(c)
+        }
+    }
+    ink.pen = std.num.max(ink.pen, 0.0)
+    for j in 0..x.moves.len() { let q = x.moves[j]; let k = much[j]; if q.has[0] { m = m.shift(if rides { 0.0 } else { q.v[0].at(t, 0) * k }, q.v[0].at(t, 1) * k, 0.0 - q.v[0].at(t, 2) * k) } }
+    m
+}
+fn lot_mix(c: [f64; 3], k: LotTrack, much: f64, t: f64) -> [f64; 3] { let o = c; for i in 0..3u64 { o[i] += (k.at(t, i) - o[i]) * much }; o }
+
+/// Moves hue, saturation and brightness.
+fn lot_hsv(c: [f64; 3], dh: f64, ds: f64, dv: f64) -> [f64; 3] {
+    let v = std.num.max(c[0], std.num.max(c[1], c[2]))
+    let d = v - std.num.min(c[0], std.num.min(c[1], c[2]))
+    let h = if d <= 0.0 { 0.0 } else if v == c[0] { ((c[1] - c[2]) / d + if c[1] < c[2] { 6.0 } else { 0.0 }) / 6.0 } else if v == c[1] { ((c[2] - c[0]) / d + 2.0) / 6.0 } else { ((c[0] - c[1]) / d + 4.0) / 6.0 }
+    let s = unit((if v > 0.0 { d / v } else { 0.0 }) + ds)
+    h += dh
+    if h > 1.0 { h -= 1.0 } else if h < 0.0 { h += 1.0 }
+    v = unit(v + dv)
+    let o: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { let k = h * 6.0 + [5.0f64, 3.0f64, 1.0f64][i]; k = k - std.f64.floor(k / 6.0) * 6.0; o[i] = v - v * s * std.num.max(0.0, std.num.min(1.0, std.num.min(k, 4.0 - k))) }
+    o
+}
+
+/// How far animated tracking pushes the letters of every line back, for text that isn't set from the left.
+fn LotText.slack(x: LotText, d: LotDoc, t: f64) -> Vec<f64> {
+    let n = d.letters.len()
+    let o: Vec<f64> = Vec.filled<f64>(n, 0.0f64)
+    if d.just != 1 && d.just != 2 { return o }
+    let k = if d.just == 2 { -0.5f64 } else { -1.0f64 }
+    let (sum, lead) = (0.0f64, 0.0f64)
+    let from: u64 = 0
+    let fresh = true
+    for i in 0..n + 1 {
+        if i == n || d.letters[i].brk {
+            if sum != 0.0 { sum += lead }
+            while from < i { o[from] = sum; from += 1 }
+            sum = 0.0
+            fresh = true
+            continue
+        }
+        for j in 0..x.moves.len() {
+            if !x.moves[j].has[5] { continue }
+            let v = x.moves[j].v[5].one(t) * k
+            if fresh && d.just == 2 { lead += v }
+            sum += v * x.moves[j].pick.much(t, d.letters[i].nth[j], d.count[j])
+        }
+        fresh = false
+    }
+    o
+}
+
+/// An outline as a road for letters.
+struct LotRoad { pts: Vec<(f64, f64)>, at: Vec<f64>, closed: bool }
+
+fn LotRoad.of(p: LotPath, back: bool) -> LotRoad {
+    let q = if back { lot_back(p, p.p.len() - 1) } else { p.clone() }
+    let o = LotRoad { pts: [], at: [], closed: p.closed }
+    let far = 0.0f64
+    for c in 0..q.pieces() {
+        let b = q.piece(c)
+        for k in 0..LOT_PIECES {
+            let e = lot_on(b, k.to_f64() / (LOT_PIECES - 1).to_f64())
+            if o.pts.len() > 0 { let l = o.pts[o.pts.len() - 1]; let d = std.f64.hypot(e.0 - l.0, e.1 - l.1); if d == 0.0 { continue }; far += d }
+            o.pts.push(e)
+            o.at.push(far)
+        }
+    }
+    o
+}
+fn LotRoad.all(r: LotRoad) -> f64 { if r.at.len() == 0 { 0.0 } else { r.at[r.at.len() - 1] } }
+/// A place on the road and its direction in degrees. Past its ends an open road goes straight on.
+fn LotRoad.at(r: LotRoad, far: f64) -> (f64, f64, f64) {
+    let n = r.at.len()
+    if n < 2 { return (0.0, 0.0, 0.0) }
+    let d = far
+    if r.closed { d = d - std.f64.floor(d / r.all()) * r.all() }
+    let lo: u64 = 0
+    let hi = n - 1
+    while lo + 1 < hi { let m = (lo + hi) / 2; if r.at[m] <= d { lo = m } else { hi = m } }
+    let a = r.pts[lo]
+    let b = r.pts[hi]
+    let k = (d - r.at[lo]) / (r.at[hi] - r.at[lo])
+    (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, std.f64.atan2(b.1 - a.1, b.0 - a.0) * 180.0 / PI)
+}

@@ -1,0 +1,531 @@
+namespace blotion
+
+// Draws a moment of a Lottie: layers from the back to the front, on a group of their own the size of the animation.
+
+/// Where drawing happens: the size of the group, the box nothing may leave, and, when only measuring, the box around everything so far.
+struct LotPen { w: f64, h: f64, inside: Place, measure: bool, seen: Option<Place>, stroke: svg.StrokeScratch }
+
+/// Lays the animation over the box `to`, as large as fits with its shape kept, `seconds` after its start.
+/// It runs at the speed the file asks for. Remotion shows one of the file's frames on every frame of the video instead: for that, pass `frame / l.metadata().fps`.
+pub fn Frame.lottie(mut f: Frame, l: Lottie, seconds: f64, to: Place, look: Look) {
+    let t = l.frame_at(seconds)
+    if f.noted(l.key, [t, to.x, to.y, to.w, to.h, if l.mergePaths { 1.0 } else { 0.0 }]) { let _ = f.noted(5, look_notes(look)); return }
+    if to.w <= 0.0 || to.h <= 0.0 || look.opacity <= 0.0 { return }
+    let at = lot_fit(to, l.w, l.h)
+    // When the look moves it about, it's drawn as large as it will show.
+    let zoom = match look.matrix { .Some(m) => std.num.min(std.num.max(std.num.max(std.f64.hypot(m.a, m.d), std.f64.hypot(m.b, m.e)), 0.01), 4.0), .None => 1.0 }
+    let plain = look.matrix is .None
+    // The part that can show, on even pixels so nothing is sampled twice.
+    let x0 = if plain { std.f64.floor(std.num.max(at.x, 0.0) / 2.0) * 2.0 } else { 0.0 }
+    let y0 = if plain { std.f64.floor(std.num.max(at.y, 0.0) / 2.0) * 2.0 } else { 0.0 }
+    let x1 = if plain { std.num.min(std.f64.ceil((at.x + at.w) / 2.0) * 2.0, f.w.to_f64()) } else { std.f64.ceil(at.w * zoom / 2.0) * 2.0 }
+    let y1 = if plain { std.num.min(std.f64.ceil((at.y + at.h) / 2.0) * 2.0, f.h.to_f64()) } else { std.f64.ceil(at.h * zoom / 2.0) * 2.0 }
+    if x1 < x0 + 2.0 || y1 < y0 + 2.0 { return }
+    let w = std.num.max((x1 - x0).to_u64(), 4)
+    let h = std.num.max((y1 - y0).to_u64(), 4)
+    let g = f.open_sized(w, h, true)
+    let box = if plain { Place { x: at.x - x0, y: at.y - y0, w: at.w, h: at.h } } else { Place { x: 0.0, y: 0.0, w: at.w * zoom, h: at.h * zoom } }
+    let p = LotPen { w: w.to_f64(), h: h.to_f64(), inside: box, measure: false, seen: .None, stroke: svg.stroke_scratch_new() }
+    l.comp(mut g, mut p, 0, t, Matrix { a: box.w / l.w, e: box.h / l.h, c: box.x, f: box.y })
+    f.take_back(mut g)
+    f.lay_frame(g, if plain { Place { x: x0, y: y0, w: w.to_f64(), h: h.to_f64() } } else { Place { x: at.x, y: at.y, w: w.to_f64() / zoom, h: h.to_f64() / zoom } }, look)
+    f.keep(move g)
+}
+fn lot_fit(to: Place, w: f64, h: f64) -> Place { let k = std.num.min(to.w / w, to.h / h); Place { x: to.x + (to.w - w * k) / 2.0, y: to.y + (to.h - h * k) / 2.0, w: w * k, h: h * k } }
+
+fn lot_share(a: Place, b: Place) -> Place {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    Place { x, y, w: std.num.max(std.num.min(a.x + a.w, b.x + b.w) - x, 0.0), h: std.num.max(std.num.min(a.y + a.h, b.y + b.h) - y, 0.0) }
+}
+fn lot_join(a: Option<Place>, b: Place) -> Place {
+    let .Some(p) = a else { return b }
+    let x = std.num.min(p.x, b.x)
+    let y = std.num.min(p.y, b.y)
+    Place { x, y, w: std.num.max(p.x + p.w, b.x + b.w) - x, h: std.num.max(p.y + p.h, b.y + b.h) - y }
+}
+fn lot_square(m: Matrix) -> bool { m.b == 0.0 && m.d == 0.0 }
+/// How much larger a transform makes things, on the whole.
+fn lot_scale(m: Matrix) -> f64 { std.f64.sqrt(std.f64.abs(m.a * m.e - m.b * m.d)) }
+
+/// The box around a box after a transform.
+fn lot_around(m: Matrix, b: Place) -> Place {
+    let o: Option<Place> = .None
+    for c in [(b.x, b.y), (b.x + b.w, b.y), (b.x, b.y + b.h), (b.x + b.w, b.y + b.h)] { let q = m.at(c.0, c.1); o = .Some(lot_join(o, Place { x: q.0, y: q.1, w: 0.0, h: 0.0 })) }
+    o ?? b
+}
+fn lot_box(m: Matrix, b: Place) -> svg.PathBuf {
+    let d = svg.path_buf_new(5)
+    let n: u64 = 0
+    for c in [(b.x, b.y), (b.x + b.w, b.y), (b.x + b.w, b.y + b.h), (b.x, b.y + b.h)] { let q = m.at(c.0, c.1); if n == 0 { d.move_to(q.0, q.1) } else { d.line_to(q.0, q.1) }; n += 1 }
+    d.close()
+    d
+}
+
+// ---- layers
+
+fn Lottie.comp(l: Lottie, mut f: Frame, mut p: LotPen, c: u64, t: f64, m: Matrix) {
+    let i = l.comps[c].layers.len()
+    while i > 0 { i -= 1; if !l.comps[c].layers[i].source { l.layer(mut f, mut p, c, i, t, m) } }
+}
+
+/// A layer's transform with its parents', in the composition.
+fn Lottie.spot(l: Lottie, c: u64, i: u64, t: f64) -> Matrix {
+    let m = l.comps[c].layers[i].mover.at(t)
+    let up = l.comps[c].layers[i].parent
+    let deep: u64 = 0
+    while up is .Some(k) { if deep > 200 { break }; m = m.then(l.comps[c].layers[k].mover.at(t)); up = l.comps[c].layers[k].parent; deep += 1 }
+    let o = Matrix {}
+    let solid = 1.0f64
+    for x in l.comps[c].layers[i].fx { if x.kind == 35 { o = o.then(x.moved(t)) } }
+    o.then(m.flat())
+}
+
+fn Lottie.layer(l: Lottie, mut f: Frame, mut p: LotPen, c: u64, i: u64, t: f64, base: Matrix) {
+    let y = l.comps[c].layers[i]
+    if y.hidden || t < y.from || t >= y.to || y.kind is .Null | .Other { return }
+    let solid = y.opacity.one(t) / 100.0
+    for x in y.fx { if x.kind == 35 { solid *= x.at(8, t) / 100.0 } }
+    if solid <= 0.0 { return }
+    solid = std.num.min(solid, 1.0)
+    let m = l.spot(c, i, t).then(base)
+    if p.measure { l.content(mut f, mut p, y, t, m, 1.0); return }
+    let filters: u64 = 0
+    for x in y.fx { if x.kind != 35 { filters += 1 } }
+    let plain = y.blend is .Normal && y.matte_by is .None && y.masks.len() == 0 && filters == 0
+    if plain && (solid >= 1.0 || y.single()) { l.content(mut f, mut p, y, t, m, solid); return }
+    let g = f.open()
+    let was = p.inside
+    // A filter reads past the edges, so the box cuts afterwards.
+    if filters > 0 { p.inside = Place { x: 0.0, y: 0.0, w: p.w, h: p.h } }
+    l.content(mut g, mut p, y, t, m, 1.0)
+    p.inside = was
+    if filters > 0 { l.filter(mut g, mut p, y, t, m) }
+    if y.masks.len() > 0 { l.mask_layer(mut g, mut p, y, c, t, m, base) }
+    if y.matte_by is .Some(k) { l.matte(mut g, mut p, c, k, y.matte, t, base) }
+    f.shut(move g, Look { opacity: solid, blend: y.blend, inside: .Some(was) })
+}
+
+/// Lays a group from `open` back, with nothing to note.
+fn Frame.shut(mut f: Frame, move g: Frame, look: Look) {
+    f.take_back(mut g)
+    f.lay_frame(g, place(0, 0, f.w, f.h), look)
+    f.keep(move g)
+}
+fn Frame.drop_group(mut f: Frame, move g: Frame) { f.take_back(mut g); f.keep(move g) }
+
+/// Whether the layer is one thing, so making it fainter needs no group.
+fn LotLayer.single(y: LotLayer) -> bool { y.kind is .Solid | .Picture || y.kind is .Shape && y.drawing.styles.len() == 1 }
+
+fn Lottie.content(l: Lottie, mut f: Frame, mut p: LotPen, y: LotLayer, t: f64, m: Matrix, solid: f64) {
+    match y.kind {
+        .Shape => y.drawing.draw(mut f, mut p, t, m, solid, l.mergePaths),
+        .Solid => {
+            let b = Place { x: 0.0, y: 0.0, w: y.w, h: y.h }
+            if p.measure { p.saw(lot_around(m, b)) }
+            else if lot_square(m) { f.rect(lot_around(m, b), ink(y.rgb), Look { opacity: solid, inside: .Some(p.inside) }) }
+            else { p.fill(mut f, lot_box(m, b), false, y.rgb, solid, .Normal) }
+        }
+        .Picture => {
+            let .Some(k) = y.asset else { return }
+            let q = l.pics[k]
+            let b = Place { x: 0.0, y: 0.0, w: q.w, h: q.h }
+            if p.measure { p.saw(lot_around(m, b)); return }
+            if q.pic is .Some(x) { f.picture(x, b, Look { opacity: solid, matrix: .Some(m), inside: .Some(p.inside) }) }
+        }
+        .Text => l.words(mut f, mut p, y, t, m),
+        .Comp => l.inner(mut f, mut p, y, t, m),
+        _ => {}
+    }
+}
+
+/// A composition inside another. It cuts whatever leaves its box.
+fn Lottie.inner(l: Lottie, mut f: Frame, mut p: LotPen, y: LotLayer, t: f64, m: Matrix) {
+    let .Some(k) = y.asset else { return }
+    let q = (t - y.start) / y.stretch
+    if y.remap is .Some(r) { q = r.one(t) * l.fps; if q == y.to { q -= 1.0 } }
+    if p.measure { l.comp(mut f, mut p, k, q, m); return }
+    let b = Place { x: 0.0, y: 0.0, w: y.w, h: y.h }
+    let was = p.inside
+    if lot_square(m) {
+        p.inside = lot_share(was, lot_around(m, b))
+        if p.inside.w > 0.0 && p.inside.h > 0.0 { l.comp(mut f, mut p, k, q, m) }
+        p.inside = was
+        return
+    }
+    let g = f.open()
+    l.comp(mut g, mut p, k, q, m)
+    if p.veil(lot_box(m, b), false) is .Some(s) { g.mask(s, 0.0, 0.0) } else { g.wipe() }
+    f.shut(move g, Look { inside: .Some(was) })
+}
+
+/// Keeps what another layer covers, by its transparency (1, 2) or its lightness (3, 4). Even kinds are the other way round.
+fn Lottie.matte(l: Lottie, mut g: Frame, mut p: LotPen, c: u64, k: u64, how: u64, t: f64, base: Matrix) {
+    // lottie-web draws the whole layer for a kind it doesn't know, and it doesn't know the last one.
+    if how < 1 || how > 3 { return }
+    let h = g.open()
+    l.layer(mut h, mut p, c, k, t, base)
+    let n = g.w * g.h
+    if how == 1 { g.keep_under(h.alpha.view_of()) }
+    else {
+        let a: Vec<u8> = Vec.with_capacity<u8>(n)
+        if how == 2 { for x in h.alpha { a.push(255 - x) } } else { for x in h.px.view_of()[0..n] { a.push(lot_light(x)) } }
+        g.keep_under(a.view_of())
+    }
+    g.drop_group(move h)
+}
+@inline
+@overflow(wrap)
+fn lot_light(y: u8) -> u8 { clamp8(((y.to_i32() - 16) * 255 + 109) / 219) }
+
+/// Puts masks together the way lottie-web does: white for add, black for subtract, one through the other for intersect.
+fn Lottie.mask_layer(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, c: u64, t: f64, m: Matrix, base: Matrix) {
+    let n = g.w * g.h
+    let a: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let count: u64 = 0
+    for k in y.masks {
+        if k.mode == 'n' { continue }
+        if count == 0 && (k.mode == 's' || k.mode == 'i') { if p.veil(lot_box(base, Place { x: 0.0, y: 0.0, w: l.comps[c].w, h: l.comps[c].h }), false) is .Some(s) { lot_veil(mut a, g.w, s, 255, 'a') } }
+        count += 1
+        let d = svg.path_buf_new(16)
+        let q = k.form.at(t)
+        if q.closed {
+            // lottie-web cuts an inverted mask out of a box the size of the whole animation, on the layer.
+            if k.inv { let b = lot_box(m, Place { x: 0.0, y: 0.0, w: l.w, h: l.h }); for x in b.cmds { d.cmds.push(x) } }
+            q.trace(m, mut d)
+        }
+        let solid = (unit(k.opacity.one(t) / 100.0) * 255.0 + 0.5).to_u32()
+        let grow = k.grow.one(t)
+        let s = p.veil(d, false)
+        if grow != 0.0 && q.closed {
+            let r = Vec.filled<u8>(n, 0u8)
+            if s is .Some(x) { lot_veil(mut r, g.w, x, 255, 'a') }
+            if p.line(d, Matrix {}, std.f64.abs(grow) * 2.0 * lot_scale(m), .Butt, .Miter, 4.0) is .Some(x) { lot_veil(mut r, g.w, x, 255, if grow > 0.0 { 'a' } else { 's' }) }
+            s = .Some(Stamp.of(g.w, g.h, move r))
+        }
+        if s is .Some(x) { lot_veil(mut a, g.w, x, solid, k.mode) } else if k.mode == 'i' { fill(mut a.items.slice_mut(0, n), 0) }
+    }
+    if count == 0 { return }
+    g.keep_under(a.view_of())
+}
+
+/// Lays one mask over the masks so far.
+@overflow(wrap)
+fn lot_veil(mut a: Vec<u8>, w: u64, s: Stamp, solid: u32, mode: u8) {
+    let x0 = s.x.to_u64()
+    let y0 = s.y.to_u64()
+    let h = a.len() / w
+    for j in 0..h {
+        let row = a.items.slice_mut(j * w, j * w + w)
+        if j < y0 || j >= y0 + s.h { if mode == 'i' { fill(mut row, 0) }; continue }
+        for i in 0..w {
+            let k = if i < x0 || i >= x0 + s.w { 0u32 } else { s.mask[(j - y0) * s.w + i - x0].to_u32() * solid / 255 }
+            let v = row[i].to_u32()
+            row[i] = (if mode == 'i' { v * k / 255 } else if mode == 's' { v * (255 - k) / 255 } else { v + (255 - v) * k / 255 }).to_u8()
+        }
+    }
+}
+
+// ---- shapes
+
+fn LotDrawing.draw(d: LotDrawing, mut f: Frame, mut p: LotPen, t: f64, m: Matrix, solid: f64, merge: bool) {
+    let paths: Vec<Vec<LotPath>> = Vec.with_capacity<Vec<LotPath>>(d.shapes.len())
+    for s in d.shapes { paths.push([s.at(t)]) }
+    if d.mods.len() > 0 { d.change(mut paths, t) }
+    let _ = d.stretch(mut f, mut p, 0, paths, t, m, solid, merge)
+}
+
+/// Draws from step `from` to the end of its group, and returns the step after.
+fn LotDrawing.stretch(d: LotDrawing, mut f: Frame, mut p: LotPen, from: u64, paths: Vec<Vec<LotPath>>, t: f64, m: Matrix, solid: f64, merge: bool) -> u64 {
+    let i = from
+    while i < d.ops.len() {
+        match d.ops[i] {
+            .Close => return i + 1
+            .Paint(s) => { d.paint_with(mut f, mut p, s, paths, t, m, solid, merge); i += 1 }
+            .Open(g) => {
+                let (end, count) = d.inside_of(i)
+                let .Some(q) = d.place(g, t) else { i = end; continue }
+                let o = std.num.min(q.1, 1.0)
+                if o <= 0.0 && !p.measure || count == 0 { i = end; continue }
+                let k = q.0.then(m)
+                let blend = d.groups[g].blend
+                if p.measure || blend is .Normal && (o >= 1.0 && solid >= 1.0 || count == 1 || o >= 1.0) { let _ = d.stretch(mut f, mut p, i + 1, paths, t, k, solid * o, merge) }
+                else {
+                    let h = f.open()
+                    let _ = d.stretch(mut h, mut p, i + 1, paths, t, k, 1.0, merge)
+                    f.shut(move h, Look { opacity: solid * o, blend, inside: .Some(p.inside) })
+                }
+                i = end
+            }
+        }
+    }
+    i
+}
+/// The step after a group, and how many paints it holds.
+fn LotDrawing.inside_of(d: LotDrawing, i: u64) -> (u64, u64) {
+    let deep: u64 = 0
+    let n: u64 = 0
+    let j = i
+    while j < d.ops.len() {
+        match d.ops[j] {
+            .Open(_) => { deep += 1 }
+            .Close => { deep -= 1; if deep == 0 { return (j + 1, n) } }
+            .Paint(_) => { n += 1 }
+        }
+        j += 1
+    }
+    (j, n)
+}
+
+/// How an outline sits in the group of the paint it feeds.
+fn LotDrawing.lift(d: LotDrawing, s: LotShape, level: u64, t: f64) -> Option<Matrix> {
+    let m = Matrix {}
+    let i = s.chain.len()
+    while i > level { i -= 1; let .Some(q) = d.place(s.chain[i], t) else { return .None }; m = m.then(q.0) }
+    .Some(m)
+}
+
+fn LotDrawing.paint_with(d: LotDrawing, mut f: Frame, mut p: LotPen, k: u64, paths: Vec<Vec<LotPath>>, t: f64, m: Matrix, solid: f64, merge: bool) {
+    let s = d.styles[k]
+    let o = unit(s.opacity.one(t) / 100.0) * solid
+    if o <= 0.0 && !p.measure { return }
+    let all = svg.path_buf_new(32)
+    let apart = merge && s.merge > 2 && !s.line && !p.measure
+    let veil: Vec<u8> = if apart { Vec.filled<u8>(f.w * f.h, 0u8) } else { [] }
+    let first = true
+    for i in 0..d.shapes.len() {
+        if !d.shapes[i].styles.contains(k) { continue }
+        let .Some(q) = d.lift(d.shapes[i], s.level, t) else { continue }
+        // Fills go straight to the frame's pixels. Lines are drawn first and moved after, so their width bends with them.
+        let to = if s.line { q } else { q.then(m) }
+        for x in paths[i] { x.trace(to, mut all) }
+        if apart {
+            if p.veil(all, s.even) is .Some(c) { lot_merge(mut veil, f.w, c, s.merge, first) } else if s.merge == 4 { fill(mut veil.items.slice_mut(0, f.w * f.h), 0) }
+            first = false
+            all.clear()
+        }
+    }
+    if apart { let c = Stamp.of(f.w, f.h, move veil); p.lay(mut f, c, s, t, m, o); return }
+    if all.is_empty() { return }
+    if p.measure { let b = svg.path_bbox(all); if b.valid { let q = Place { x: b.min_x, y: b.min_y, w: b.max_x - b.min_x, h: b.max_y - b.min_y }; p.saw(if s.line { lot_around(m, q) } else { q }) }; return }
+    let c = if s.line {
+        let w = s.width.one(t)
+        if s.dash.len() > 0 { let on: Vec<f64> = []; for x in s.dash { on.push(x.one(t)) }; all = lot_dash(all, on, s.shift.one(t)) }
+        p.line(all, m, w, s.cap, s.join, s.miter)
+    } else { p.veil(all, s.even) }
+    if c is .Some(x) { p.lay(mut f, x, s, t, m, o) }
+}
+
+/// Merge paths: the first outline less the others (3), what all share (4), or what only one has (5).
+@overflow(wrap)
+fn lot_merge(mut a: Vec<u8>, w: u64, s: Stamp, how: u64, first: bool) {
+    if first || how == 3 || how == 4 { lot_veil(mut a, w, s, 255, if first { 'a' } else if how == 3 { 's' } else { 'i' }); return }
+    let x0 = s.x.to_u64()
+    let y0 = s.y.to_u64()
+    for j in 0..std.num.min(s.h, a.len() / w - y0) { for i in 0..std.num.min(s.w, w - x0) {
+        let k = s.mask[j * s.w + i].to_u32()
+        let at = (j + y0) * w + i + x0
+        let v = a[at].to_u32()
+        a[at] = ((v * (255 - k) + k * (255 - v)) / 255).to_u8()
+    } }
+}
+
+fn lot_byte(x: f64) -> u32 { let v = (x * 255.0).to_f32().to_f64(); if v <= 0.0 { 0 } else if v >= 255.0 { 255 } else { v.to_u32() } }
+fn lot_ink(c: [f64; 3]) -> u32 { lot_byte(c[0]) << 16 | lot_byte(c[1]) << 8 | lot_byte(c[2]) }
+
+/// Paints a mask with a style's colour or gradient.
+fn LotPen.lay(mut p: LotPen, mut f: Frame, c: Stamp, s: LotStyle, t: f64, m: Matrix, o: f64) {
+    if s.grad is .Some(g) { p.glaze(mut f, c, g, t, m, o, s.blend); return }
+    f.stamp(c, 0.0, 0.0, ink(lot_ink([s.color.at(t, 0), s.color.at(t, 1), s.color.at(t, 2)])), Look { opacity: o, blend: s.blend, inside: .Some(p.inside) })
+}
+
+fn LotPen.saw(mut p: LotPen, b: Place) { p.seen = .Some(lot_join(p.seen, b)) }
+
+fn LotPen.fill(mut p: LotPen, mut f: Frame, d: svg.PathBuf, even: bool, rgb: u32, o: f64, blend: Blend) {
+    if p.veil(d, even) is .Some(c) { f.stamp(c, 0.0, 0.0, ink(rgb), Look { opacity: o, blend, inside: .Some(p.inside) }) }
+}
+
+/// The mask of a filled path, no larger than what shows of it, on even pixels.
+fn LotPen.veil(p: LotPen, d: svg.PathBuf, even: bool) -> Option<Stamp> {
+    let b = svg.path_bbox(d)
+    if !b.valid { return .None }
+    let x0 = std.f64.floor(std.num.max(b.min_x, 0.0) / 2.0) * 2.0
+    let y0 = std.f64.floor(std.num.max(b.min_y, 0.0) / 2.0) * 2.0
+    let x1 = std.num.min(std.f64.ceil(b.max_x / 2.0) * 2.0, p.w)
+    let y1 = std.num.min(std.f64.ceil(b.max_y / 2.0) * 2.0, p.h)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    // Masks are at least four pixels each way.
+    x0 = std.num.max(std.num.min(x0, x1 - 4.0), 0.0)
+    y0 = std.num.max(std.num.min(y0, y1 - 4.0), 0.0)
+    .Some(cover(d, even, x0, y0, std.num.max((x1 - x0).to_u64(), 4), std.num.max((y1 - y0).to_u64(), 4)))
+}
+
+/// The mask of a line along a path, drawn in the path's own space and moved by `m`.
+fn LotPen.line(mut p: LotPen, d: svg.PathBuf, m: Matrix, w: f64, cap: svg.LineCap, join: svg.LineJoin, miter: f64) -> Option<Stamp> {
+    if w <= 0.0 { return .None }
+    let o = svg.path_buf_new(64)
+    svg.expand_stroke(d, svg.StrokeStyle { width: w, cap, join, miter_limit: miter }, 0.1 / std.num.max(lot_scale(m), 1.0e-6), mut p.stroke, mut o)
+    p.veil(lot_through(o, m), false)
+}
+
+/// A path after a transform.
+fn lot_through(d: svg.PathBuf, m: Matrix) -> svg.PathBuf {
+    let o = svg.path_buf_new(d.cmds.len())
+    for c in d.cmds {
+        match c {
+            .Move { x, y } => { let q = m.at(x, y); o.move_to(q.0, q.1) }
+            .Line { x, y } => { let q = m.at(x, y); o.line_to(q.0, q.1) }
+            .Quad { cx, cy, x, y } => { let a = m.at(cx, cy); let q = m.at(x, y); o.quad_to(a.0, a.1, q.0, q.1) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { let a = m.at(c1x, c1y); let b = m.at(c2x, c2y); let q = m.at(x, y); o.cubic_to(a.0, a.1, b.0, b.1, q.0, q.1) }
+            .Close => o.close()
+        }
+    }
+    o
+}
+
+// ---- gradients
+
+/// A gradient's colours at 1024 places, as premultiplied Y, U and V less their zero, and transparency.
+fn LotGrad.table(g: LotGrad, t: f64) -> Vec<[f32; 4]> {
+    let n = g.n
+    let extra = g.stops.size()
+    let clear = extra > n * 4
+    let o: Vec<[f32; 4]> = Vec.with_capacity<[f32; 4]>(1025)
+    let at: Vec<f64> = []
+    let c: Vec<[f64; 3]> = []
+    for i in 0..n { at.push(std.f64.round(g.stops.at(t, i * 4) * 100.0) / 100.0); c.push([lot_round(g.stops.at(t, i * 4 + 1)), lot_round(g.stops.at(t, i * 4 + 2)), lot_round(g.stops.at(t, i * 4 + 3))]) }
+    let q: Vec<f64> = []
+    let a: Vec<[f64; 3]> = []
+    if clear { for i in 0..(extra - n * 4) / 2 { q.push(std.f64.round(g.stops.at(t, n * 4 + i * 2) * 100.0) / 100.0); a.push([g.stops.at(t, n * 4 + i * 2 + 1), 0.0, 0.0]) } }
+    for i in 0..1025u64 {
+        let x = i.to_f64() / 1024.0
+        let k = lot_between(at, c, x)
+        let s = if clear { unit(lot_between(q, a, x)[0]) } else { 1.0 }
+        let y = 0.2126 * k[0] + 0.7152 * k[1] + 0.0722 * k[2]
+        o.push([(219.0 * y * s).to_f32(), (224.0 * (k[2] - y) / 1.8556 * s).to_f32(), (224.0 * (k[0] - y) / 1.5748 * s).to_f32(), s.to_f32()])
+    }
+    o
+}
+fn lot_round(x: f64) -> f64 { std.f64.round(unit(x) * 255.0) / 255.0 }
+/// SVG's rule: a stop never comes before the one it follows.
+fn lot_between(at: Vec<f64>, c: Vec<[f64; 3]>, x: f64) -> [f64; 3] {
+    let n = at.len()
+    if n == 0 { return [0.0, 0.0, 0.0] }
+    let last = at[0]
+    if x < last { return c[0] }
+    for i in 1..n {
+        let to = std.num.max(at[i], last)
+        if x < to { let k = (x - last) / (to - last); let o = c[i]; for q in 0..3u64 { o[q] = c[i - 1][q] + (c[i][q] - c[i - 1][q]) * k }; return o }
+        last = to
+    }
+    c[n - 1]
+}
+
+/// Whether the clear stops sit where the colours do. If not, lottie-web lays them on as a mask of the same shape.
+fn LotGrad.apart(g: LotGrad, t: f64) -> bool {
+    let extra = g.stops.size()
+    if extra <= g.n * 4 { return false }
+    if (extra - g.n * 4) / 2 != g.n { return true }
+    for i in 0..g.n { if std.f64.abs(g.stops.at(t, i * 4) - g.stops.at(t, g.n * 4 + i * 2)) > 0.01 { return true } }
+    false
+}
+
+/// What a gradient is worked out from: a line, or a circle with its light at (`fx`, `fy`).
+@derive(Copy)
+struct LotRay { round: bool, x: f32, y: f32, dx: f32, dy: f32, k: f32 }
+
+@overflow(wrap)
+fn LotRay.at(r: LotRay, x: f32, y: f32) -> f32 {
+    let px = x - r.x
+    let py = y - r.y
+    let d = px * r.dx + py * r.dy
+    if !r.round { return d * r.k }
+    // How far out the circle through this point is, on the way from the light to the rim.
+    let q = d * d - r.k * (px * px + py * py)
+    (d - std.f32.sqrt(if q > 0.0 { q } else { 0.0 })) / r.k
+}
+
+fn LotPen.glaze(p: LotPen, mut f: Frame, c: Stamp, g: LotGrad, t: f64, m: Matrix, o: f64, blend: Blend) {
+    if g.n == 0 { return }
+    let .Some(b) = m.back() else { return }
+    let (sx, sy, ex, ey) = (g.s.at(t, 0), g.s.at(t, 1), g.e.at(t, 0), g.e.at(t, 1))
+    let r = std.f64.hypot(ex - sx, ey - sy)
+    let table = g.table(t)
+    let ray = LotRay { round: g.round, x: sx.to_f32(), y: sy.to_f32(), dx: (ex - sx).to_f32(), dy: (ey - sy).to_f32(), k: if r > 0.0 { (1.0 / (r * r)).to_f32() } else { 0.0 } }
+    if g.round {
+        let light = std.num.max(std.num.min(g.h.one(t) / 100.0, 0.99), -0.99) * r
+        let (s, k) = std.f64.sin_cos(std.f64.atan2(ey - sy, ex - sx) + g.a.one(t) * PI / 180.0)
+        ray = LotRay { round: true, x: (sx + k * light).to_f32(), y: (sy + s * light).to_f32(), dx: (0.0 - k * light).to_f32(), dy: (0.0 - s * light).to_f32(), k: (light * light - r * r).to_f32() }
+    }
+    let x = lot_glaze(c, table, ray, b, g.apart(t), r > 0.0)
+    f.lay_any(x.w, x.h, x.px.view_of(), x.al.view_of(), x.soft.view_of(), Place { x: c.x, y: c.y, w: c.w.to_f64(), h: c.h.to_f64() }, Look { opacity: o, blend, inside: .Some(p.inside) })
+}
+
+/// Colours a mask from a table.
+@overflow(wrap)
+fn lot_glaze(c: Stamp, table: Vec<[f32; 4]>, ray: LotRay, back: Matrix, twice: bool, any: bool) -> Pic {
+    let (w, h) = (c.w, c.h)
+    let n = w * h
+    let px: Vec<u8> = Vec.filled<u8>(n * 3 / 2, 128u8)
+    let al: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let us: Vec<f32> = Vec.filled<f32>(w * 2, 0.0f32)
+    let vs: Vec<f32> = Vec.filled<f32>(w * 2, 0.0f32)
+    let (ba, bd) = (back.a.to_f32(), back.d.to_f32())
+    for j in 0..h {
+        let r = j % 2 * w
+        let fx = (back.a * (c.x + 0.5) + back.b * (c.y + j.to_f64() + 0.5) + back.c).to_f32()
+        let fy = (back.d * (c.x + 0.5) + back.e * (c.y + j.to_f64() + 0.5) + back.f).to_f32()
+        for i in 0..w {
+            let k = c.mask[j * w + i]
+            px[j * w + i] = 16
+            if k == 0 { us[r + i] = 0.0; vs[r + i] = 0.0; continue }
+            let s = if any { ray.at(fx + ba * i.to_f32(), fy + bd * i.to_f32()) } else { 1.0 }
+            let e = table[if s <= 0.0 { 0 } else if s >= 1.0 { 1024 } else { (s * 1024.0 + 0.5).to_u64() }]
+            let a = k.to_f32() / 255.0
+            if twice { a = a * a }
+            px[j * w + i] = (16.5 + e[0] * a).to_u8()
+            al[j * w + i] = (e[3] * a * 255.0 + 0.5).to_u8()
+            us[r + i] = e[1] * a
+            vs[r + i] = e[2] * a
+        }
+        if j % 2 == 0 { continue }
+        for i in 0..w / 2 {
+            let l = if i == 0 { 0 } else { i * 2 - 1 }
+            let q = i * 2
+            px[n + j / 2 * (w / 2) + i] = (128.5 + (us[l] + us[w + l] + 2.0 * (us[q] + us[w + q]) + us[q + 1] + us[w + q + 1]) / 8.0).to_u8()
+            px[n * 5 / 4 + j / 2 * (w / 2) + i] = (128.5 + (vs[l] + vs[w + l] + 2.0 * (vs[q] + vs[w + q]) + vs[q + 1] + vs[w + q + 1]) / 8.0).to_u8()
+        }
+    }
+    let soft = halve_side(al.view_of(), w, h)
+    Pic { w, h, px: move px, al: move al, soft: move soft, key: 0, smaller: [] }
+}
+
+// ---- words
+
+fn Lottie.words(l: Lottie, mut f: Frame, mut p: LotPen, y: LotLayer, t: f64, m: Matrix) {
+    let .Some(x) = y.text else { return }
+    let .Some(k) = x.doc_at(t) else { return }
+    let size = x.docs[k].size / 100.0
+    let road: Option<LotPath> = .None
+    if x.along is .Some(a) { if a.mask < y.masks.len() { road = .Some(y.masks[a.mask].form.at(t)) } }
+    for q in x.at(t, road) {
+        let g = l.glyphs[q.glyph]
+        if g.d.is_empty() || q.opacity <= 0.0 && !p.measure { continue }
+        // Lines are drawn at the letter's own size, so their width isn't scaled with the letters.
+        let own = lot_through(g.d, Matrix { a: size, e: size })
+        let n = q.m.then(m)
+        let d = lot_through(own, n)
+        if p.measure { let b = svg.path_bbox(d); if b.valid { p.saw(Place { x: b.min_x, y: b.min_y, w: b.max_x - b.min_x, h: b.max_y - b.min_y }) }; continue }
+        let line = q.edge is .Some(_) && q.pen > 0.0
+        let o = std.num.min(q.opacity, 1.0)
+        if line && q.fill is .Some(_) && o < 1.0 {
+            let h = f.open()
+            p.letter(mut h, q, d, own, n, 1.0)
+            f.shut(move h, Look { opacity: o, inside: .Some(p.inside) })
+        } else { p.letter(mut f, q, d, own, n, o) }
+    }
+}
+fn LotPen.letter(mut p: LotPen, mut f: Frame, q: LotInk, d: svg.PathBuf, own: svg.PathBuf, m: Matrix, o: f64) {
+    if q.fill is .Some(c) { p.fill(mut f, d, false, lot_ink([lot_round(c[0]), lot_round(c[1]), lot_round(c[2])]), o, .Normal) }
+    if q.edge is .Some(c) { if p.line(own, m, q.pen, .Butt, .Round, 4.0) is .Some(s) { f.stamp(s, 0.0, 0.0, ink(lot_ink([lot_round(c[0]), lot_round(c[1]), lot_round(c[2])])), Look { opacity: o, inside: .Some(p.inside) }) } }
+}

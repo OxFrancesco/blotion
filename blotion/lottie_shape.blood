@@ -1,0 +1,527 @@
+namespace blotion
+
+// The shapes of a Lottie: outlines, what changes them on the way, and the fills and lines that paint them.
+// Which paint takes which outline, and the order of it all, follows lottie-web (https://github.com/airbnb/lottie-web, MIT).
+
+/// How far round a circle's handles reach, as lottie-web rounds it.
+const LOT_ROUND: f64 = 0.5519
+
+enum LotGeo { Free(LotForm), Rect { p: LotTrack, s: LotTrack, r: LotTrack }, Oval { p: LotTrack, s: LotTrack }, Star { sharp: bool, n: LotTrack, p: LotTrack, r: LotTrack, far: LotTrack, near: LotTrack, far_round: LotTrack, near_round: LotTrack } }
+
+/// An outline, the groups it sits in from the outside in, the paints it feeds and what changes it, innermost last.
+struct LotShape { geo: LotGeo, back: bool, chain: Vec<u64>, styles: Vec<u64>, mods: Vec<u64> }
+
+struct LotGrad { round: bool, s: LotTrack, e: LotTrack, h: LotTrack, a: LotTrack, n: u64, stops: LotTrack }
+
+/// A fill or a line. `level` says how many groups it sits in.
+struct LotStyle { line: bool, level: u64, even: bool, color: LotTrack, opacity: LotTrack, width: LotTrack, cap: svg.LineCap, join: svg.LineJoin, miter: f64, dash: Vec<LotTrack>, shift: LotTrack, grad: Option<LotGrad>, blend: Blend, merge: u64 }
+
+/// One of a repeater's copies.
+@derive(Copy)
+struct LotCopy { rep: u64, k: u64 }
+struct LotGroup { mover: Option<LotMover>, opacity: LotTrack, copy: Option<LotCopy>, blend: Blend }
+struct LotRepeat { count: LotTrack, shift: LotTrack, up: bool, mover: LotMover, from: LotTrack, to: LotTrack }
+
+@derive(Copy, Eq)
+enum LotHow { Trim, Round, Pucker, Zigzag }
+struct LotMod { how: LotHow, a: LotTrack, b: LotTrack, c: LotTrack, apart: bool }
+
+/// What to do, from the back to the front.
+@derive(Copy)
+enum LotOp { Open(u64), Close, Paint(u64) }
+
+struct LotDrawing { shapes: Vec<LotShape>, styles: Vec<LotStyle>, groups: Vec<LotGroup>, repeats: Vec<LotRepeat>, mods: Vec<LotMod>, ops: Vec<LotOp> }
+
+/// What's still open to outlines while reading a list from its end.
+struct LotReach { styles: Vec<u64>, mods: Vec<u64>, chain: Vec<u64>, old: bool, bytes: bool }
+
+const LOT_COPIES: f64 = 2000.0
+
+fn lot_blend(n: f64) -> Blend {
+    let i = n.to_u64()
+    if i == 1 { .Multiply } else if i == 2 { .Screen } else if i == 3 { .Overlay } else if i == 4 { .Darken } else if i == 5 { .Lighten } else if i == 6 { .ColorDodge } else if i == 7 { .ColorBurn } else if i == 8 { .HardLight }
+    else if i == 9 { .SoftLight } else if i == 10 { .Difference } else if i == 11 { .Exclusion } else if i == 12 { .Hue } else if i == 13 { .Saturation } else if i == 14 { .Color } else if i == 15 { .Luminosity } else { .Normal }
+}
+
+fn LotDrawing.new() -> LotDrawing { LotDrawing { shapes: [], styles: [], groups: [], repeats: [], mods: [], ops: [] } }
+
+/// `old` files say outside the outline whether it's closed, and `bytes` ones count colours to 255.
+fn LotDrawing.read(items: std.json.Value, old: bool, bytes: bool) -> LotDrawing {
+    let d = LotDrawing.new()
+    let r = LotReach { styles: [], mods: [], chain: [], old, bytes }
+    d.gather(items, items.len(), true, mut r)
+    d
+}
+
+/// Reads the first `end` items, last one first: that's the back. With `shown` off, outlines only feed paints further out.
+fn LotDrawing.gather(mut d: LotDrawing, items: std.json.Value, end: u64, shown: bool, mut r: LotReach) {
+    let styles = r.styles.len()
+    let mods = r.mods.len()
+    let seen = shown
+    let i = end
+    while i > 0 {
+        i -= 1
+        let .Some(x) = items.at_view(i) else { continue }
+        let ty = lot_text(x, "ty")
+        if ty == "fl" || ty == "st" || ty == "gf" || ty == "gs" { if seen { d.paint(x, ty, mut r) } }
+        else if ty == "gr" { if x.get_view("it") is .Some(it) { d.group(x, it, seen, mut r) } }
+        else if ty == "mm" { for q in r.styles { if d.styles[q].level == r.chain.len() { d.styles[q].merge = lot_num(x, "mm", 1.0).to_u64() } } }
+        else if ty == "rp" { d.repeat(x, items, i, seen, mut r); seen = false }
+        else if ty == "tm" || ty == "rd" || ty == "pb" || ty == "zz" { r.mods.push(d.mods.len()); d.mods.push(lot_mod(x, ty)) }
+        else if ty == "sh" || ty == "rc" || ty == "el" || ty == "sr" {
+            if lot_num(x, "hd", 0.0) != 0.0 || r.styles.len() == 0 { continue }
+            d.shapes.push(LotShape { geo: lot_geo(x, ty, r.old), back: lot_num(x, "d", 1.0) == 3.0, chain: r.chain.clone(), styles: r.styles.clone(), mods: r.mods.clone() })
+        }
+    }
+    r.styles.truncate(styles)
+    r.mods.truncate(mods)
+}
+
+fn LotDrawing.group(mut d: LotDrawing, x: std.json.Value, it: std.json.Value, shown: bool, mut r: LotReach) {
+    let g = LotGroup { mover: .None, opacity: LotTrack.of([100.0]), copy: .None, blend: lot_blend(lot_num(x, "bm", 0.0)) }
+    for k in 0..it.len() { if it.at_view(k) is .Some(q) { if lot_text(q, "ty") == "tr" { g.mover = .Some(LotMover.read(q, false)); g.opacity = lot_track(q, "o", [100.0]) } } }
+    d.within(move g, it, it.len(), shown, mut r)
+}
+
+fn LotDrawing.within(mut d: LotDrawing, move g: LotGroup, it: std.json.Value, end: u64, shown: bool, mut r: LotReach) {
+    r.chain.push(d.groups.len())
+    if shown { d.ops.push(.Open(d.groups.len())) }
+    d.groups.push(move g)
+    d.gather(it, end, shown, mut r)
+    if shown { d.ops.push(.Close) }
+    r.chain.truncate(r.chain.len() - 1)
+}
+
+/// Every copy is a group of its own. The originals stay only for paints outside the repeater.
+fn LotDrawing.repeat(mut d: LotDrawing, x: std.json.Value, items: std.json.Value, end: u64, shown: bool, mut r: LotReach) {
+    let .Some(tr) = x.get_view("tr") else { return }
+    let rep = d.repeats.len()
+    let count = lot_track(x, "c", [0.0])
+    let most = std.f64.ceil(std.num.min(count.most(), LOT_COPIES)).to_u64()
+    d.repeats.push(LotRepeat { count: move count, shift: lot_track(x, "o", [0.0]), up: lot_num(x, "m", 1.0) == 1.0, mover: LotMover.read(tr, false), from: lot_track(tr, "so", [100.0]), to: lot_track(tr, "eo", [100.0]) })
+    let k = most
+    while k > 0 {
+        k -= 1
+        d.within(LotGroup { mover: .None, opacity: LotTrack.of([100.0]), copy: .Some(LotCopy { rep, k }), blend: .Normal }, items, end, shown, mut r)
+    }
+}
+
+fn lot_mod(x: std.json.Value, ty: str) -> LotMod {
+    let none = LotTrack.of([0.0])
+    if ty == "tm" { LotMod { how: .Trim, a: lot_track(x, "s", [0.0]), b: lot_track(x, "e", [100.0]), c: lot_track(x, "o", [0.0]), apart: lot_num(x, "m", 1.0) == 2.0 } }
+    else if ty == "rd" { LotMod { how: .Round, a: lot_track(x, "r", [0.0]), b: none.clone(), c: move none, apart: false } }
+    else if ty == "pb" { LotMod { how: .Pucker, a: lot_track(x, "a", [0.0]), b: none.clone(), c: move none, apart: false } }
+    else { LotMod { how: .Zigzag, a: lot_track(x, "s", [0.0]), b: lot_track(x, "r", [0.0]), c: lot_track(x, "pt", [1.0]), apart: false } }
+}
+
+fn lot_geo(x: std.json.Value, ty: str, old: bool) -> LotGeo {
+    let z: [f64; 2] = [0.0, 0.0]
+    if ty == "rc" { return .Rect { p: lot_track(x, "p", z), s: lot_track(x, "s", z), r: lot_track(x, "r", z) } }
+    if ty == "el" { return .Oval { p: lot_track(x, "p", z), s: lot_track(x, "s", z) } }
+    if ty == "sr" { return .Star { sharp: lot_num(x, "sy", 1.0) == 1.0, n: lot_track(x, "pt", [5.0]), p: lot_track(x, "p", z), r: lot_track(x, "r", z), far: lot_track(x, "or", z), near: lot_track(x, "ir", z), far_round: lot_track(x, "os", z), near_round: lot_track(x, "is", z) } }
+    .Free(LotForm.read(x, "ks", if old { .Some(lot_num(x, "closed", 0.0) != 0.0) } else { .None }))
+}
+
+fn LotDrawing.paint(mut d: LotDrawing, x: std.json.Value, ty: str, mut r: LotReach) {
+    let line = ty == "st" || ty == "gs"
+    let cap = lot_num(x, "lc", 2.0)
+    let join = lot_num(x, "lj", 2.0)
+    let color = lot_track(x, "c", [0.0, 0.0, 0.0])
+    if r.bytes { color.divide(255.0) }
+    let s = LotStyle { line, level: r.chain.len(), even: lot_num(x, "r", 1.0) == 2.0, color: move color, opacity: lot_track(x, "o", [100.0]), width: lot_track(x, "w", [0.0]), cap: if cap == 1.0 { .Butt } else if cap == 3.0 { .Square } else { .Round }, join: if join == 1.0 { .Miter } else if join == 3.0 { .Bevel } else { .Round }, miter: lot_num(x, "ml", 4.0), dash: [], shift: LotTrack.of([0.0]), grad: .None, blend: lot_blend(lot_num(x, "bm", 0.0)), merge: 1 }
+    if ty == "gf" || ty == "gs" { if x.get_view("g") is .Some(g) { s.grad = .Some(LotGrad { round: lot_num(x, "t", 1.0) != 1.0, s: lot_track(x, "s", [0.0, 0.0]), e: lot_track(x, "e", [0.0, 0.0]), h: lot_track(x, "h", [0.0]), a: lot_track(x, "a", [0.0]), n: lot_num(g, "p", 0.0).to_u64(), stops: lot_track(g, "k", [0.0]) }) } }
+    if x.get_view("d") is .Some(q) {
+        for i in 0..q.len() { if q.at_view(i) is .Some(y) { if lot_text(y, "n") == "o" { s.shift = lot_track(y, "v", [0.0]) } else { s.dash.push(lot_track(y, "v", [0.0])) } } }
+    }
+    if lot_num(x, "hd", 0.0) == 0.0 { r.styles.push(d.styles.len()) }
+    d.ops.push(.Paint(d.styles.len()))
+    d.styles.push(move s)
+}
+fn LotTrack.divide(mut k: LotTrack, by: f64) {
+    for x in mut k.still { x = x / by }
+    for i in 0..k.steps.len() { for x in mut k.steps[i].s { x = x / by }; for x in mut k.steps[i].e { x = x / by } }
+}
+
+// ---- outlines at a moment
+
+fn LotShape.at(s: LotShape, t: f64) -> LotPath {
+    match s.geo {
+        .Free(f) => f.at(t),
+        .Rect { p, s: size, r } => lot_rect(p.at(t, 0), p.at(t, 1), size.at(t, 0) / 2.0, size.at(t, 1) / 2.0, r.one(t), s.back),
+        .Oval { p, s: size } => lot_oval(p.at(t, 0), p.at(t, 1), size.at(t, 0) / 2.0, size.at(t, 1) / 2.0, s.back),
+        .Star { sharp, n, p, r, far, near, far_round, near_round } => lot_star(if sharp { .Some((near.one(t), near_round.one(t) / 100.0)) } else { .None }, n.one(t), p.at(t, 0), p.at(t, 1), r.one(t), far.one(t), far_round.one(t) / 100.0, s.back),
+    }
+}
+
+/// From the right end of the top edge, clockwise.
+fn lot_rect(x: f64, y: f64, w: f64, h: f64, r: f64, back: bool) -> LotPath {
+    let q = std.num.min(std.num.min(w, h), r)
+    let c = q * (1.0 - LOT_ROUND)
+    let (l, u, a, b) = (x - w, y - h, x + w, y + h)
+    let o = LotPath { closed: true, p: [] }
+    if q == 0.0 { for k in [(a, u), (a, b), (l, b), (l, u)] { o.p.push([k.0, k.1, k.0, k.1, k.0, k.1]) } }
+    else {
+        o.p.push([a, u + q, a, u + c, a, u + q])
+        o.p.push([a, b - q, a, b - q, a, b - c])
+        o.p.push([a - q, b, a - c, b, a - q, b])
+        o.p.push([l + q, b, l + q, b, l + c, b])
+        o.p.push([l, b - q, l, b - c, l, b - q])
+        o.p.push([l, u + q, l, u + q, l, u + c])
+        o.p.push([l + q, u, l + c, u, l + q, u])
+        o.p.push([a - q, u, a - q, u, a - c, u])
+    }
+    if back { lot_back(o, 0) } else { o }
+}
+
+/// The same outline the other way round, still starting at point `from`.
+fn lot_back(p: LotPath, from: u64) -> LotPath {
+    let o = LotPath { closed: p.closed, p: [] }
+    let n = p.p.len()
+    for i in 0..n { let q = p.p[(from + n - i) % n]; o.p.push([q[0], q[1], q[4], q[5], q[2], q[3]]) }
+    o
+}
+
+fn lot_oval(x: f64, y: f64, w: f64, h: f64, back: bool) -> LotPath {
+    let (a, b) = (w * LOT_ROUND, h * LOT_ROUND)
+    let o = LotPath { closed: true, p: [[x, y - h, x - a, y - h, x + a, y - h], [x + w, y, x + w, y - b, x + w, y + b], [x, y + h, x + a, y + h, x - a, y + h], [x - w, y, x - w, y + b, x - w, y - b]] }
+    if back { lot_back(o, 0) } else { o }
+}
+
+/// A star when it has a `near` ring, a polygon when it doesn't.
+fn lot_star(near: Option<(f64, f64)>, points: f64, x: f64, y: f64, turn: f64, far: f64, round: f64, back: bool) -> LotPath {
+    let o = LotPath { closed: true, p: [] }
+    let whole = std.f64.floor(points)
+    let n = if near is .Some(_) { whole * 2.0 } else { whole }
+    if n < 1.0 { return o }
+    let way = if back { -1.0f64 } else { 1.0f64 }
+    let ang = 0.0 - PI / 2.0 + turn * PI / 180.0
+    for i in 0..n.to_u64() {
+        let (r, q) = if near is .Some(k) && i % 2 == 1 { k } else { (far, round) }
+        let (s, c) = std.f64.sin_cos(ang)
+        let reach = 2.0 * PI * r / (n * if near is .Some(_) { 2.0 } else { 4.0 }) * q * way
+        let (px, py) = (x + r * c, y + r * s)
+        // Handles lie across the line to the middle.
+        let (ox, oy) = if r == 0.0 { (0.0f64, 0.0f64) } else { (s, 0.0 - c) }
+        o.p.push([px, py, px + ox * reach, py + oy * reach, px - ox * reach, py - oy * reach])
+        ang += 2.0 * PI / n * way
+    }
+    o
+}
+
+// ---- what changes outlines
+
+/// Runs every modifier over the outlines it reaches, the innermost first.
+fn LotDrawing.change(d: LotDrawing, mut all: Vec<Vec<LotPath>>, t: f64) {
+    let m = d.mods.len()
+    while m > 0 {
+        m -= 1
+        let k = d.mods[m]
+        if k.how is .Trim { d.trim(mut all, m, t); continue }
+        let a = k.a.one(t)
+        if a == 0.0 { continue }
+        for i in 0..all.len() {
+            if !d.shapes[i].mods.contains(m) { continue }
+            let o: Vec<LotPath> = []
+            for p in all[i] { o.push(if k.how is .Round { lot_soften(p, a) } else if k.how is .Pucker { lot_pucker(p, a / 100.0) } else { lot_zigzag(p, a, std.num.max(0.0, std.f64.round(k.b.one(t))), k.c.one(t) == 2.0) }) }
+            all[i] = move o
+        }
+    }
+}
+
+/// Cuts a corner off every sharp point and rounds it.
+fn lot_soften(p: LotPath, r: f64) -> LotPath {
+    let o = LotPath { closed: p.closed, p: [] }
+    let n = p.p.len()
+    for i in 0..n {
+        let q = p.p[i]
+        let sharp = q[0] == q[2] && q[1] == q[3] && q[0] == q[4] && q[1] == q[5]
+        if !sharp || (i == 0 || i + 1 == n) && !p.closed { o.p.push(q); continue }
+        let a = lot_toward(q, p.p[(i + n - 1) % n], r)
+        let b = lot_toward(q, p.p[(i + 1) % n], r)
+        o.p.push([a.0, a.1, a.0, a.1, a.0 + (q[0] - a.0) * LOT_ROUND, a.1 + (q[1] - a.1) * LOT_ROUND])
+        o.p.push([b.0, b.1, b.0 + (q[0] - b.0) * LOT_ROUND, b.1 + (q[1] - b.1) * LOT_ROUND, b.0, b.1])
+    }
+    o
+}
+fn lot_toward(q: [f64; 6], to: [f64; 6], r: f64) -> (f64, f64) {
+    let far = std.f64.hypot(q[0] - to[0], q[1] - to[1])
+    let k = if far > 0.0 { std.num.min(far / 2.0, r) / far } else { 0.0 }
+    (q[0] + (to[0] - q[0]) * k, q[1] + (to[1] - q[1]) * k)
+}
+
+/// Pulls points to the middle and pushes handles out, or the other way.
+fn lot_pucker(p: LotPath, k: f64) -> LotPath {
+    let (x, y) = (0.0f64, 0.0f64)
+    let n = std.num.max(p.p.len(), 1).to_f64()
+    for q in p.p { x += q[0] / n; y += q[1] / n }
+    let o = LotPath { closed: p.closed, p: [] }
+    for q in p.p { o.p.push([q[0] + (x - q[0]) * k, q[1] + (y - q[1]) * k, q[2] - (x - q[2]) * k, q[3] - (y - q[3]) * k, q[4] - (x - q[4]) * k, q[5] - (y - q[5]) * k]) }
+    o
+}
+
+/// The four points of the curve from point `i` to the next.
+fn LotPath.piece(p: LotPath, i: u64) -> [f64; 8] {
+    let a = p.p[i % p.p.len()]
+    let b = p.p[(i + 1) % p.p.len()]
+    [a[0], a[1], a[4], a[5], b[2], b[3], b[0], b[1]]
+}
+fn LotPath.pieces(p: LotPath) -> u64 { if p.p.len() == 0 { 0 } else if p.closed { p.p.len() } else { p.p.len() - 1 } }
+
+fn lot_on(q: [f64; 8], t: f64) -> (f64, f64) {
+    let u = 1.0 - t
+    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+    (a * q[0] + b * q[2] + c * q[4] + d * q[6], a * q[1] + b * q[3] + c * q[5] + d * q[7])
+}
+fn lot_slope(q: [f64; 8], t: f64) -> (f64, f64) {
+    let u = 1.0 - t
+    let (a, b, c) = (u * u, 2.0 * u * t, t * t)
+    (3.0 * (a * (q[2] - q[0]) + b * (q[4] - q[2]) + c * (q[6] - q[4])), 3.0 * (a * (q[3] - q[1]) + b * (q[5] - q[3]) + c * (q[7] - q[5])))
+}
+
+fn lot_zigzag(p: LotPath, size: f64, ridges: f64, smooth: bool) -> LotPath {
+    let o = LotPath { closed: p.closed, p: [] }
+    let n = p.pieces()
+    if n == 0 { return o }
+    let way = -1.0f64
+    o.corner(p, 0, size, ridges, smooth, way)
+    for i in 0..n {
+        way = 0.0 - way
+        let q = p.piece(i)
+        let reach = if smooth { std.f64.hypot(q[6] - q[0], q[7] - q[1]) / ((ridges + 1.0) * 2.0) } else { 0.0 }
+        for k in 0..ridges.to_u64() {
+            let t = (k + 1).to_f64() / (ridges + 1.0)
+            let d = lot_slope(q, t)
+            o.peak(lot_on(q, t), std.f64.atan2(d.0, d.1), way, size, reach, reach)
+            way = 0.0 - way
+        }
+        o.corner(p, i + 1, size, ridges, smooth, way)
+    }
+    o
+}
+fn LotPath.peak(mut o: LotPath, at: (f64, f64), ang: f64, way: f64, size: f64, after: f64, before: f64) {
+    let (s, c) = std.f64.sin_cos(ang)
+    let x = at.0 + c * way * size
+    let y = at.1 - s * way * size
+    o.p.push([x, y, x - s * before, y - c * before, x + s * after, y + c * after])
+}
+fn LotPath.corner(mut o: LotPath, p: LotPath, i: u64, size: f64, ridges: f64, smooth: bool, way: f64) {
+    let n = p.p.len()
+    let q = p.p[i % n]
+    let a = p.p[if i == 0 { n - 1 } else { i - 1 }]
+    let b = p.p[(i + 1) % n]
+    let k = if smooth { 1.0 / ((ridges + 1.0) * 2.0) } else { 0.0 }
+    // Across the line between the points either side.
+    let ang = 0.0 - std.f64.atan2(a[0] - b[0], b[1] - a[1])
+    o.peak((q[0], q[1]), ang, way, size, std.f64.hypot(q[0] - b[0], q[1] - b[1]) * k, std.f64.hypot(q[0] - a[0], q[1] - a[1]) * k)
+}
+
+/// The distance walked along a curve, at even steps.
+struct LotWalk { at: Vec<f64> }
+fn lot_walk(q: [f64; 8]) -> LotWalk {
+    let o = LotWalk { at: Vec.with_capacity<f64>(LOT_PIECES) }
+    let last = (q[0], q[1])
+    let far = 0.0f64
+    for k in 0..LOT_PIECES {
+        let p = lot_on(q, k.to_f64() / (LOT_PIECES - 1).to_f64())
+        far += std.f64.hypot(p.0 - last.0, p.1 - last.1)
+        o.at.push(far)
+        last = p
+    }
+    o
+}
+fn LotWalk.all(w: LotWalk) -> f64 { w.at[LOT_PIECES - 1] }
+/// Where along the curve's own count the distance `part` falls, both from 0 to 1.
+fn LotWalk.find(w: LotWalk, part: f64) -> f64 {
+    let end = (LOT_PIECES - 1).to_f64()
+    if part >= 1.0 { return 1.0 }
+    if part * end < 1.0 { return 0.0 }
+    let far = part * w.all()
+    let lo: u64 = 0
+    let hi = LOT_PIECES - 1
+    while lo + 1 < hi { let m = (lo + hi) / 2; if w.at[m] <= far { lo = m } else { hi = m } }
+    let d = w.at[hi] - w.at[lo]
+    (lo.to_f64() + if d > 0.0 { (far - w.at[lo]) / d } else { 0.0 }) / end
+}
+
+/// The stretch of a curve between two of its counts.
+fn lot_stretch(q: [f64; 8], a: f64, b: f64) -> [f64; 8] {
+    let p = lot_on(q, a)
+    let e = lot_on(q, b)
+    let u = lot_slope(q, a)
+    let v = lot_slope(q, b)
+    let k = (b - a) / 3.0
+    [p.0, p.1, p.0 + u.0 * k, p.1 + u.1 * k, e.0 - v.0 * k, e.1 - v.1 * k, e.0, e.1]
+}
+
+fn LotDrawing.trim(d: LotDrawing, mut all: Vec<Vec<LotPath>>, m: u64, t: f64) {
+    let k = d.mods[m]
+    let o = k.c.one(t) / 360.0
+    o = o - std.f64.floor(o)
+    let s = std.f64.round((unit(k.a.one(t) / 100.0) + o) * 10000.0) / 10000.0
+    let e = std.f64.round((unit(k.b.one(t) / 100.0) + o) * 10000.0) / 10000.0
+    if s > e { std.mem.swap(mut s, mut e) }
+    if s == 0.0 && e == 1.0 { return }
+    let walks: Vec<Vec<LotWalk>> = []
+    let long: Vec<f64> = []
+    let whole = 0.0f64
+    let count: u64 = 0
+    for i in 0..all.len() {
+        let w: Vec<LotWalk> = []
+        let far = 0.0f64
+        if d.shapes[i].mods.contains(m) {
+            count += 1
+            if s < e { for p in all[i] { for c in 0..p.pieces() { let q = lot_walk(p.piece(c)); far += q.all(); w.push(move q) } } }
+        }
+        whole += far
+        walks.push(move w)
+        long.push(far)
+    }
+    let before = 0.0f64
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        if !d.shapes[i].mods.contains(m) { continue }
+        let out: Vec<LotPath> = []
+        if s < e {
+            if k.apart && count > 1 {
+                for r in lot_wrapped(s, e) {
+                    let a = r.0 * whole
+                    let b = r.1 * whole
+                    if b < before || a > before + long[i] { continue }
+                    lot_cut(all[i], walks[i], std.num.max(a - before, 0.0), std.num.min(b - before, long[i]), false, mut out)
+                }
+                before += long[i]
+            } else {
+                let join = all[i].len() > 0 && all[i][all[i].len() - 1].closed
+                let more = false
+                for r in lot_wrapped(s, e) { lot_cut(all[i], walks[i], r.0 * long[i], r.1 * long[i], more && join, mut out); more = true }
+            }
+        }
+        all[i] = move out
+    }
+}
+/// A stretch that runs past the end goes on from the start.
+fn lot_wrapped(s: f64, e: f64) -> Vec<(f64, f64)> { if e <= 1.0 { [(s, e)] } else if s >= 1.0 { [(s - 1.0, e - 1.0)] } else { [(s, 1.0), (0.0, e - 1.0)] } }
+
+/// Adds what lies between two distances along a list of outlines. With `join`, it goes on from the last one added.
+fn lot_cut(ps: Vec<LotPath>, w: Vec<LotWalk>, from: f64, to: f64, join: bool, mut out: Vec<LotPath>) {
+    let far = 0.0f64
+    let i: u64 = 0
+    let on = join && out.len() > 0
+    if from >= to { return }
+    for p in ps {
+        if far > to { return }
+        let whole = p.closed
+        let pen = on
+        let start = out.len()
+        for c in 0..p.pieces() {
+            let l = w[i].all()
+            if far + l < from { whole = false } else if far > to { whole = false } else {
+                let q = p.piece(c)
+                if from > far || to < far + l {
+                    whole = false
+                    q = lot_stretch(q, w[i].find((from - far) / std.num.max(l, 1.0e-12)), w[i].find((to - far) / std.num.max(l, 1.0e-12)))
+                }
+                if !pen { out.push(LotPath { closed: false, p: [[q[0], q[1], q[0], q[1], q[2], q[3]]] }); pen = true }
+                else { let n = out.len() - 1; let z = out[n].p.len() - 1; out[n].p[z][4] = q[2]; out[n].p[z][5] = q[3] }
+                let n = out.len() - 1
+                out[n].p.push([q[6], q[7], q[4], q[5], q[6], q[7]])
+            }
+            far += l
+            i += 1
+        }
+        if whole && out.len() > start { let n = out.len() - 1; out[n].closed = true }
+        on = false
+    }
+}
+
+// ---- copies
+
+/// The transform of copy `k` and how solid it is, or `.None` past the last one.
+fn LotRepeat.at(r: LotRepeat, k: u64, t: f64) -> Option<(LotMat, f64)> {
+    let n = std.f64.ceil(r.count.one(t))
+    if k.to_f64() >= n { return .None }
+    let turn = r.shift.one(t) + if r.up { k.to_f64() } else { n - 1.0 - k.to_f64() }
+    let a = r.from.one(t) / 100.0
+    let b = r.to.one(t) / 100.0
+    let solid = if n <= 1.0 { a } else { a + (b - a) * k.to_f64() / (n - 1.0) }
+    let ax = r.mover.a.at(t, 0)
+    let ay = r.mover.a.at(t, 1)
+    let p = r.mover.spot(t)
+    let sx = lot_times(r.mover.s.at(t, 0) / 100.0, turn)
+    let sy = lot_times(r.mover.s.at(t, 1) / 100.0, turn)
+    .Some((LotMat {}.shift(0.0 - ax, 0.0 - ay, 0.0).turn(r.mover.r.one(t) * turn).scale(sx, sy, 1.0).shift(ax + p[0] * turn, ay + p[1] * turn, 0.0), solid))
+}
+/// A scale applied `n` times over. Parts of a turn are mixed in a straight line.
+fn lot_times(s: f64, n: f64) -> f64 {
+    let whole = if n >= 0.0 { std.f64.floor(n) } else { std.f64.ceil(n) }
+    let part = std.f64.abs(n - whole)
+    let k = std.f64.pow(s, whole)
+    let q = s + (1.0 - s) * (1.0 - part)
+    if part == 0.0 { k } else if n >= 0.0 { k * q } else { k / q }
+}
+
+fn LotDrawing.place(d: LotDrawing, g: u64, t: f64) -> Option<(Matrix, f64)> {
+    if d.groups[g].copy is .Some(c) {
+        let .Some(q) = d.repeats[c.rep].at(c.k, t) else { return .None }
+        return .Some((q.0.flat(), q.1))
+    }
+    let m = if d.groups[g].mover is .Some(m) { m.at(t).flat() } else { Matrix {} }
+    .Some((m, d.groups[g].opacity.one(t) / 100.0))
+}
+
+/// Adds an outline to a path, moved by `m`.
+fn LotPath.trace(p: LotPath, m: Matrix, mut d: svg.PathBuf) {
+    if p.p.len() == 0 { return }
+    let x = { m.a * p.p[0][0] + m.b * p.p[0][1] + m.c }
+    let y = { m.d * p.p[0][0] + m.e * p.p[0][1] + m.f }
+    d.move_to(x, y)
+    for i in 0..p.pieces() {
+        let q = p.piece(i)
+        let ex = m.a * q[6] + m.b * q[7] + m.c
+        let ey = m.d * q[6] + m.e * q[7] + m.f
+        if q[0] == q[2] && q[1] == q[3] && q[4] == q[6] && q[5] == q[7] { if i + 1 < p.p.len() || ex != x || ey != y { d.line_to(ex, ey) } }
+        else { d.cubic_to(m.a * q[2] + m.b * q[3] + m.c, m.d * q[2] + m.e * q[3] + m.f, m.a * q[4] + m.b * q[5] + m.c, m.d * q[4] + m.e * q[5] + m.f, ex, ey) }
+    }
+    if p.closed { d.close() }
+}
+
+/// SVG's `stroke-dasharray` and `stroke-dashoffset`, starting afresh on every piece of the path.
+fn lot_dash(d: svg.PathBuf, on: Vec<f64>, shift: f64) -> svg.PathBuf {
+    let sum = 0.0f64
+    for x in on { if x < 0.0 { return svg.PathBuf { cmds: d.cmds.clone() } }; sum += x }
+    if sum <= 0.0 { return svg.PathBuf { cmds: d.cmds.clone() } }
+    let n = on.len()
+    if n % 2 == 1 { sum *= 2.0 }
+    let o = svg.path_buf_new(64)
+    let w = Path { d: svg.PathBuf { cmds: d.cmds.clone() } }.walk()
+    let first = shift - std.f64.floor(shift / sum) * sum
+    let i0: u64 = 0
+    while first >= on[i0 % n] && (first > 0.0 || on[i0 % n] == 0.0) && i0 < 2 * n { first -= on[i0 % n]; i0 += 1 }
+    let i = i0
+    let left = 0.0f64
+    for k in 0..w.pts.len() {
+        let q = w.pts[k]
+        if w.start[k] {
+            i = i0
+            left = on[i % n] - first
+            if i % 2 == 0 { o.move_to(q.0, q.1) }
+            continue
+        }
+        let a = w.pts[k - 1]
+        let l = w.at[k] - w.at[k - 1]
+        let at = 0.0f64
+        while l - at > left {
+            at += left
+            let x = a.0 + (q.0 - a.0) * at / l
+            let y = a.1 + (q.1 - a.1) * at / l
+            if i % 2 == 0 { o.line_to(x, y) } else { o.move_to(x, y) }
+            i += 1
+            left = on[i % n]
+            if o.cmds.len() > 200000 { return o }
+        }
+        left -= l - at
+        if i % 2 == 0 && l > 0.0 { o.line_to(q.0, q.1) }
+    }
+    o
+}
