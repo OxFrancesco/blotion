@@ -1,17 +1,474 @@
 namespace blotion
 
-// Effects that change colours in place.
+// Effects that change colours in place. Most work on the plain colour, without the transparency in it.
+
+/// Runs `how` on every pixel's plain colour and leaves its transparency alone.
+fn Sheet.regrade(mut s: Sheet, how: (Px) -> Px) {
+    s.shade { _, _, _, p => {
+        if p.a <= 0.0 { return Px {} }
+        let q = how(p.whole())
+        Px { r: sat(q.r), g: sat(q.g), b: sat(q.b), a: p.a }.times_alpha()
+    } }
+}
+
+/// Runs `how` on each colour by itself.
+fn Px.each(p: Px, how: (f32) -> f32) -> Px { Px { r: how(p.r), g: how(p.g), b: how(p.b), a: p.a } }
+fn Px.capped(p: Px) -> Px { Px { r: sat(p.r), g: sat(p.g), b: sat(p.b), a: p.a } }
+
+/// From sRGB to an amount of light, and back.
+fn to_light(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+fn from_light(x: f32) -> f32 { if x <= 0.0 { 0.0 } else if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 } }
+
+/// Numbers from 0 to 1 that look random and stay the same for the same place and seed.
+/// From "Hash without Sine" by Dave Hoskins, https://www.shadertoy.com/view/4djSRW, MIT licence.
+fn hash12(x: f32, y: f32) -> f32 {
+    let a = fract(x * 0.1031)
+    let b = fract(y * 0.1031)
+    let d = a * (b + 33.33) + b * (a + 33.33) + a * (a + 33.33)
+    fract((a + d + b + d) * (a + d))
+}
+
+/// Which colours an effect works on: `rgb`, `red`, `green` or `blue`.
+fn only(channel: str, p: Px, q: Px) -> Px {
+    if channel == "red" { Px { r: q.r, g: p.g, b: p.b, a: p.a } } else if channel == "green" { Px { r: p.r, g: q.g, b: p.b, a: p.a } } else if channel == "blue" { Px { r: p.r, g: p.g, b: q.b, a: p.a } } else { q }
+}
 
 /// `brightness`: from -1 to 1, 0 changes nothing.
 pub struct Brightness { pub amount: f64 = 0.0 }
 pub fn Sheet.brightness(mut s: Sheet, o: Brightness) {
     if s.noted("brightness", "${o.amount}") { return }
     let k = o.amount.to_f32()
-    s.shade { _, _, _, p => { let q = p.whole(); Px { r: sat(q.r + k), g: sat(q.g + k), b: sat(q.b + k), a: q.a }.times_alpha() } }
+    s.regrade { p => p.each { v => v + k } }
+}
+
+/// `contrast`: 1 changes nothing, 0 is flat grey.
+pub struct Contrast { pub amount: f64 = 1.0 }
+pub fn Sheet.contrast(mut s: Sheet, o: Contrast) {
+    if s.noted("contrast", "${o.amount}") { return }
+    let k = o.amount.to_f32()
+    let mid: f32 = 128.0 / 255.0
+    s.regrade { p => p.each { v => (v - mid) * k + mid } }
+}
+
+/// `exposure`: each stop up doubles the light.
+pub struct ExposureStops { pub stops: f64 = 0.0 }
+pub fn Sheet.exposure(mut s: Sheet, o: ExposureStops) {
+    if s.noted("exposure", "${o.stops}") { return }
+    let k = std.f32.exp2(o.stops.to_f32())
+    s.regrade { p => p.each { v => from_light(to_light(v) * k) } }
+}
+
+/// `grayscale`: 1 is fully grey.
+pub struct Grayscale { pub amount: f64 = 1.0 }
+pub fn Sheet.grayscale(mut s: Sheet, o: Grayscale) {
+    if s.noted("grayscale", "${o.amount}") { return }
+    let k = o.amount.to_f32()
+    s.regrade { p => { let l = p.light(); p.each { v => v + (l - v) * k } } }
+}
+
+/// `saturation`: 0 is grey, 1 changes nothing.
+pub struct Saturation { pub amount: f64 = 1.0 }
+pub fn Sheet.saturation(mut s: Sheet, o: Saturation) {
+    if s.noted("saturation", "${o.amount}") { return }
+    let k = o.amount.to_f32()
+    s.regrade { p => p.saturated(k) }
+}
+fn Px.saturated(p: Px, k: f32) -> Px { let l = p.light(); p.each { v => l + (v - l) * k } }
+
+/// `hue`: turns the colours round by `degrees`, as CSS's `hue-rotate` does.
+pub struct Hue { pub degrees: f64 = 0.0 }
+pub fn Sheet.hue(mut s: Sheet, o: Hue) {
+    if s.noted("hue", "${o.degrees}") { return }
+    let (sn, cs) = std.f64.sin_cos(o.degrees * PI / 180.0)
+    let n = sn.to_f32()
+    let c = cs.to_f32()
+    s.regrade { p => Px {
+        r: (0.213 + c * 0.787 - n * 0.213) * p.r + (0.715 - c * 0.715 - n * 0.715) * p.g + (0.072 - c * 0.072 + n * 0.928) * p.b,
+        g: (0.213 - c * 0.213 + n * 0.143) * p.r + (0.715 + c * 0.285 + n * 0.14) * p.g + (0.072 - c * 0.072 - n * 0.283) * p.b,
+        b: (0.213 - c * 0.213 - n * 0.787) * p.r + (0.715 - c * 0.715 + n * 0.715) * p.g + (0.072 + c * 0.928 + n * 0.072) * p.b,
+        a: p.a,
+    } }
+}
+
+/// `invert`: 1 is a full negative.
+pub struct Invert { pub amount: f64 = 1.0 }
+pub fn Sheet.invert(mut s: Sheet, o: Invert) {
+    if s.noted("invert", "${o.amount}") { return }
+    let k = o.amount.to_f32()
+    s.regrade { p => p.each { v => v + (1.0 - 2.0 * v) * k } }
+}
+
+/// `tint`: `amount` of the way to `color`.
+pub struct Tint { pub color: str = "#000000", pub amount: f64 = 0.5 }
+pub fn Sheet.tint(mut s: Sheet, o: Tint) {
+    if s.noted("tint", "${o.color} ${o.amount}") { return }
+    let c = css(o.color).whole()
+    let k = o.amount.to_f32() * c.a
+    s.regrade { p => p.mix(c, k) }
+}
+
+/// `linearGradientTint`: a tint that changes from `startColor` to `endColor` along a line. Points run from 0 to 1.
+pub struct LinearGradientTint { pub start: [f64; 2] = [0.0, 0.5], pub end: [f64; 2] = [1.0, 0.5], pub startColor: str = "#000000", pub endColor: str = "#ffffff", pub amount: f64 = 0.5 }
+pub fn Sheet.linear_gradient_tint(mut s: Sheet, o: LinearGradientTint) {
+    if s.noted("linear-gradient-tint", "${o.start[0]} ${o.start[1]} ${o.end[0]} ${o.end[1]} ${o.startColor} ${o.endColor} ${o.amount}") { return }
+    let a = css(o.startColor).whole()
+    let b = css(o.endColor).whole()
+    let k = o.amount.to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { _, x, y, p => {
+        if p.a <= 0.0 { return Px {} }
+        let c = a.mix(b, sat(along(o.start, o.end, x / w, y / h)))
+        let q = p.whole().mix(c, k * c.a)
+        Px { r: q.r, g: q.g, b: q.b, a: p.a }.times_alpha()
+    } }
+}
+
+/// How far a point is along the line from `a` to `b`: 0 at `a`, 1 at `b`.
+fn along(a: [f64; 2], b: [f64; 2], u: f32, v: f32) -> f32 {
+    let dx = (b[0] - a[0]).to_f32()
+    let dy = (b[1] - a[1]).to_f32()
+    let l = dx * dx + dy * dy
+    if l <= 0.0 { 0.0 } else { ((u - a[0].to_f32()) * dx + (v - a[1].to_f32()) * dy) / l }
+}
+
+/// `duotone`: one colour for what's darker than `threshold`, another for the rest.
+pub struct Duotone { pub darkColor: str = "#000000", pub lightColor: str = "#ffffff", pub threshold: f64 = 0.5 }
+pub fn Sheet.duotone(mut s: Sheet, o: Duotone) {
+    if s.noted("duotone", "${o.darkColor} ${o.lightColor} ${o.threshold}") { return }
+    let a = css(o.darkColor).whole()
+    let b = css(o.lightColor).whole()
+    let k = o.threshold.to_f32()
+    s.regrade { p => if p.luma() >= k { b } else { a } }
+}
+
+/// `levels`: stretches the tones between two points, bends the middle and fits them between two others.
+pub struct Levels { pub blackPoint: f64 = 0.0, pub whitePoint: f64 = 1.0, pub gamma: f64 = 1.0, pub outputBlack: f64 = 0.0, pub outputWhite: f64 = 1.0, pub channel: str = "rgb" }
+pub fn Sheet.levels(mut s: Sheet, o: Levels) {
+    if s.noted("levels", "${o.blackPoint} ${o.whitePoint} ${o.gamma} ${o.outputBlack} ${o.outputWhite} ${o.channel}") { return }
+    let lo = o.blackPoint.to_f32()
+    let wide = (o.whitePoint - o.blackPoint).to_f32()
+    let g = (1.0 / o.gamma).to_f32()
+    let a = o.outputBlack.to_f32()
+    let b = o.outputWhite.to_f32()
+    s.regrade { p => only(o.channel, p, p.each { v => a + (b - a) * std.f32.pow(sat((v - lo) / wide), g) }) }
+}
+
+/// `curves`: a graph from each tone to its new one, through `points`.
+pub struct Curves { pub points: Vec<[f64; 2]> = [[0.0, 0.0], [1.0, 1.0]], pub channel: str = "rgb", pub interpolation: str = "smooth", pub amount: f64 = 1.0 }
+pub fn Sheet.curves(mut s: Sheet, o: Curves) {
+    let t = ""
+    for p in o.points { t.push("${p[0]},${p[1]} ") }
+    if s.noted("curves", "$t${o.channel} ${o.interpolation} ${o.amount}") { return }
+    if o.points.len() < 2 { return }
+    let line = if o.interpolation == "linear" { o.points.clone() } else { spline_line(o.points) }
+    let table: Vec<f32> = [sat(on_line(line, i.to_f64() / 255.0).to_f32()) for i in 0..256u64]
+    let k = o.amount.to_f32()
+    s.regrade { p => only(o.channel, p, p.each { v => v + (from_table(table, v) - v) * k }) }
+}
+
+fn from_table(t: Vec<f32>, v: f32) -> f32 {
+    let x = sat(v) * 255.0
+    let i = std.num.min(x.to_u64(), 254)
+    t[i] + (t[i + 1] - t[i]) * (x - i.to_f32())
+}
+
+/// The height of a line through points at `x`. Flat beyond both ends.
+fn on_line(p: Vec<[f64; 2]>, x: f64) -> f64 {
+    if x <= p[0][0] { return p[0][1] }
+    for i in 1..p.len() {
+        if x <= p[i][0] {
+            let wide = p[i][0] - p[i - 1][0]
+            return if wide <= 0.0 { p[i][1] } else { p[i - 1][1] + (p[i][1] - p[i - 1][1]) * (x - p[i - 1][0]) / wide }
+        }
+    }
+    p[p.len() - 1][1]
+}
+
+/// A natural cubic spline through the points, as many short lines. It runs along the length of the graph, in x and in y,
+/// so a steep part bends no more than a flat one.
+fn spline_line(p: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let n = p.len()
+    let t: Vec<f64> = [0.0]
+    for i in 1..n { t.push(t[i - 1] + std.f64.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1])) }
+    let mx = spline_bends(t, p, 0)
+    let my = spline_bends(t, p, 1)
+    let o: Vec<[f64; 2]> = []
+    let far = p[0][0]
+    for i in 0..n - 1 {
+        for q in 0..512u64 {
+            let at = q.to_f64() / 512.0
+            // The line never turns back on itself.
+            far = std.f64.max(far, spline_at(t, p, mx, 0, i, at))
+            o.push([far, spline_at(t, p, my, 1, i, at)])
+        }
+    }
+    o.push([std.f64.max(far, p[n - 1][0]), p[n - 1][1]])
+    o
+}
+
+/// The second derivative at each point, 0 at both ends. `k` picks x or y.
+fn spline_bends(t: Vec<f64>, p: Vec<[f64; 2]>, k: u64) -> Vec<f64> {
+    let n = t.len()
+    let m: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let c: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    for i in 1..n - 1 {
+        let a = t[i] - t[i - 1]
+        let b = t[i + 1] - t[i]
+        let r = 6.0 * ((p[i + 1][k] - p[i][k]) / b - (p[i][k] - p[i - 1][k]) / a)
+        let d = 2.0 * (a + b) - a * c[i - 1]
+        c[i] = b / d
+        m[i] = (r - a * m[i - 1]) / d
+    }
+    for q in 1..n { let i = n - 1 - q; m[i] = m[i] - c[i] * m[i + 1] }
+    m
+}
+
+fn spline_at(t: Vec<f64>, p: Vec<[f64; 2]>, m: Vec<f64>, k: u64, i: u64, at: f64) -> f64 {
+    let h = t[i + 1] - t[i]
+    let b = at * h
+    let a = h - b
+    (m[i] * a * a * a + m[i + 1] * b * b * b) / (6.0 * h) + (p[i][k] / h - m[i] * h / 6.0) * a + (p[i + 1][k] / h - m[i + 1] * h / 6.0) * b
+}
+
+/// `lut`: grades with a table, the text of a `.cube` file.
+pub struct LutTable { pub content: str = "" }
+pub fn Sheet.lut(mut s: Sheet, o: LutTable) fails { Refused } {
+    if s.noted("lut", o.content) { return }
+    let l = Lut.parse(o.content)?
+    s.regrade { p => { let q = l.at(Rgb { r: p.r, g: p.g, b: p.b }); Px { r: q.r, g: q.g, b: q.b, a: p.a } } }
+}
+
+/// How much the tones at the dark end count: 1 at black, down to 0 at `reach`.
+fn dark_end(reach: f32, l: f32) -> f32 { let k = 1.0 - smoothstep(0.0, reach, l); k * k }
+
+/// Lifts or lowers shadows and highlights by up to a stop, on light rather than sRGB. `p` is light, and so is what it gives.
+fn Px.shadows_highlights(p: Px, shadows: f32, highlights: f32) -> Px {
+    let l = p.each { v => from_light(v) }.light()
+    let k = std.f32.exp2(shadows * dark_end(0.6, l) + highlights * dark_end(0.6, 1.0 - l))
+    Px { r: p.r * k, g: p.g * k, b: p.b * k, a: p.a }
+}
+
+/// `shadowsHighlights`: both from -1 to 1.
+pub struct ShadowsHighlights { pub shadows: f64 = 0.0, pub highlights: f64 = 0.0 }
+pub fn Sheet.shadows_highlights(mut s: Sheet, o: ShadowsHighlights) {
+    if s.noted("shadows-highlights", "${o.shadows} ${o.highlights}") { return }
+    let a = o.shadows.to_f32()
+    let b = o.highlights.to_f32()
+    s.regrade { p => p.each { v => to_light(v) }.shadows_highlights(a, b).each { v => from_light(v) } }
+}
+
+/// How much of each colour's light a white balance keeps. Grey keeps its lightness.
+fn balance(temperature: f64, tint: f64) -> Px {
+    let r = std.f64.exp2(0.3 * temperature + 0.15 * tint)
+    let g = std.f64.exp2(-0.3 * tint)
+    let b = std.f64.exp2(-0.3 * temperature + 0.15 * tint)
+    let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    Px { r: (r / l).to_f32(), g: (g / l).to_f32(), b: (b / l).to_f32(), a: 1.0 }
+}
+
+/// `whiteBalance`: warmer or cooler, and greener or more magenta, from -1 to 1.
+pub struct WhiteBalance { pub temperature: f64 = 0.0, pub tint: f64 = 0.0 }
+pub fn Sheet.white_balance(mut s: Sheet, o: WhiteBalance) {
+    if s.noted("white-balance", "${o.temperature} ${o.tint}") { return }
+    let k = balance(o.temperature, o.tint)
+    s.regrade { p => Px { r: from_light(to_light(p.r) * k.r), g: from_light(to_light(p.g) * k.g), b: from_light(to_light(p.b) * k.b), a: p.a } }
+}
+
+/// More colour where there's little, or less everywhere. HSL lightness stays.
+fn Px.vibrant(p: Px, k: f32) -> Px {
+    let hi = std.f32.max(p.r, std.f32.max(p.g, p.b))
+    let lo = std.f32.min(p.r, std.f32.min(p.g, p.b))
+    if hi - lo < 0.00001 { return p }
+    let l = (hi + lo) / 2.0
+    let c = (hi - lo) / (1.0 - std.f32.abs(2.0 * l - 1.0))
+    let n = if k > 0.0 { c + (1.0 - c) * k } else { c * (1.0 + k) }
+    p.each { v => l + (v - l) * n / c }
+}
+
+/// `vibrance`: from -1 to 1, stronger on muted colours.
+pub struct Vibrance { pub amount: f64 = 0.0 }
+pub fn Sheet.vibrance(mut s: Sheet, o: Vibrance) {
+    if s.noted("vibrance", "${o.amount}") { return }
+    let k = o.amount.to_f32()
+    s.regrade { p => p.vibrant(k) }
+}
+
+/// `colorCorrection`: the usual controls in one pass, in this order: exposure and white balance, shadows and highlights,
+/// blacks and whites, contrast, saturation, vibrance.
+pub struct ColorCorrection { pub exposure: f64 = 0.0, pub contrast: f64 = 1.0, pub pivot: f64 = 0.5, pub shadows: f64 = 0.0, pub highlights: f64 = 0.0, pub whites: f64 = 0.0, pub blacks: f64 = 0.0, pub temperature: f64 = 0.0, pub tint: f64 = 0.0, pub saturation: f64 = 1.0, pub vibrance: f64 = 0.0 }
+pub fn Sheet.color_correction(mut s: Sheet, o: ColorCorrection) {
+    if s.noted("color-correction", "${o.exposure} ${o.contrast} ${o.pivot} ${o.shadows} ${o.highlights} ${o.whites} ${o.blacks} ${o.temperature} ${o.tint} ${o.saturation} ${o.vibrance}") { return }
+    let e = std.f32.exp2(o.exposure.to_f32())
+    let k = balance(o.temperature, o.tint)
+    let shadows = o.shadows.to_f32()
+    let highlights = o.highlights.to_f32()
+    let whites = o.whites.to_f32()
+    let blacks = o.blacks.to_f32()
+    let contrast = o.contrast.to_f32()
+    let pivot = o.pivot.to_f32()
+    let saturation = o.saturation.to_f32()
+    let vibrance = o.vibrance.to_f32()
+    s.regrade { p => {
+        let q = Px { r: to_light(p.r) * k.r * e, g: to_light(p.g) * k.g * e, b: to_light(p.b) * k.b * e, a: p.a }
+        let t = q.shadows_highlights(shadows, highlights).each { v => from_light(v) }
+        let u = t.ends(blacks, whites).each { v => sat((v - pivot) * contrast + pivot) }
+        u.saturated(saturation).capped().vibrant(vibrance)
+    } }
+}
+
+/// Moves the tones nearest black and white. Lifting goes a fifth of the way to white, and lowering does the same at the other end.
+fn Px.ends(p: Px, blacks: f32, whites: f32) -> Px {
+    let l = p.light()
+    let b = blacks * dark_end(0.35, l)
+    let w = whites * dark_end(0.35, 1.0 - l)
+    p.each { v => {
+        let q = if b > 0.0 { v + std.f32.max(1.0 - v, 0.0) * 0.2 * b } else { v * (1.0 + b) }
+        if w > 0.0 { q + std.f32.max(1.0 - q, 0.0) * w } else { q * (1.0 + 0.2 * w) }
+    } }
+}
+
+/// `thermalVision`: lightness turned into the colours of a heat camera.
+pub struct ThermalVision { pub amount: f64 = 1.0, pub palette: Vec<str> = ["#020617", "#1238ff", "#00a6ff", "#00c853", "#d6f542", "#ffb000", "#ff2f00", "#ffffff"] }
+pub fn Sheet.thermal_vision(mut s: Sheet, o: ThermalVision) {
+    if s.noted("thermal-vision", "${o.amount} ${listed(o.palette)}") { return }
+    if o.palette.len() < 2 { return }
+    let c: Vec<Px> = [css(q).whole() for q in o.palette]
+    let k = o.amount.to_f32()
+    let top = (c.len() - 1).to_f32()
+    s.regrade { p => {
+        let x = sat(p.luma()) * top
+        let i = std.num.min(x.to_u64(), c.len() - 2)
+        p.mix(c[i].mix(c[i + 1], x - i.to_f32()), k)
+    } }
+}
+
+fn listed(v: Vec<str>) -> str {
+    let o = ""
+    for q in v { o.push(q); o.push(" ") }
+    o
+}
+
+/// `vignette`: a colour round the edges, or edges that fade away.
+pub struct Vignette { pub amount: f64 = 0.5, pub radius: f64 = 0.65, pub center: [f64; 2] = [0.5, 0.5], pub feather: f64 = 0.35, pub roundness: f64 = 1.0, pub color: str = "#000000", pub mode: str = "color" }
+pub fn Sheet.vignette(mut s: Sheet, o: Vignette) {
+    if s.noted("vignette", "${o.amount} ${o.radius} ${o.center[0]} ${o.center[1]} ${o.feather} ${o.roundness} ${o.color} ${o.mode}") { return }
+    let c = css(o.color)
+    let k = o.amount.to_f32()
+    let from = o.radius.to_f32()
+    let to = from + std.f32.max(o.feather.to_f32(), 0.000001)
+    let round = o.roundness.to_f32()
+    let cx = o.center[0].to_f32()
+    let cy = o.center[1].to_f32()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let fades = o.mode == "alpha"
+    s.shade { _, x, y, p => {
+        let dx = std.f32.abs(x / w - cx) * 2.0
+        let dy = std.f32.abs(y / h - cy) * 2.0
+        let box = std.f32.max(dx, dy)
+        let d = box + (std.f32.hypot(dx, dy) - box) * round
+        let t = smoothstep(from, to, d) * k
+        if fades { p.scale(1.0 - t) } else { p.under(c.scale(t)) }
+    } }
+}
+
+/// `whiteNoise`: grey static in place of the picture.
+pub struct WhiteNoise { pub amount: f64 = 1.0, pub seed: f64 = 0.0 }
+pub fn Sheet.white_noise(mut s: Sheet, o: WhiteNoise) {
+    if s.noted("white-noise", "${o.amount} ${o.seed}") { return }
+    let k = o.amount.to_f32()
+    let h = s.h.to_f32()
+    let (ox, oy) = seed_offset(o.seed + 1.0)
+    s.shade { _, x, y, p => { let n = hash12(x + ox, h - y + oy) * p.a; p.mix(Px { r: n, g: n, b: n, a: p.a }, k) } }
+}
+
+/// `noise`: grain added to the picture. With `premultiply` it's weaker where the picture is dark.
+pub struct Noise { pub amount: f64 = 0.15, pub seed: f64 = 0.0, pub premultiply: bool = false }
+pub fn Sheet.noise(mut s: Sheet, o: Noise) {
+    if s.noted("noise", "${o.amount} ${o.seed} ${o.premultiply}") { return }
+    let k = o.amount.to_f32()
+    let h = s.h.to_f32()
+    let (ox, oy) = seed_offset(o.seed)
+    s.shade { _, x, y, p => {
+        if p.a <= 0.0 { return Px {} }
+        let n = (hash12(x + ox, h - y + oy) - 0.5) * k
+        p.whole().each { v => sat(v + (if o.premultiply { n * v } else { n })) }.times_alpha()
+    } }
+}
+
+/// Where in the noise a seed looks. Seed 0 is the start.
+fn seed_offset(seed: f64) -> (f32, f32) {
+    let a = seed * 0.754877666
+    let b = seed * 0.569840296
+    (((a - std.f64.floor(a)) * 4096.0).to_f32(), ((b - std.f64.floor(b)) * 4096.0).to_f32())
+}
+
+/// `colorKey`: takes a colour out, for a green screen.
+pub struct ColorKey { pub keyColor: str = "#00ff00", pub similarity: f64 = 0.18, pub smoothness: f64 = 0.08, pub spillSuppression: f64 = 0.25 }
+pub fn Sheet.color_key(mut s: Sheet, o: ColorKey) {
+    if s.noted("color-key", "${o.keyColor} ${o.similarity} ${o.smoothness} ${o.spillSuppression}") { return }
+    let k = css(o.keyColor).whole()
+    let from = std.f32.max((o.similarity - o.smoothness).to_f32(), 0.0)
+    let to = std.f32.max((o.similarity + o.smoothness).to_f32(), from + 0.000001)
+    let spill = o.spillSuppression.to_f32()
+    s.shade { _, _, _, p => {
+        if p.a <= 0.0 { return Px {} }
+        let q = p.whole()
+        let d = std.f32.sqrt(((q.r - k.r) * (q.r - k.r) + (q.g - k.g) * (q.g - k.g) + (q.b - k.b) * (q.b - k.b)) / 3.0)
+        let c = q.without_spill(k, spill)
+        Px { r: c.r, g: c.g, b: c.b, a: p.a * smoothstep(from, to, d) }.times_alpha()
+    } }
+}
+
+/// Brings the key's strongest colour down towards the other two where it stands out.
+fn Px.without_spill(p: Px, key: Px, k: f32) -> Px {
+    if key.g >= key.r && key.g >= key.b { let m = (p.r + p.b) / 2.0; return Px { r: p.r, g: if p.g > m { p.g + (m - p.g) * k } else { p.g }, b: p.b, a: p.a } }
+    if key.b >= key.r { let m = (p.r + p.g) / 2.0; return Px { r: p.r, g: p.g, b: if p.b > m { p.b + (m - p.b) * k } else { p.b }, a: p.a } }
+    let m = (p.g + p.b) / 2.0
+    Px { r: if p.r > m { p.r + (m - p.r) * k } else { p.r }, g: p.g, b: p.b, a: p.a }
+}
+
+/// Points such as `[[0, 0], [1, 1]]`.
+fn Options.points(o: Options, k: str) -> Vec<[f64; 2]> {
+    let r: Vec<[f64; 2]> = []
+    if o.v.get_view(k) is .Some(x) {
+        for i in 0..x.len() { if x.at_view(i) is .Some(q) { if q.at_view(0) is .Some(a) && q.at_view(1) is .Some(b) { r.push([json_num(a) ?? 0.0, json_num(b) ?? 0.0]) } } }
+    }
+    r
 }
 
 fn Sheet.colour_effect(mut s: Sheet, name: str, o: Options) -> bool {
-    if name == "brightness" { let d = Brightness {}; s.brightness(Brightness { amount: o.num("amount", d.amount) }) }
+    if name == "brightness" { s.brightness(Brightness { amount: o.num("amount", 0.0) }) }
+    else if name == "contrast" { s.contrast(Contrast { amount: o.num("amount", 1.0) }) }
+    else if name == "exposure" { s.exposure(ExposureStops { stops: o.num("stops", 0.0) }) }
+    else if name == "grayscale" { s.grayscale(Grayscale { amount: o.num("amount", 1.0) }) }
+    else if name == "saturation" { s.saturation(Saturation { amount: o.num("amount", 1.0) }) }
+    else if name == "hue" { s.hue(Hue { degrees: o.num("degrees", 0.0) }) }
+    else if name == "invert" { s.invert(Invert { amount: o.num("amount", 1.0) }) }
+    else if name == "vibrance" { s.vibrance(Vibrance { amount: o.num("amount", 0.0) }) }
+    else if name == "tint" { s.tint(Tint { color: o.text("color", "#000000"), amount: o.num("amount", 0.5) }) }
+    else if name == "linear-gradient-tint" {
+        let d = LinearGradientTint {}
+        s.linear_gradient_tint(LinearGradientTint { start: o.pair("start", d.start), end: o.pair("end", d.end), startColor: o.text("startColor", d.startColor), endColor: o.text("endColor", d.endColor), amount: o.num("amount", d.amount) })
+    }
+    else if name == "duotone" { let d = Duotone {}; s.duotone(Duotone { darkColor: o.text("darkColor", d.darkColor), lightColor: o.text("lightColor", d.lightColor), threshold: o.num("threshold", d.threshold) }) }
+    else if name == "levels" { s.levels(Levels { blackPoint: o.num("blackPoint", 0.0), whitePoint: o.num("whitePoint", 1.0), gamma: o.num("gamma", 1.0), outputBlack: o.num("outputBlack", 0.0), outputWhite: o.num("outputWhite", 1.0), channel: o.text("channel", "rgb") }) }
+    else if name == "curves" { s.curves(Curves { points: if o.has("points") { o.points("points") } else { [[0.0, 0.0], [1.0, 1.0]] }, channel: o.text("channel", "rgb"), interpolation: o.text("interpolation", "smooth"), amount: o.num("amount", 1.0) }) }
+    else if name == "lut" { s.lut(LutTable { content: o.text("content", "") }) catch { _ => return false } }
+    else if name == "shadows-highlights" { s.shadows_highlights(ShadowsHighlights { shadows: o.num("shadows", 0.0), highlights: o.num("highlights", 0.0) }) }
+    else if name == "white-balance" { s.white_balance(WhiteBalance { temperature: o.num("temperature", 0.0), tint: o.num("tint", 0.0) }) }
+    else if name == "color-correction" {
+        s.color_correction(ColorCorrection { exposure: o.num("exposure", 0.0), contrast: o.num("contrast", 1.0), pivot: o.num("pivot", 0.5), shadows: o.num("shadows", 0.0), highlights: o.num("highlights", 0.0), whites: o.num("whites", 0.0), blacks: o.num("blacks", 0.0), temperature: o.num("temperature", 0.0), tint: o.num("tint", 0.0), saturation: o.num("saturation", 1.0), vibrance: o.num("vibrance", 0.0) })
+    }
+    else if name == "thermal-vision" { let d = ThermalVision {}; s.thermal_vision(ThermalVision { amount: o.num("amount", 1.0), palette: o.texts("palette", d.palette) }) }
+    else if name == "vignette" {
+        let d = Vignette {}
+        s.vignette(Vignette { amount: o.num("amount", d.amount), radius: o.num("radius", d.radius), center: o.pair("center", d.center), feather: o.num("feather", d.feather), roundness: o.num("roundness", d.roundness), color: o.text("color", d.color), mode: o.text("mode", d.mode) })
+    }
+    else if name == "white-noise" { s.white_noise(WhiteNoise { amount: o.num("amount", 1.0), seed: o.num("seed", 0.0) }) }
+    else if name == "noise" { s.noise(Noise { amount: o.num("amount", 0.15), seed: o.num("seed", 0.0), premultiply: o.on("premultiply", false) }) }
+    else if name == "color-key" { let d = ColorKey {}; s.color_key(ColorKey { keyColor: o.text("keyColor", d.keyColor), similarity: o.num("similarity", d.similarity), smoothness: o.num("smoothness", d.smoothness), spillSuppression: o.num("spillSuppression", d.spillSuppression) }) }
     else { return false }
     true
 }
