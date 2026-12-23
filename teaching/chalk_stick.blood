@@ -1,0 +1,207 @@
+namespace teaching
+
+/// Lays a cover of `c` with lightness `l` over one pixel.
+@inline
+fn chalk_over(mut a: [f32], mut b: [f32], i: u64, c: f32, l: f32) requires b.len == a.len {
+    if i >= a.len || c <= 0.0 { return }
+    a[i] = a[i] + c * (1.0 - a[i])
+    b[i] = b[i] + c * (l - b[i])
+}
+
+/// A stick of chalk, and the light that falls on it. Lengths are metres.
+@derive(Copy)
+pub struct ChalkStick {
+    pub thick: f64
+    pub long: f64
+    /// Which way it points from its tip: right, down and out of the board. Any length will do.
+    pub lean: [f64; 3] = [0.62, 0.70, 0.62]
+    /// Where the sunlight goes: right, down and into the board.
+    pub sun: [f64; 3] = [1.0, 0.30, 0.55]
+    /// How dark its shadow is: 0 for a stick out of the sun.
+    pub shadow: f64 = 0.88
+    /// How much of its length a metre of line takes.
+    pub wear: f64 = 0.0
+    pub opacity: f64 = 1.0
+    pub seed: u64 = 1
+}
+
+/// The chalk at a place of the pen. `used` is how many metres of line it has drawn, for its wear.
+pub fn ChalkMask.stick(mut m: ChalkMask, c: ChalkView, p: ChalkPen, k: ChalkStick, used: f64) {
+    if k.opacity <= 0.0 || !c.sees(p.u, p.v) { return }
+    let n = std.num.max(std.f64.sqrt(k.lean[0] * k.lean[0] + k.lean[1] * k.lean[1] + k.lean[2] * k.lean[2]), 0.000001)
+    let (du, dv, dn) = (k.lean[0] / n, k.lean[1] / n, k.lean[2] / n)
+    let long = std.num.max(k.thick * 1.2, k.long - k.wear * used)
+    let r = k.thick / 2.0
+    let (u1, v1, n1) = (p.u + du * long, p.v + dv * long, p.up + dn * long)
+    let near = c.scale(p.u, p.v)
+    // The shadow: every point of the stick slides along the light until it meets the board.
+    if k.shadow > 0.0 && k.sun[2] > 0.0 {
+        let (su, sv) = (k.sun[0] / k.sun[2], k.sun[1] / k.sun[2])
+        let (x0, y0) = c.at(p.u + p.up * su, p.v + p.up * sv, 0.0)
+        let (x1, y1) = c.at(u1 + n1 * su, v1 + n1 * sv, 0.0)
+        m.rod(ChalkRod { x0, y0, x1, y1, r0: near * r * 0.96, r1: near * r * 1.02, cap: 0.12, soft0: 0.7 + near * (r * 0.02 + p.up * 0.05), soft1: 0.8 + near * r * 0.16, cover: k.shadow * k.opacity, light: 0.0, nx: 0.0, ny: 0.0, nz: 0.0, solid: false, seed: 0.0 })
+    }
+    let (x0, y0) = c.at(p.u, p.v, p.up)
+    let (x1, y1) = c.at(u1, v1, n1)
+    // Its far end is closer to the viewer, so it looks a little thicker.
+    let w = c.m[8] * p.u + c.m[9] * p.v + c.m[11]
+    let grown = w / std.num.max(w * 0.3, c.m[8] * u1 + c.m[9] * v1 + c.m[10] * n1 + c.m[11])
+    let q = std.num.max(std.f64.sqrt(k.sun[0] * k.sun[0] + k.sun[1] * k.sun[1] + k.sun[2] * k.sun[2]), 0.000001)
+    m.rod(ChalkRod { x0, y0, x1, y1, r0: near * r, r1: near * r * grown, cap: dn, soft0: 0.7, soft1: 0.7 + near * r * 0.02, cover: k.opacity, light: 1.0, nx: 0.0 - k.sun[0] / q, ny: 0.0 - k.sun[1] / q, nz: k.sun[2] / q, solid: true, seed: k.seed.to_f64() * 7.3 })
+}
+
+/// A round bar on the picture, in pixels, or its shadow when it isn't `solid`. `cap` is how open its ends look, `n` where the light comes from.
+@derive(Copy)
+struct ChalkRod { x0: f64, y0: f64, x1: f64, y1: f64, r0: f64, r1: f64, cap: f64, soft0: f64, soft1: f64, cover: f64, light: f64, nx: f64, ny: f64, nz: f64, solid: bool, seed: f64 }
+
+fn chalk_clip(x: f64) -> f64 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x } }
+
+fn ChalkMask.rod(mut m: ChalkMask, r: ChalkRod) {
+    let far = std.num.max(r.r0, r.r1) * 1.2 + r.soft1 + 2.0
+    let .Some(b) = m.cut(std.num.min(r.x0, r.x1) - far, std.num.min(r.y0, r.y1) - far, std.num.max(r.x0, r.x1) + far, std.num.max(r.y0, r.y1) + far) else { return }
+    m.used = m.used.with(b)
+    let long = std.num.max(std.f64.hypot(r.x1 - r.x0, r.y1 - r.y0), 0.001)
+    let (tx, ty) = ((r.x1 - r.x0) / long, (r.y1 - r.y0) / long)
+    let n = m.w * m.h
+    for y in b.y0..b.y1 {
+        for x in b.x0..b.x1 {
+            let dx = x.to_f64() + 0.5 - r.x0
+            let dy = y.to_f64() + 0.5 - r.y0
+            let along = dx * tx + dy * ty
+            let side = dy * tx - dx * ty
+            let t = chalk_clip(along / long)
+            let wide = r.r0 + (r.r1 - r.r0) * t
+            // The end that writes is worn down on one side.
+            let worn = if r.solid { 1.0 - 0.16 * std.f64.exp(0.0 - std.num.max(0.0, along) / wide * 1.6) } else { 1.0 }
+            let e = side / (wide * worn)
+            let soft = r.soft0 + (r.soft1 - r.soft0) * t
+            let edge = (1.0 - std.f64.abs(e)) * wide * worn / soft + 0.5
+            if edge <= 0.0 { continue }
+            let round = std.f64.sqrt(std.num.max(0.0, 1.0 - e * e))
+            let start = (along + round * r.r0 * r.cap * 0.9) / r.soft0 + 0.5
+            let stop = (long + round * r.r1 * r.cap - along) / soft + 0.5
+            let c = chalk_clip(edge) * chalk_clip(start) * chalk_clip(stop) * r.cover
+            if c <= 0.0 { continue }
+            let l = r.light
+            if r.solid {
+                let gx = (along / r.r0 * 1.7 + r.seed).to_f32()
+                let gy = (e * 1.9 + 100.0 + r.seed).to_f32()
+                let blot = chalk_noise(m.tile.view_of()[0..65536], gx, gy).to_f64() * 0.6 + chalk_noise(m.tile.view_of()[0..65536], gx * 3.1, gy * 2.7).to_f64() * 0.4
+                // Round the stick the light falls off. The end that faces us is flat, with a chipped rim.
+                let lit = std.num.max(0.0, (0.0 - e * ty) * r.nx + e * tx * r.ny + round * r.nz)
+                let body = 0.40 + 0.62 * lit + 0.045 * blot
+                let end = long - round * r.r1 * r.cap
+                let face = chalk_clip((along - end) / soft + 0.5)
+                let rim = std.num.max(0.0, 1.0 - std.f64.abs(along - end) / (r.r1 * 0.13 + 0.4))
+                // Where it touches the board it's covered in its own dust.
+                l = body * (1.0 - face) + (0.70 + 0.14 * blot) * face + rim * 0.10 + 0.10 * std.f64.exp(0.0 - std.num.max(0.0, along) / r.r0 * 1.2)
+            }
+            chalk_over(mut m.a.items.slice_mut(0, n), mut m.b.items.slice_mut(0, n), y * m.w + x, c.to_f32(), (if l > 1.05 { 1.05f64 } else { l }).to_f32())
+        }
+    }
+}
+
+/// How sunny a point of the board is, from 0 to 1, read off the white plate, so the chalk's shadow only falls in sunlight.
+pub fn chalk_sun(white: blotion.Frame, c: ChalkView, u: f64, v: f64) -> f64 {
+    if white.plan { return 1.0 }
+    let (x, y) = c.at(u, v, 0.0)
+    let sum: f64 = 0.0
+    for j in 0..5u64 {
+        for i in 0..5u64 {
+            let px = std.num.max(0.0, std.num.min((white.w - 1).to_f64(), x + (i.to_f64() - 2.0) * 6.0)).to_u64()
+            let py = std.num.max(0.0, std.num.min((white.h - 1).to_f64(), y + (j.to_f64() - 2.0) * 6.0)).to_u64()
+            sum += white.px[py * white.w + px].to_f64()
+        }
+    }
+    chalk_ease(0.30, 0.62, ((sum / 25.0 - 16.0) / 219.0).to_f32()).to_f64()
+}
+
+// ---- dust
+
+/// Dust and crumbs that fall while the chalk writes. Everything follows from `seed` and the moment.
+@derive(Copy)
+pub struct ChalkDust {
+    /// Grains a second, and how many seconds one is seen.
+    pub rate: f64 = 260.0
+    pub life: f64 = 1.1
+    /// The size of a grain, in metres.
+    pub size: f64
+    /// How fast it speeds up, in metres a second each second, and how far it's thrown aside, in metres a second.
+    pub fall: f64
+    pub spread: f64
+    /// How long the shutter is open, in seconds: longer makes streaks.
+    pub shutter: f64 = 0.02
+    pub opacity: f64 = 0.55
+    pub seed: u64 = 1
+}
+
+/// Dust that suits writing with capitals `size` metres high.
+pub fn ChalkDust.of(size: f64, seed: u64) -> ChalkDust { ChalkDust { size: size * 0.0042, fall: size * 3.4, spread: size * 0.55, seed } }
+
+/// The dust in the air at second `now` of the writing. `now` can go on after the last stroke, until all of it has fallen.
+pub fn ChalkMask.dust(mut m: ChalkMask, l: ChalkLines, c: ChalkView, now: f64, d: ChalkDust) {
+    if l.at.len() < 2 || d.rate <= 0.0 || now <= 0.0 { return }
+    let first = std.f64.floor(std.num.max(0.0, now - d.life) * d.rate).to_u64()
+    let last = std.f64.ceil(std.num.min(now, l.seconds()) * d.rate).to_u64()
+    for i in first..last {
+        let t = (i.to_f64() + chalk_dice(i, d.seed)) / d.rate
+        let age = now - t
+        if age < 0.0 || age > d.life { continue }
+        let p = l.pen(t)
+        if p.up > 0.0 { continue }
+        let big = chalk_dice(i, d.seed + 1)
+        let vu = chalk_swing(i, d.seed + 2) * d.spread * (0.25 + big) + p.du * 0.05
+        let vv = chalk_swing(i, d.seed + 3) * d.spread * 0.6
+        // Fine dust floats, crumbs drop.
+        let g = d.fall * (0.35 + 0.65 * big)
+        m.fleck(c, ChalkFleck { u: p.u, v: p.v, vu, vv, g, age, shutter: d.shutter, size: d.size * (0.35 + 1.5 * big * big * big * big), cover: d.opacity * (0.45 + 0.55 * big) * (1.0 - age / d.life), drag: 2.2 })
+    }
+}
+
+/// A puff around a point `age` seconds after the chalk hits the board, in `n` grains.
+pub fn ChalkMask.burst(mut m: ChalkMask, c: ChalkView, u: f64, v: f64, age: f64, n: u64, d: ChalkDust) {
+    if age < 0.0 || age > d.life { return }
+    for i in 0..n {
+        let turn = chalk_dice(i, d.seed + 9) * 6.283185307
+        let big = chalk_dice(i, d.seed + 10)
+        let fast = d.spread * (0.15 + 3.2 * chalk_dice(i, d.seed + 11) * chalk_dice(i, d.seed + 12))
+        m.fleck(c, ChalkFleck { u, v, vu: std.f64.cos(turn) * fast, vv: std.f64.sin(turn) * fast, g: d.fall * (0.3 + 0.7 * big), age, shutter: d.shutter, size: d.size * (0.35 + 1.6 * big * big * big), cover: d.opacity * (0.3 + 0.7 * big) * (1.0 - age / d.life), drag: 3.0 })
+    }
+}
+
+/// One grain, thrown from a point and slowed by the air.
+@derive(Copy)
+struct ChalkFleck { u: f64, v: f64, vu: f64, vv: f64, g: f64, age: f64, shutter: f64, size: f64, cover: f64, drag: f64 }
+
+/// Draws the streak a grain leaves while the shutter is open.
+fn ChalkMask.fleck(mut m: ChalkMask, c: ChalkView, k: ChalkFleck) {
+    if k.cover <= 0.004 { return }
+    let was = std.num.max(0.0, k.age - k.shutter)
+    let k0 = (1.0 - std.f64.exp(0.0 - was * k.drag)) / k.drag
+    let k1 = (1.0 - std.f64.exp(0.0 - k.age * k.drag)) / k.drag
+    let (u1, v1) = (k.u + k.vu * k1, k.v + k.vv * k1 + k.g * k.age * k.age / 2.0)
+    if !c.sees(u1, v1) { return }
+    let (x0, y0) = c.at(k.u + k.vu * k0, k.v + k.vv * k0 + k.g * was * was / 2.0, 0.0)
+    let (x1, y1) = c.at(u1, v1, 0.0)
+    m.streak(x0, y0, x1, y1, k.size * c.scale(u1, v1) / 2.0, k.cover, 0.95)
+}
+
+/// A soft little line in pixels, fainter when it's thinner than a pixel.
+fn ChalkMask.streak(mut m: ChalkMask, x0: f64, y0: f64, x1: f64, y1: f64, radius: f64, cover: f64, light: f64) {
+    let r = std.num.max(radius, 0.55)
+    let k = cover * std.num.min(1.0, radius / r)
+    if k <= 0.004 { return }
+    let .Some(b) = m.cut(std.num.min(x0, x1) - r - 1.0, std.num.min(y0, y1) - r - 1.0, std.num.max(x0, x1) + r + 1.0, std.num.max(y0, y1) + r + 1.0) else { return }
+    m.used = m.used.with(b)
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let len2 = std.num.max(dx * dx + dy * dy, 0.000001)
+    let n = m.w * m.h
+    for y in b.y0..b.y1 {
+        for x in b.x0..b.x1 {
+            let (px, py) = (x.to_f64() + 0.5 - x0, y.to_f64() + 0.5 - y0)
+            let t = chalk_clip((px * dx + py * dy) / len2)
+            let c = chalk_clip(r + 0.5 - std.f64.hypot(px - dx * t, py - dy * t)) * k
+            chalk_over(mut m.a.items.slice_mut(0, n), mut m.b.items.slice_mut(0, n), y * m.w + x, c.to_f32(), light.to_f32())
+        }
+    }
+}

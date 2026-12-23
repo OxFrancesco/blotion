@@ -1,0 +1,5 @@
+/// `teaching`: what explainers are made of, drawn with Blotion. Chalk writing, wiping and a board to try them on.
+Package {
+    name: "teaching"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

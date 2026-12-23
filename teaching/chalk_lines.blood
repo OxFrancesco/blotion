@@ -1,0 +1,282 @@
+namespace teaching
+
+/// A number from 0 up to 1 that's always the same for the same two numbers.
+@overflow(wrap)
+fn chalk_dice(i: u64, seed: u64) -> f64 { (std.hash.wymix(i * 0x9E37_79B9_7F4A_7C15 ^ 0xA076_1D64_78BD_642F, seed * 0xD6E8_FEB8_6659_FD93 ^ 0xE703_7ED1_A0B4_28DB) >> 12).to_f64() / 4503599627370496.0 }
+/// The same from -1 to 1.
+fn chalk_swing(i: u64, seed: u64) -> f64 { chalk_dice(i, seed) * 2.0 - 1.0 }
+
+/// A point on a stroke. `u` and `v` are metres on the board, `s` the distance from where the stroke began, and `t` the second the chalk gets there.
+@derive(Copy)
+pub struct ChalkPoint { pub u: f64, pub v: f64, pub s: f64, pub t: f64, pub start: bool }
+
+/// Strokes in the order they're made, each point with its moment. The same strokes can be drawn up to any moment.
+/// `unit` is the size of what's being drawn: the hand moves as fast as it would for writing that tall.
+pub struct ChalkLines { pub at: Vec<ChalkPoint>, pub unit: f64, pub seed: u64, ends: Vec<u64> }
+
+pub fn ChalkLines.new(unit: f64, seed: u64) -> ChalkLines { ChalkLines { at: [], unit, seed, ends: [] } }
+
+/// Written straight away: a line of text whose baseline starts at (`u`, `v`), with capitals `size` high.
+pub fn ChalkLines.written(hand: ChalkHand, s: str, u: f64, v: f64, size: f64, seed: u64) -> ChalkLines { let l = ChalkLines.new(size, seed); let _ = l.text(hand, s, u, v, size); l }
+
+/// Heights a second for a hand that isn't in a hurry.
+const CHALK_SPEED: f64 = 7.5
+
+/// Puts the chalk down somewhere new, after a short lift.
+pub fn ChalkLines.down(mut l: ChalkLines, u: f64, v: f64) {
+    let n = l.at.len()
+    if n == 0 { l.at.push(ChalkPoint { u, v, s: 0.0, t: 0.0, start: true }); return }
+    let p = l.at[n - 1]
+    l.ends.push(n)
+    let far = std.f64.hypot(u - p.u, v - p.v) / l.unit
+    l.at.push(ChalkPoint { u, v, s: 0.0, t: p.t + 0.045 + std.num.min(far, 4.0) / (CHALK_SPEED * 1.6), start: true })
+}
+
+/// Draws on to a point. Slower where the line turns, and with a beat at a sharp corner.
+pub fn ChalkLines.to(mut l: ChalkLines, u: f64, v: f64) {
+    let n = l.at.len()
+    if n == 0 { l.down(u, v); return }
+    let p = l.at[n - 1]
+    let step = std.f64.hypot(u - p.u, v - p.v)
+    if step <= 0.0 { return }
+    let far = step / l.unit
+    let bend: f64 = 0.0
+    if !p.start {
+        let q = l.at[n - 2]
+        let was = std.f64.hypot(p.u - q.u, p.v - q.v)
+        let dot = ((p.u - q.u) * (u - p.u) + (p.v - q.v) * (v - p.v)) / (was * step)
+        bend = std.f64.acos(std.num.max(-1.0, std.num.min(1.0, dot)))
+    }
+    // The chalk gathers speed at the start of a stroke.
+    let ease = 1.0 + 1.2 * std.f64.exp(0.0 - p.s / l.unit * 6.0)
+    let turn = if bend > 0.6 { 0.02 + 0.015 * bend } else { 0.035 * bend }
+    l.at.push(ChalkPoint { u, v, s: p.s + step, t: p.t + far * ease / CHALK_SPEED + turn, start: false })
+}
+
+/// Straight, in pieces, with the small sway of a hand.
+pub fn ChalkLines.on_to(mut l: ChalkLines, u: f64, v: f64) {
+    let n = l.at.len()
+    if n == 0 { return }
+    let p = l.at[n - 1]
+    let long = std.f64.hypot(u - p.u, v - p.v)
+    if long <= 0.0 { return }
+    let k = std.num.max(2, std.num.min(400, std.f64.ceil(long / l.unit * 6.0).to_u64()))
+    let sway = std.num.min(l.unit * 0.012, long * 0.01)
+    let (a, b) = (chalk_dice(n, l.seed) * 6.28, chalk_dice(n + 7, l.seed) * 6.28)
+    for i in 1..k + 1 {
+        let t = i.to_f64() / k.to_f64()
+        let far = t * long / l.unit
+        let off = sway * (std.f64.sin(a + far * 1.3) * 0.7 + std.f64.sin(b + far * 3.1) * 0.3 - std.f64.sin(a) * 0.7 - std.f64.sin(b) * 0.3) * std.num.min(1.0, (1.0 - t) * 6.0)
+        l.to(p.u + (u - p.u) * t - (v - p.v) / long * off, p.v + (v - p.v) * t + (u - p.u) / long * off)
+    }
+}
+
+pub fn ChalkLines.line(mut l: ChalkLines, u0: f64, v0: f64, u1: f64, v1: f64) { l.down(u0, v0); l.on_to(u1, v1) }
+
+/// A line with a two-stroke head `head` long at its end.
+pub fn ChalkLines.arrow(mut l: ChalkLines, u0: f64, v0: f64, u1: f64, v1: f64, head: f64) {
+    l.line(u0, v0, u1, v1)
+    let long = std.num.max(std.f64.hypot(u1 - u0, v1 - v0), 0.000001)
+    let (x, y) = ((u1 - u0) / long, (v1 - v0) / long)
+    l.down(u1 - head * (0.86 * x - 0.5 * y), v1 - head * (0.86 * y + 0.5 * x))
+    l.on_to(u1, v1)
+    l.on_to(u1 - head * (0.86 * x + 0.5 * y), v1 - head * (0.86 * y - 0.5 * x))
+}
+
+/// A box, drawn round once.
+pub fn ChalkLines.rect(mut l: ChalkLines, u: f64, v: f64, w: f64, h: f64) { l.down(u, v); l.on_to(u, v + h); l.on_to(u + w, v + h); l.on_to(u + w, v); l.on_to(u - l.unit * 0.02, v) }
+
+/// A circle as a hand draws one: nearly round, its end running past its start.
+pub fn ChalkLines.circle(mut l: ChalkLines, u: f64, v: f64, r: f64) { l.oval(u, v, r, r) }
+pub fn ChalkLines.oval(mut l: ChalkLines, u: f64, v: f64, ru: f64, rv: f64) {
+    let n = std.num.max(48, std.num.min(720, (std.num.max(ru, rv) / l.unit * 60.0).to_u64()))
+    let a = chalk_dice(l.at.len(), l.seed) * 6.28
+    for i in 0..n + n / 24 + 1 {
+        let k = i.to_f64() / n.to_f64()
+        let t = 0.0 - 1.2 - k * 6.283185307
+        let q = 1.0 + 0.008 * std.f64.sin(t * 2.0 + a) + 0.006 * std.f64.sin(t * 3.0 + a * 2.0) - 0.012 * (k - 0.5)
+        let (x, y) = (u + ru * q * std.f64.cos(t), v + rv * q * std.f64.sin(t))
+        if i == 0 { l.down(x, y) } else { l.to(x, y) }
+    }
+}
+
+/// `n` tally marks `h` high, every fifth across the four before it. Gives back how wide they came out.
+pub fn ChalkLines.tally(mut l: ChalkLines, n: u64, u: f64, v: f64, h: f64) -> f64 {
+    let gap = h * 0.17
+    let five = gap * 5.4
+    for i in 0..n {
+        let x = u + (i / 5).to_f64() * five
+        let k = i % 5
+        let (a, b, c) = (chalk_swing(i, l.seed) * h * 0.03, chalk_swing(i + 1000, l.seed) * h * 0.03, chalk_swing(i + 2000, l.seed) * h * 0.04)
+        if k < 4 { let q = x + (k.to_f64() + 0.35) * gap; l.down(q + h * 0.05 + a, v + b); l.to(q + h * 0.025 + a / 2.0, v + h / 2.0); l.to(q + c, v + h + b) }
+        else { l.down(x - gap * 0.2, v + h * 0.86 + b); l.to(x + gap * 1.9, v + h * 0.5 + a); l.to(x + gap * 4.1, v + h * 0.12 + c) }
+    }
+    let whole = (n / 5).to_f64() * five
+    if n % 5 == 0 { std.num.max(0.0, whole - gap) } else { whole + (n % 5).to_f64() * gap }
+}
+
+/// Fills a box the quick way: one line back and forth, `gap` apart, leaning like handwriting.
+pub fn ChalkLines.scribble(mut l: ChalkLines, u: f64, v: f64, w: f64, h: f64, gap: f64) {
+    let far = w + h * 0.6
+    let n = std.f64.ceil(far / gap).to_u64()
+    let begun = false
+    for i in 0..n + 1 {
+        // Each stroke runs along u + v * 0.6 = c, cut to the box.
+        let c = i.to_f64() * gap + chalk_swing(i, l.seed) * gap * 0.25
+        let low = std.num.max(0.0, (c - w) / 0.6)
+        let high = std.num.min(h, c / 0.6)
+        if high <= low { continue }
+        let (a, b) = if i % 2 == 0 { (low, high) } else { (high, low) }
+        let j = chalk_swing(i + 500, l.seed) * gap * 0.3
+        if !begun { l.down(u + c - a * 0.6, v + a); begun = true } else { l.to(u + c - a * 0.6, v + a + j) }
+        l.to(u + c - (a + b) * 0.3 + j * 0.3, v + (a + b) / 2.0)
+        l.to(u + c - b * 0.6, v + b + j)
+    }
+}
+
+/// Any path of lines and curves, in metres. `closer` is how finely curves are cut, in parts of `unit`.
+pub fn ChalkLines.path(mut l: ChalkLines, p: blotion.Path) {
+    let (cx, cy, sx, sy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for c in p.d.cmds {
+        match c {
+            .Move { x, y } => { l.down(x, y); cx = x; cy = y; sx = x; sy = y }
+            .Line { x, y } => { l.on_to(x, y); cx = x; cy = y }
+            .Quad { cx: ax, cy: ay, x, y } => { l.bezier(cx, cy, cx + (ax - cx) * 2.0 / 3.0, cy + (ay - cy) * 2.0 / 3.0, x + (ax - x) * 2.0 / 3.0, y + (ay - y) * 2.0 / 3.0, x, y); cx = x; cy = y }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { l.bezier(cx, cy, c1x, c1y, c2x, c2y, x, y); cx = x; cy = y }
+            .Close => { if cx != sx || cy != sy { l.on_to(sx, sy) }; cx = sx; cy = sy }
+        }
+    }
+}
+fn ChalkLines.bezier(mut l: ChalkLines, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+    let long = std.f64.hypot(x1 - x0, y1 - y0) + std.f64.hypot(x2 - x1, y2 - y1) + std.f64.hypot(x3 - x2, y3 - y2)
+    let n = std.num.max(8, std.num.min(400, (long / l.unit * 24.0).to_u64()))
+    for i in 1..n + 1 {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        l.to(u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x3, u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3)
+    }
+}
+
+/// The same strokes broken into dashes of `on` with gaps of `off`.
+pub fn ChalkLines.dashed(l: ChalkLines, on: f64, off: f64) -> ChalkLines requires on > 0.0 && off > 0.0 {
+    let o = ChalkLines.new(l.unit, l.seed)
+    for i in 1..l.at.len() {
+        let (a, b) = (l.at[i - 1], l.at[i])
+        if b.start || b.s <= a.s { continue }
+        let s = a.s
+        let pen = false
+        if o.at.len() > 0 && !a.start { let k = a.s / (on + off); pen = (k - std.f64.floor(k)) * (on + off) < on - 0.000001 }
+        while s < b.s - 0.000000001 {
+            let k = std.f64.floor((s + 0.000000001) / (on + off))
+            let inside = s + 0.000000001 - k * (on + off) < on
+            let stop = std.num.min(b.s, if inside { k * (on + off) + on } else { (k + 1.0) * (on + off) })
+            if inside {
+                let (p, q) = ((s - a.s) / (b.s - a.s), (stop - a.s) / (b.s - a.s))
+                if !pen { o.down(a.u + (b.u - a.u) * p, a.v + (b.v - a.v) * p); pen = true }
+                o.to(a.u + (b.u - a.u) * q, a.v + (b.v - a.v) * q)
+            } else { pen = false }
+            s = std.num.max(stop, s + 0.000000002)
+        }
+    }
+    o
+}
+
+/// Adds a line of text whose baseline starts at (`u`, `v`), with capitals `size` high. `\n` starts a new line. Gives back its width.
+/// No two letters come out quite the same, and `seed` decides how they differ.
+pub fn ChalkLines.text(mut l: ChalkLines, hand: ChalkHand, s: str, u: f64, v: f64, size: f64) -> f64 {
+    let was = l.unit
+    l.unit = size
+    let k = size / 100.0
+    let x: f64 = 0.0
+    let y = v
+    let most: f64 = 0.0
+    let i: u64 = 0
+    for letter in s.chars() {
+        let c: u32 = letter
+        i += 1
+        if c == 10 { most = std.num.max(most, x); x = 0.0; y += size * 1.65; continue }
+        if hand.glyphs.get_view(c) is .Some(g) {
+            // A letter sits a little high or low, leans a little more or less, and is a little wider or narrower.
+            let up = chalk_swing(i, l.seed) * 1.6
+            let lean = hand.lean + chalk_swing(i, l.seed + 1) * 0.018
+            let wide = 1.0 + chalk_swing(i, l.seed + 2) * 0.03
+            let tall = 1.0 + chalk_swing(i, l.seed + 3) * 0.022
+            let turn = chalk_swing(i, l.seed + 4) * 0.02
+            for j in 0..g.x.len() {
+                let gx = g.x[j] * wide
+                let gy = g.y[j] * tall
+                let px = u + (x + gx + gy * lean) * k
+                let py = y - (gy + up + gx * turn) * k
+                if g.start[j] { l.down(px, py) } else { l.to(px, py) }
+            }
+        }
+        x += hand.advance(c)
+    }
+    l.unit = was
+    std.num.max(0.0, std.num.max(most, x) - hand.gap) * k
+}
+
+/// How many seconds they take.
+pub fn ChalkLines.seconds(l: ChalkLines) -> f64 { let n = l.at.len(); if n == 0 { 0.0 } else { l.at[n - 1].t } }
+
+/// Written faster or slower, to take `seconds` in all.
+pub fn ChalkLines.last(mut l: ChalkLines, seconds: f64) {
+    let all = l.seconds()
+    if all <= 0.0 { return }
+    let k = seconds / all
+    for p in mut l.at { p.t = p.t * k }
+}
+
+/// Adds other strokes after these, starting `wait` seconds after they end.
+pub fn ChalkLines.then(mut l: ChalkLines, o: ChalkLines, wait: f64) {
+    let from = l.seconds() + wait
+    for p in o.at { if p.start && l.at.len() > 0 { l.ends.push(l.at.len()) }; l.at.push(ChalkPoint { t: p.t + from, ..p }) }
+}
+
+/// How much chalk line there is up to second `t`, in metres.
+pub fn ChalkLines.length(l: ChalkLines, t: f64) -> f64 {
+    let far: f64 = 0.0
+    for i in 1..l.at.len() {
+        if l.at[i].start { continue }
+        let (a, b) = (l.at[i - 1], l.at[i])
+        if a.t >= t { break }
+        let k = if b.t <= t || b.t <= a.t { 1.0 } else { (t - a.t) / (b.t - a.t) }
+        far += (b.s - a.s) * k
+    }
+    far
+}
+
+/// Where the chalk is: on the board (`up` is 0) or lifted, `up` metres from it. `du` and `dv` are its way along, in metres a second.
+@derive(Copy)
+pub struct ChalkPen { pub u: f64, pub v: f64, pub up: f64, pub du: f64, pub dv: f64 }
+
+/// The first point later than `t`.
+fn ChalkLines.after(l: ChalkLines, t: f64) -> u64 {
+    let (a, b) = (0u64, l.at.len())
+    while a < b { let m = (a + b) / 2; if l.at[m].t <= t { a = m + 1 } else { b = m } }
+    a
+}
+
+/// The chalk at second `t`. Before the start it waits at the first point, and at the end it stays at the last.
+pub fn ChalkLines.pen(l: ChalkLines, t: f64) -> ChalkPen {
+    let n = l.at.len()
+    if n == 0 { return ChalkPen { u: 0.0, v: 0.0, up: 0.0, du: 0.0, dv: 0.0 } }
+    let i = l.after(t)
+    if i == 0 { return ChalkPen { u: l.at[0].u, v: l.at[0].v, up: 0.0, du: 0.0, dv: 0.0 } }
+    let a = l.at[i - 1]
+    if i >= n { return ChalkPen { u: a.u, v: a.v, up: 0.0, du: 0.0, dv: 0.0 } }
+    let b = l.at[i]
+    let gap = std.num.max(b.t - a.t, 0.000001)
+    let k = (t - a.t) / gap
+    if !b.start { return ChalkPen { u: a.u + (b.u - a.u) * k, v: a.v + (b.v - a.v) * k, up: 0.0, du: (b.u - a.u) / gap, dv: (b.v - a.v) / gap } }
+    let e = k * k * (3.0 - 2.0 * k)
+    let hop = std.num.min(0.10 * l.unit, 0.35 * std.f64.hypot(b.u - a.u, b.v - a.v) + 0.02 * l.unit)
+    ChalkPen { u: a.u + (b.u - a.u) * e, v: a.v + (b.v - a.v) * e, up: hop * 4.0 * k * (1.0 - k), du: (b.u - a.u) / gap, dv: (b.v - a.v) / gap }
+}
+
+/// The box they fill: left, top, right, bottom.
+pub fn ChalkLines.bounds(l: ChalkLines) -> [f64; 4] {
+    let o: [f64; 4] = [1.0e18, 1.0e18, -1.0e18, -1.0e18]
+    for p in l.at { o[0] = std.num.min(o[0], p.u); o[1] = std.num.min(o[1], p.v); o[2] = std.num.max(o[2], p.u); o[3] = std.num.max(o[3], p.v) }
+    o
+}
