@@ -1,0 +1,6 @@
+/// Three short lessons and a sheet of everything. `lessons render OUT.mp4 --comp pythagoras -- FONTS...`.
+Package {
+    name: "lessons"
+    entry: "lessons.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }, Dep { name: "teaching", allow_ffi: true }]
+}

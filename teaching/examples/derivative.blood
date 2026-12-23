@@ -1,0 +1,96 @@
+namespace lessons
+
+fn hill(x: f64) -> f64 { 0.15 * x * x + 0.4 }
+
+/// What moves in this lesson, with the numbers that move it.
+struct Slope { a: teaching.Axes, x: u64, h: u64, line: u64, near: u64, far: u64, legs: u64, number: u64, digits: teaching.Digits, place: teaching.Spot, dot: u64, trail: u64 }
+
+/// A line through two points of a graph turns into the tangent as they meet. Then the tangent runs along.
+fn derivative(mut s: teaching.Stage) -> Slope needs { blotion.Native } fails { blotion.Refused } {
+    let a = teaching.axes((0.0, 6.0, 1.0), (0.0, 5.0, 1.0), 6.6, 5.4).shift(teaching.spot(-3.1, -0.45))
+    let title = s.text("The slope at a single point", 44.0)?.to_edge(teaching.UP, 0.5).align(teaching.line(a.at(0.0, 0.0), teaching.CENTER), teaching.LEFT)
+    let _ = s.write(title)
+    let _ = s.fade_in(a.grid().fade(0.45), teaching.CENTER)
+    let _ = s.create(a.lines())
+    let _ = s.fade_in(a.numbers(s, 28.0)?, teaching.CENTER)
+    s.play_lagged(1.8, 0.2)
+    let _ = s.create(a.plot(0.0, 5.4, { v => hill(v) }).stroke(teaching.BLUE, 6.0))
+    let _ = s.write(s.tex("f(x)", 40.0)?.paint(teaching.BLUE).next_to_spot(a.at(5.4, hill(5.4)), teaching.RIGHT, 0.15))
+    s.during(0.6, 1.0)
+    s.play(1.5)
+
+    let x = s.tracker(1.2)
+    let h = s.tracker(3.6)
+    let right = teaching.spot(1.75, 0.0)
+    let quotient = s.tex(r"\frac{f(x+h) - f(x)}{h}", 54.0)?.paint_words("h", teaching.RED).next_to_spot(right.plus(teaching.spot(0.0, 1.2)), teaching.RIGHT, 0.0)
+    let said = s.fade_in(s.text_lines("Two points give a line,\nand a line has a slope.", 32.0, teaching.LEFT)?.next_to_spot(right.plus(teaching.spot(0.0, 2.95)), teaching.RIGHT, 0.0), teaching.UP.times(0.25))
+    let legs = s.fade_in(slope_legs(a, 1.2, 3.6), teaching.CENTER)
+    let line = s.create(a.secant(1.2, 3.6, 7.0, { v => hill(v) }))
+    let near = s.grow(teaching.dot(a.at(1.2, hill(1.2)), 0.1))
+    let far = s.grow(teaching.dot(a.at(4.8, hill(4.8)), 0.1).paint(teaching.RED))
+    s.play_lagged(1.8, 0.25)
+    let formula = s.write(quotient)
+    let digits = s.digits(48.0)?
+    let slope_name = s.tex(r"\text{slope} =", 48.0)?.next_to_spot(right.plus(teaching.spot(0.0, -0.3)), teaching.RIGHT, 0.0)
+    let _ = s.write(slope_name)
+    let place = teaching.spot(slope_name.at(teaching.RIGHT).x + 0.18, slope_name.base ?? 0.0)
+    let number = s.fade_in(slope_number(digits, place, 1.2, 3.6), teaching.CENTER)
+    s.play_lagged(1.6, 0.3)
+    s.wait(0.8)
+
+    // The second point comes closer and closer.
+    let closer = s.text_lines("Bring them together,\nand it becomes the tangent.", 32.0, teaching.LEFT)?.next_to_spot(right.plus(teaching.spot(0.0, 2.95)), teaching.RIGHT, 0.0)
+    s.fade_out(said, teaching.UP.times(0.25)); s.during(0.0, 0.14)
+    let said2 = s.fade_in(closer, teaching.UP.times(0.25)); s.during(0.12, 0.28)
+    s.count_to(h, 0.001)
+    s.play(3.6)
+    s.fade_out(far, teaching.CENTER)
+    s.fade_out(legs, teaching.CENTER)
+    let limit = s.tex(r"f'(x) = \lim_{h \to 0} \frac{f(x+h) - f(x)}{h}", 36.0)?.paint_words("h", teaching.RED).paint_words("f'(x)", teaching.YELLOW).next_to_spot(right.plus(teaching.spot(0.0, 1.2)), teaching.RIGHT, 0.0)
+    s.rewrite(formula, limit)
+    s.play(1.4)
+    s.wait(1.0)
+
+    // Slopes all along, drawn as a graph of their own.
+    let last = s.text_lines("Every point has its slope.\nTogether they are f′.", 32.0, teaching.LEFT)?.next_to_spot(right.plus(teaching.spot(0.0, 2.95)), teaching.RIGHT, 0.0)
+    s.fade_out(said2, teaching.UP.times(0.25)); s.during(0.0, 0.4)
+    let _ = s.fade_in(last, teaching.UP.times(0.25)); s.during(0.35, 0.9)
+    s.count_to(x, 0.3)
+    s.play(1.4)
+    let trail = s.add(slope_trail(a, 0.3))
+    let dot = s.grow(teaching.dot(a.at(0.3, steep(0.3)), 0.08).paint(teaching.YELLOW))
+    s.play(0.4)
+    s.count_to(x, 5.2)
+    s.eased(blotion.ease(.Sin).in_out())
+    s.play(4.0)
+    let _ = s.write(s.tex("f'(x)", 40.0)?.paint(teaching.YELLOW).next_to_spot(a.at(5.2, steep(5.2)), teaching.RIGHT, 0.2))
+    s.play(0.8)
+    s.wait(1.4)
+    Slope { a, x, h, line, near, far, legs, number, digits, place, dot, trail }
+}
+
+fn steep(x: f64) -> f64 { 0.3 * x }
+
+/// Across by h, then up to the graph.
+fn slope_legs(a: teaching.Axes, x: f64, h: f64) -> teaching.Thing {
+    teaching.group([teaching.line(a.at(x, hill(x)), a.at(x + h, hill(x))).stroke(teaching.RED, 3.0), teaching.line(a.at(x + h, hill(x)), a.at(x + h, hill(x + h))).stroke(teaching.PALE_GREY, 3.0)]).dashed(0.1, 0.07)
+}
+
+fn slope_number(d: teaching.Digits, place: teaching.Spot, x: f64, h: f64) -> teaching.Thing {
+    d.number((hill(x + h) - hill(x)) / h, 2).paint(teaching.YELLOW).shift(place)
+}
+
+fn slope_trail(a: teaching.Axes, x: f64) -> teaching.Thing { a.plot(0.3, std.num.max(x, 0.301), { v => steep(v) }).stroke(teaching.YELLOW, 5.0) }
+
+/// Puts everything that moves where it is in this frame.
+fn Slope.follow(k: Slope, mut l: teaching.StageLive) {
+    let x = l.value(k.x)
+    let h = l.value(k.h)
+    l.swap(k.line, k.a.secant(x, h, 2.8 + 4.2 * std.num.min(h / 3.6, 1.0), { v => hill(v) }))
+    l.swap(k.near, teaching.dot(k.a.at(x, hill(x)), 0.1))
+    l.swap(k.far, teaching.dot(k.a.at(x + h, hill(x + h)), 0.1).paint(teaching.RED))
+    l.swap(k.legs, slope_legs(k.a, x, h))
+    l.swap(k.number, slope_number(k.digits, k.place, x, h))
+    l.swap(k.dot, teaching.dot(k.a.at(x, steep(x)), 0.08).paint(teaching.YELLOW))
+    l.swap(k.trail, slope_trail(k.a, x))
+}

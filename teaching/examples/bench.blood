@@ -1,0 +1,33 @@
+namespace lessons
+
+fn wave(x: f64) -> f64 { 0.5 * std.f64.sin(2.0 * x) + x / 4.0 }
+fn touch(a: teaching.Axes, x: f64) -> teaching.Thing { teaching.group([a.tangent(x, 3.0, { v => wave(v) }), teaching.dot(a.at(x, wave(x)), 0.08)]) }
+
+/// The scene of bench/scene.py. Returns its axes, the number that moves and what moves with it.
+fn bench(mut s: teaching.Stage) -> (teaching.Axes, u64, u64) needs { blotion.Native } fails { blotion.Refused } {
+    let eq = s.write(s.tex(r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", 72.0)?)
+    s.play(1.5)
+    s.become(eq, s.tex(r"f(x) = \frac{1}{2} \sin(2x) + \frac{x}{4}", 48.0)?.to_edge(teaching.UP, 0.5))
+    s.play(1.0)
+    let a = teaching.axes((-4.0, 4.0, 1.0), (-2.0, 2.0, 1.0), 10.0, 5.0).shift(teaching.spot(0.0, -0.6))
+    let lines = s.create(a.lines().paint(teaching.WHITE))
+    s.play(1.0)
+    let graph = s.create(a.plot(-4.0, 4.0, { x => wave(x) }))
+    s.play(1.5)
+    let x = s.tracker(-3.5)
+    let line = s.add(touch(a, -3.5))
+    s.count_to(x, 3.5)
+    s.play(3.0)
+    for id in [lines, graph, line] { s.fade_out(id, teaching.CENTER) }
+    s.play(0.5)
+    let squares: Vec<teaching.Thing> = []
+    for _ in 0..24u64 { squares.push(teaching.square(0.7).fill(teaching.TEAL, 0.5).stroke(teaching.TEAL, 4.0)) }
+    let grid = teaching.arrange_grid(squares, 6, 0.3, 0.3).shift(teaching.spot(0.0, -0.6))
+    let ids: Vec<u64> = []
+    for i in 0..24u64 { ids.push(s.fade_in(grid.member(i), teaching.UP.times(0.3))) }
+    s.play_lagged(1.5, 0.15)
+    for i in 0..24u64 { s.become(ids[i], teaching.circle(0.35).fill(teaching.RED, 0.5).stroke(teaching.RED, 4.0).move_to(grid.member(i).center())) }
+    s.play(1.5)
+    s.wait(1.0)
+    (a, x, line)
+}

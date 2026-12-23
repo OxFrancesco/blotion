@@ -1,0 +1,229 @@
+namespace teaching
+
+// Getting two things ready to turn into each other: the same number of parts, loops and curves on both sides.
+
+/// Part `i` of `a` becomes part `i` of `b` during `when[i]`, both from 0 to 1.
+struct StagePair { a: Vec<ThingPart>, b: Vec<ThingPart>, when: Vec<(f64, f64)> }
+
+fn StagePair.new() -> StagePair { StagePair { a: [], b: [], when: [] } }
+
+fn StagePair.join(mut s: StagePair, p: ThingPart, q: ThingPart, from: f64, to: f64) {
+    let (u, v) = pair_loops(p.loops, q.loops)
+    let a = p.clone()
+    let b = q.clone()
+    a.loops = move u
+    b.loops = move v
+    // What isn't there yet takes the other side's colour, so it doesn't flash through a third one.
+    if a.fill_opacity == 0.0 { a.fill = b.fill } else if b.fill_opacity == 0.0 { b.fill = a.fill }
+    if a.stroke_opacity == 0.0 || a.width == 0.0 { a.stroke = b.stroke; a.width = b.width; a.stroke_opacity = 0.0 }
+    else if b.stroke_opacity == 0.0 || b.width == 0.0 { b.stroke = a.stroke; b.width = a.width; b.stroke_opacity = 0.0 }
+    s.a.push(move a)
+    s.b.push(move b)
+    s.when.push((from, to))
+}
+
+/// Something that only comes or only goes.
+fn StagePair.alone(mut s: StagePair, p: ThingPart, comes: bool, from: f64, to: f64) {
+    let gone = p.clone()
+    gone.fill_opacity = 0.0
+    gone.stroke_opacity = 0.0
+    if comes { s.a.push(move gone); s.b.push(p.clone()) } else { s.a.push(p.clone()); s.b.push(move gone) }
+    s.when.push((from, to))
+}
+
+/// Every part into a part, in order. The side with fewer parts uses some of them more than once. Manim's `Transform`.
+fn stage_pair(a: Thing, b: Thing) -> StagePair {
+    let s = StagePair.new()
+    let (n, m) = (a.parts.len(), b.parts.len())
+    if n == 0 { for p in b.parts { s.alone(p, true, 0.0, 1.0) }; return s }
+    if m == 0 { for p in a.parts { s.alone(p, false, 0.0, 1.0) }; return s }
+    let all = std.num.max(n, m)
+    for i in 0..all {
+        let p = a.parts[i * n / all].clone()
+        let q = b.parts[i * m / all].clone()
+        // The second use of a part starts, or ends, unseen: two on top of each other would look bold.
+        if i > 0 && (i - 1) * n / all == i * n / all { p.fill_opacity = 0.0; p.stroke_opacity = 0.0 }
+        if i > 0 && (i - 1) * m / all == i * m / all { q.fill_opacity = 0.0; q.stroke_opacity = 0.0 }
+        s.join(p, q, 0.0, 1.0)
+    }
+    s
+}
+
+/// The same letters glide to their new places, the rest fades. Manim's `TransformMatchingShapes` and `TransformMatchingTex`.
+fn stage_match(a: Thing, b: Thing) -> StagePair {
+    let s = StagePair.new()
+    let (n, m) = (a.parts.len(), b.parts.len())
+    // The longest run of letters that keep their order.
+    let best: Vec<u32> = Vec.filled<u32>((n + 1) * (m + 1), 0u32)
+    let w = m + 1
+    let i = n
+    while i > 0 {
+        i -= 1
+        let j = m
+        while j > 0 {
+            j -= 1
+            best[i * w + j] = if pair_same(a.parts[i], b.parts[j]) { best[(i + 1) * w + j + 1] + 1 } else { std.num.max(best[(i + 1) * w + j], best[i * w + j + 1]) }
+        }
+    }
+    let used: Vec<bool> = Vec.filled<bool>(m, false)
+    let left: Vec<u64> = []
+    let q: u64 = 0
+    for p in 0..n {
+        let to = m
+        let j = q
+        // Step past letters of `b` that the best run doesn't need.
+        while j < m && best[p * w + j] > best[(p + 1) * w + j] { if pair_same(a.parts[p], b.parts[j]) && best[p * w + j] == best[(p + 1) * w + j + 1] + 1 { to = j; break }; j += 1 }
+        if to < m { used[to] = true; q = to + 1; s.join(a.parts[p], b.parts[to], 0.0, 1.0) } else { left.push(p) }
+    }
+    // Then letters that changed order, each to the nearest one that's free.
+    for p in left {
+        let from = a.box_of(p, p + 1).center()
+        let to = m
+        let far = 1.0e18f64
+        for j in 0..m { if !used[j] && pair_same(a.parts[p], b.parts[j]) { let d = b.box_of(j, j + 1).center().minus(from).length(); if d < far { far = d; to = j } } }
+        if to < m { used[to] = true; s.join(a.parts[p], b.parts[to], 0.0, 1.0) } else { s.alone(a.parts[p], false, 0.0, 0.45) }
+    }
+    for j in 0..m { if !used[j] { s.alone(b.parts[j], true, 0.5, 1.0) } }
+    s
+}
+
+fn pair_same(a: ThingPart, b: ThingPart) -> bool { a.tag != 0 && a.tag == b.tag }
+
+// ---- loops
+
+/// Both lists with as many loops, and as many curves in each.
+fn pair_loops(a: Vec<ThingLoop>, b: Vec<ThingLoop>) -> (Vec<ThingLoop>, Vec<ThingLoop>) {
+    let same = a.len() == b.len()
+    if same { for i in 0..a.len() { if a[i].pts.len() != b[i].pts.len() || a[i].closed != b[i].closed { same = false } } }
+    if same { return (a.clone(), b.clone()) }
+    let u: Vec<ThingLoop> = []
+    let v: Vec<ThingLoop> = []
+    let p = pair_order(a)
+    let q = pair_order(b)
+    // The largest loop is an outline. Closed loops that run the other way round are holes, and only meet holes.
+    let turn_a = p.len() > 0 && a[p[0]].turn_area() < 0.0
+    let turn_b = q.len() > 0 && b[q[0]].turn_area() < 0.0
+    for holes in [false, true] {
+        let x = [i for i in p if loop_is_hole(a[i], turn_a) == holes]
+        let y = [i for i in q if loop_is_hole(b[i], turn_b) == holes]
+        for i in 0..std.num.max(x.len(), y.len()) {
+            if i >= x.len() { let l = b[y[i]]; u.push(loop_dot(l)); v.push(l.clone()) }
+            else if i >= y.len() { let l = a[x[i]]; u.push(l.clone()); v.push(loop_dot(l)) }
+            else { let (c, d) = pair_loop(a[x[i]], b[y[i]], turn_a != turn_b); u.push(move c); v.push(move d) }
+        }
+    }
+    (u, v)
+}
+
+fn loop_is_hole(l: ThingLoop, turned: bool) -> bool { l.closed && l.turn_area() != 0.0 && (l.turn_area() < 0.0) != turned }
+
+/// The largest loops first, so outlines meet outlines and holes meet holes.
+fn pair_order(l: Vec<ThingLoop>) -> Vec<u64> {
+    let size: Vec<f64> = []
+    let o: Vec<u64> = []
+    for i in 0..l.len() { size.push(std.f64.abs(l[i].turn_area())); if l[i].pts.len() > 0 { o.push(i) } }
+    for i in 1..std.num.max(o.len(), 1) { let k = i; while k > 0 && size[o[k]] > size[o[k - 1]] { let t = o[k]; o[k] = o[k - 1]; o[k - 1] = t; k -= 1 } }
+    o
+}
+
+/// The loop shrunk to its middle.
+fn loop_dot(l: ThingLoop) -> ThingLoop {
+    let b = ThingBox.nothing()
+    l.widen(mut b)
+    let c = b.center()
+    let o = l.clone()
+    for p in mut o.pts { p = c }
+    o
+}
+
+/// `turned` when the outlines of the two shapes run round in different ways.
+fn pair_loop(a: ThingLoop, b: ThingLoop, turned: bool) -> (ThingLoop, ThingLoop) {
+    let n = std.num.max(std.num.max(a.count(), b.count()), 1)
+    if a.closed && b.closed { n = std.num.max(n, 8) }
+    let u = if turned && a.closed && b.closed { loop_cut(a.backwards(), n) } else { loop_cut(a, n) }
+    let v = loop_cut(b, n)
+    if a.closed && b.closed { let k = loop_offset(u, v); u = loop_start_at(u, k) }
+    (u, v)
+}
+
+/// The same loop with `n` curves: the longest pieces are cut first.
+fn loop_cut(l: ThingLoop, n: u64) -> ThingLoop {
+    let c = l.count()
+    if c == n { return l.clone() }
+    let o = ThingLoop.begin(l.pts[0])
+    o.closed = l.closed
+    if c == 0 { for _ in 0..n { o.line_to(l.pts[0]) }; return o }
+    let len: Vec<f64> = []
+    let cuts: Vec<u64> = Vec.filled<u64>(c, 1u64)
+    for i in 0..c { len.push(curve_length(l.pts[i * 3], l.pts[i * 3 + 1], l.pts[i * 3 + 2], l.pts[i * 3 + 3])) }
+    for _ in c..n {
+        let k: u64 = 0
+        for i in 1..c { if len[i] / cuts[i].to_f64() > len[k] / cuts[k].to_f64() { k = i } }
+        cuts[k] += 1
+    }
+    for i in 0..c {
+        for k in 0..cuts[i] {
+            let q = curve_part(l.pts[i * 3], l.pts[i * 3 + 1], l.pts[i * 3 + 2], l.pts[i * 3 + 3], k.to_f64() / cuts[i].to_f64(), (k + 1).to_f64() / cuts[i].to_f64())
+            o.curve_to(q[1], q[2], q[3])
+        }
+    }
+    o
+}
+
+/// Which curve of `a` should come first so its points lie nearest to those of `b`, both seen from their middles.
+fn loop_offset(a: ThingLoop, b: ThingLoop) -> u64 {
+    let n = a.count()
+    let p = CENTER
+    let q = CENTER
+    for i in 0..n { p = p.plus(a.pts[i * 3]); q = q.plus(b.pts[i * 3]) }
+    let move_by = q.minus(p).times(1.0 / n.to_f64())
+    let best: u64 = 0
+    let least = 1.0e18f64
+    for k in 0..n {
+        let s = 0.0f64
+        for i in 0..n { let d = a.pts[(i + k) % n * 3].plus(move_by).minus(b.pts[i * 3]); s += d.x * d.x + d.y * d.y; if s >= least { break } }
+        // A little better isn't worth a turn.
+        if s < least * 0.999 { least = s; best = k }
+    }
+    best
+}
+
+fn loop_start_at(l: ThingLoop, k: u64) -> ThingLoop {
+    let n = l.count()
+    if k == 0 || n == 0 { return l.clone() }
+    let o = ThingLoop.begin(l.pts[k * 3])
+    o.closed = l.closed
+    for i in 0..n { let c = (i + k) % n * 3; o.curve_to(l.pts[c + 1], l.pts[c + 2], l.pts[c + 3]) }
+    o
+}
+
+// ---- in between
+
+/// Part way from `a` to `b`. With `arc`, points swing round by that many degrees on the way.
+fn part_between(a: ThingPart, b: ThingPart, p: f64, arc: f64) -> ThingPart {
+    let loops: Vec<ThingLoop> = []
+    let half = arc * blotion.PI / 360.0
+    let bent = std.f64.abs(arc) > 0.01
+    let (s, c) = std.f64.sin_cos(half * 2.0 * p)
+    let k = if bent { 0.5 / std.f64.tan(half) } else { 0.0 }
+    for i in 0..a.loops.len() {
+        let u = a.loops[i]
+        let v = b.loops[i]
+        let pts: Vec<Spot> = Vec.with_capacity<Spot>(u.pts.len())
+        for j in 0..u.pts.len() {
+            let x = u.pts[j]
+            let y = v.pts[j]
+            if !bent { pts.push(x.toward(y, p)); continue }
+            let d = y.minus(x)
+            let m = x.toward(y, 0.5).plus(d.left_of().times(k))
+            let r = x.minus(m)
+            pts.push(Spot { x: m.x + r.x * c - r.y * s, y: m.y + r.x * s + r.y * c })
+        }
+        loops.push(ThingLoop { pts: move pts, closed: u.closed && v.closed })
+    }
+    ThingPart {
+        loops: move loops, tag: 0, from: 0, to: 0,
+        fill: blotion.mix_rgb(a.fill, b.fill, p), fill_opacity: stage_mix(a.fill_opacity, b.fill_opacity, p),
+        stroke: blotion.mix_rgb(a.stroke, b.stroke, p), stroke_opacity: stage_mix(a.stroke_opacity, b.stroke_opacity, p), width: stage_mix(a.width, b.width, p),
+    }
+}

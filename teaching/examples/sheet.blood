@@ -1,0 +1,49 @@
+namespace lessons
+
+/// Pages of still things, to look at. Each stays for a second.
+fn sheet(move c: blotion.Cli, mut s: teaching.Stage) needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let lines = [
+        r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", r"\sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}", r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}",
+        r"\lim_{h \to 0} \frac{f(x+h)-f(x)}{h}", r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}\begin{bmatrix} x \\ y \end{bmatrix}", r"f(x)=\begin{cases} x^2 & \text{if } x \ge 0 \\ -x & \text{otherwise} \end{cases}",
+        r"\left( \frac{\partial \mathcal{L}}{\partial \theta_i} \right)^2 \in \mathbb{R}", r"\sqrt[3]{1+\sqrt{1+\frac{1}{x}}}", r"\hat{y} = \vec{w}\cdot\vec{x} + b,\ \overline{AB},\ \widehat{xyz}",
+        r"\underbrace{1+2+\cdots+n}_{n \text{ terms}} = \binom{n+1}{2}", r"{\color{yellow} a^2} + {\color{blue} b^2} = {\color{red} c^2}", r"\oint_C \mathbf{F}\cdot d\mathbf{r},\ x'_1,\ \nabla\times\mathbf{B}",
+    ]
+    let all: Vec<teaching.Thing> = []
+    for l in lines { all.push(s.tex(l, 44.0)?) }
+    let g = teaching.arrange_grid(all, 3, 0.5, 0.5)
+    let id = s.add(g.wide(13.4))
+    s.wait(1.0)
+    s.remove(id)
+    let shapes = [
+        teaching.circle(0.6).fill(teaching.BLUE, 0.5).stroke(teaching.BLUE, 4.0), teaching.square(1.1).fill(teaching.GREEN, 0.4).stroke(teaching.GREEN, 4.0), teaching.regular(3, 0.7).stroke(teaching.RED, 4.0), teaching.star(5, 0.7, 0.3).fill(teaching.YELLOW, 1.0).stroke(teaching.YELLOW, 0.0), teaching.ring(0.35, 0.6).paint(teaching.PURPLE), teaching.sector(teaching.CENTER, 0.7, 20.0, 110.0).paint(teaching.ORANGE),
+        teaching.arrow(teaching.spot(-0.7, -0.4), teaching.spot(0.7, 0.4)), teaching.double_arrow(teaching.spot(-0.8, 0.0), teaching.spot(0.8, 0.0)), teaching.curved_arrow(teaching.spot(-0.7, -0.2), teaching.spot(0.7, -0.2), -100.0), teaching.circle(0.6).dashed(0.15, 0.1), teaching.rounded(1.4, 0.9, 0.25).stroke(teaching.TEAL, 6.0), teaching.ellipse(1.5, 0.8).stroke(teaching.PINK, 2.0),
+    ]
+    let page = s.add(teaching.arrange_grid(shapes, 6, 0.6, 0.6).shift(teaching.spot(0.0, 1.9)))
+    let o = teaching.spot(-5.5, -2.8)
+    let angle = teaching.group([teaching.polyline([o.plus(teaching.spot(2.5, 1.6)), o, o.plus(teaching.spot(3.0, 0.0))]), teaching.angle_mark(o, o.plus(teaching.RIGHT), o.plus(teaching.spot(2.5, 1.6)), 0.8).stroke(teaching.YELLOW, 4.0), s.tex(r"\theta", 40.0)?.move_to(o.plus(teaching.spot(1.15, 0.33)))])
+    let q = teaching.spot(-1.2, -2.8)
+    let corner = teaching.group([teaching.polygon([q, q.plus(teaching.spot(2.2, 0.0)), q.plus(teaching.spot(0.0, 1.8))]), teaching.right_angle(q, q.plus(teaching.RIGHT), q.plus(teaching.UP), 0.25)])
+    let bar = teaching.rectangle(2.4, 1.0).shift(teaching.spot(4.0, -1.8)).stroke(teaching.TEAL, 4.0)
+    let under = s.brace(bar, teaching.DOWN, 0.12)?
+    let beside = s.brace(bar, teaching.RIGHT, 0.12)?
+    let page2 = s.add(teaching.group([angle, corner, bar, under, beside, s.label(under, "a + b", teaching.DOWN, 40.0)?, s.label(beside, "h", teaching.RIGHT, 40.0)?]))
+    s.wait(1.0)
+    s.remove(page); s.remove(page2)
+
+    let a = teaching.axes((-3.0, 3.0, 1.0), (-1.0, 3.0, 1.0), 6.0, 3.6).shift(teaching.spot(-3.4, 1.3))
+    let f0 = a.plot(-3.0, 3.0, { x => std.f64.sin(x * 2.0) + 1.0 })
+    let bars = a.bars(0.5, 2.5, 10, 0.5, { x => std.f64.sin(x * 2.0) + 1.0 })
+    let g1 = teaching.group([a.grid(), a.area(-2.5, -0.5, { x => std.f64.sin(x * 2.0) + 1.0 }), bars, a.lines(), a.numbers(s, 26.0)?, f0, a.names(s, "x", "y", 36.0)?])
+    let p = teaching.axes((-3.0, 3.0, 1.0), (-2.0, 2.0, 1.0), 6.0, 4.0)
+    let g2 = teaching.group([p.grid().matrix(1.0, 0.6, 0.2, 1.0), teaching.arrow(teaching.CENTER, teaching.spot(1.0, 0.2)).paint(teaching.GREEN), teaching.arrow(teaching.CENTER, teaching.spot(0.6, 1.0)).paint(teaching.RED), s.tex(r"\begin{bmatrix} 1 & 0.6 \\ 0.2 & 1 \end{bmatrix}", 36.0)?.shift(teaching.spot(-2.2, 1.4))]).shift(teaching.spot(3.6, 1.4)).scale(0.85)
+    let code = s.code_block("def loss(y, guess):\n    # how far off is it?\n    total = 0.0\n    for a, b in zip(y, guess):\n        total += (a - b) ** 2\n    return total / len(y)", 24.0)?.move_to(teaching.spot(-3.6, -2.45))
+    let cells: Vec<teaching.Thing> = []
+    for w in ["x", "f(x)", "f'(x)", "0", "0", "0", "1", "1", "2", "2", "4", "4"] { cells.push(s.tex(w, 34.0)?) }
+    let sums = teaching.table(cells, 3, 0.3).move_to(teaching.spot(2.0, -2.4))
+    let chart = s.bar_chart(["a", "b", "c", "d"], [3.0, 5.5, 2.0, 4.5], 2.8, 2.0, 1)?.move_to(teaching.spot(5.2, -2.4))
+    let _ = s.add(teaching.group([g1, g2, code, sums, chart]))
+    s.wait(1.0)
+    let j = c.start(s.video("sheet"))?
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) { s.draw(mut f, n) }
+}

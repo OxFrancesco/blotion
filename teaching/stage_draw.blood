@@ -1,0 +1,354 @@
+namespace teaching
+
+// From curves to pixels. Everything is worked out again at the size it's shown, so lines stay sharp however far the camera moves in.
+
+/// How sheets of stage units land on pixels: x' = a x + b y + c, y' = d x + e y + f.
+@derive(Copy)
+struct StageMap { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 }
+
+fn StageMap.at(m: StageMap, p: Spot) -> Spot { Spot { x: m.a * p.x + m.b * p.y + m.c, y: m.d * p.x + m.e * p.y + m.f } }
+/// `n` first, then `m`.
+fn StageMap.after(m: StageMap, n: StageMap) -> StageMap {
+    StageMap { a: m.a * n.a + m.b * n.d, b: m.a * n.b + m.b * n.e, c: m.a * n.c + m.b * n.f + m.c, d: m.d * n.a + m.e * n.d, e: m.d * n.b + m.e * n.e, f: m.d * n.c + m.e * n.f + m.f }
+}
+/// Scaled by `k` and turned to the left by `deg` around `about`, then moved by `by`.
+fn stage_move(k: f64, deg: f64, about: Spot, by: Spot) -> StageMap {
+    let (s, c) = std.f64.sin_cos(deg * blotion.PI / 180.0)
+    let (a, b) = (c * k, 0.0 - s * k)
+    StageMap { a, b, c: about.x - a * about.x - b * about.y + by.x, d: s * k, e: a, f: about.y - s * k * about.x - a * about.y + by.y }
+}
+
+/// A piece of coverage: which pixels, and how much of each. `rows` holds the first and one past the last pixel used in each row.
+struct StageMask { x: u64, y: u64, w: u64, h: u64, px: Vec<u8>, rows: Vec<(u32, u32)> }
+
+fn StageMask.empty() -> StageMask { StageMask { x: 0, y: 0, w: 0, h: 0, px: [], rows: [] } }
+
+fn stage_zero(mut d: [u8]) { for x in mut d { x = 0 } }
+fn stage_zero_sum(mut d: [f32]) { for x in mut d { x = 0.0 } }
+
+/// Working memory for drawing. With `keeping`, finished masks are copied to `kept`, to be laid again without tracing.
+struct StagePen { keeping: bool, kept: Vec<StageInk>, w: u64, h: u64, sum: Vec<f32>, mask: StageMask, line: Vec<Spot>, starts: Vec<u64>, low: Spot, high: Spot }
+
+fn StagePen.new(w: u64, h: u64) -> StagePen { StagePen { keeping: false, kept: [], w, h, sum: [], mask: StageMask.empty(), line: [], starts: [], low: CENTER, high: CENTER } }
+
+/// Turns the loops into short straight lines in pixels, at most a twentieth of a pixel off.
+fn StagePen.trace(mut p: StagePen, loops: Vec<ThingLoop>, m: StageMap) {
+    p.line.clear(); p.starts.clear()
+    p.low = Spot { x: 1.0e18, y: 1.0e18 }; p.high = Spot { x: -1.0e18, y: -1.0e18 }
+    for l in loops {
+        if l.pts.len() == 0 { continue }
+        p.starts.push(p.line.len())
+        let a = m.at(l.pts[0])
+        p.add(a)
+        for i in 0..l.count() {
+            let b = m.at(l.pts[i * 3 + 1])
+            let c = m.at(l.pts[i * 3 + 2])
+            let d = m.at(l.pts[i * 3 + 3])
+            // How far the curve bends away from evenly spaced points on a straight line.
+            let ex = std.num.max(std.f64.abs(a.x - 2.0 * b.x + c.x), std.f64.abs(b.x - 2.0 * c.x + d.x))
+            let ey = std.num.max(std.f64.abs(a.y - 2.0 * b.y + c.y), std.f64.abs(b.y - 2.0 * c.y + d.y))
+            let bend = std.f64.hypot(ex, ey)
+            let n = if bend < 0.02 { 1 } else { std.num.min(std.f64.ceil(std.f64.sqrt(bend * 0.75 / 0.05)).to_u64(), 200) }
+            for k in 1..n { p.add(curve_at(a, b, c, d, k.to_f64() / n.to_f64())) }
+            p.add(d)
+            a = d
+        }
+    }
+    p.starts.push(p.line.len())
+}
+
+fn StagePen.add(mut p: StagePen, q: Spot) {
+    p.line.push(q)
+    p.low = Spot { x: std.num.min(p.low.x, q.x), y: std.num.min(p.low.y, q.y) }
+    p.high = Spot { x: std.num.max(p.high.x, q.x), y: std.num.max(p.high.y, q.y) }
+}
+
+/// Keeps only the stretch of every loop between two parts of its length, 0 to 1.
+fn StagePen.cut(mut p: StagePen, from: f64, to: f64) {
+    if from <= 0.0 && to >= 1.0 { return }
+    let line: Vec<Spot> = []
+    let starts: Vec<u64> = []
+    for s in 0..p.starts.len() - 1 {
+        let (i, j) = (p.starts[s], p.starts[s + 1])
+        let all = 0.0f64
+        for k in i + 1..j { all += p.line[k].minus(p.line[k - 1]).length() }
+        let (a, b) = (all * from, all * to)
+        let far = 0.0f64
+        let open = false
+        for k in i + 1..j {
+            let (u, v) = (p.line[k - 1], p.line[k])
+            let len = v.minus(u).length()
+            if len > 0.0 && far + len > a && far < b {
+                if !open { starts.push(line.len()); line.push(u.toward(v, stage_unit((a - far) / len))); open = true }
+                line.push(u.toward(v, stage_unit((b - far) / len)))
+            }
+            far += len
+        }
+    }
+    starts.push(line.len())
+    p.line = move line
+    p.starts = move starts
+}
+
+/// Sets the mask to the pixels the line can touch with `room` around it. False when that's outside the picture.
+fn StagePen.open(mut p: StagePen, room: f64) -> bool {
+    if p.line.len() == 0 { return false }
+    let x0 = std.num.max(std.f64.floor(p.low.x - room), 0.0)
+    let y0 = std.num.max(std.f64.floor(p.low.y - room), 0.0)
+    let x1 = std.num.min(std.f64.ceil(p.high.x + room), p.w.to_f64())
+    let y1 = std.num.min(std.f64.ceil(p.high.y + room), p.h.to_f64())
+    if !(x1 > x0) || !(y1 > y0) { return false }
+    // Colour is stored for pairs of pixels, so the mask starts and ends on one.
+    p.mask.x = x0.to_u64() / 2 * 2
+    p.mask.y = y0.to_u64() / 2 * 2
+    p.mask.w = (x1.to_u64() + 1) / 2 * 2 - p.mask.x
+    p.mask.h = (y1.to_u64() + 1) / 2 * 2 - p.mask.y
+    let n = p.mask.w * p.mask.h
+    if p.mask.px.len() < n { p.mask.px = Vec.filled<u8>(n, 0u8) } else { stage_zero(mut p.mask.px.items.slice_mut(0, n)) }
+    p.mask.rows.clear()
+    for _ in 0..p.mask.h { p.mask.rows.push((std.u32.MAX, 0)) }
+    true
+}
+
+/// The inside of the loops. Each edge adds the area to its right, and a running sum along the row gives the coverage, as in the font-rs rasteriser.
+fn StagePen.fill(mut p: StagePen) -> bool {
+    if !p.open(1.0) { return false }
+    let (w, h) = (p.mask.w, p.mask.h)
+    let wide = w + 2
+    let n = wide * h
+    if p.sum.len() < n { p.sum = Vec.filled<f32>(n, 0.0f32) } else { stage_zero_sum(mut p.sum.items.slice_mut(0, n)) }
+    let off = Spot { x: p.mask.x.to_f64(), y: p.mask.y.to_f64() }
+    for s in 0..p.starts.len() - 1 {
+        let (i, j) = (p.starts[s], p.starts[s + 1])
+        if j < i + 3 { continue }
+        for k in i..j {
+            let a = p.line[k].minus(off)
+            let b = p.line[if k + 1 == j { i } else { k + 1 }].minus(off)
+            fill_edge(mut p.sum.items.slice_mut(0, n), wide, h, w.to_f64(), a, b, mut p.mask.rows)
+        }
+    }
+    for y in 0..h {
+        let (from, to) = p.mask.rows[y]
+        if from >= to { continue }
+        let acc = 0.0f32
+        let row = p.sum.view_of()[y * wide..y * wide + w]
+        let out = p.mask.px.items.slice_mut(y * w, y * w + w)
+        for x in from.to_u64()..w {
+            acc += row[x]
+            let c = if acc < 0.0 { 0.0 - acc } else { acc }
+            // Past the last edge the sum is 0 again.
+            if x >= to.to_u64() { break }
+            out[x] = if c >= 1.0 { 255 } else { (c * 255.0 + 0.5).to_u8() }
+        }
+    }
+    true
+}
+
+fn fill_edge(mut sum: [f32], wide: u64, h: u64, w: f64, a: Spot, b: Spot, mut rows: Vec<(u32, u32)>) {
+    if a.y == b.y { return }
+    let (dir, p, q) = if a.y < b.y { (1.0f64, a, b) } else { (-1.0f64, b, a) }
+    if q.y <= 0.0 || p.y >= h.to_f64() { return }
+    let slope = (q.x - p.x) / (q.y - p.y)
+    let x = p.x
+    let top = p.y
+    if top < 0.0 { x -= top * slope; top = 0.0 }
+    let y = std.f64.floor(top).to_u64()
+    let last = std.num.min(std.f64.ceil(q.y).to_u64(), h)
+    while y < last {
+        let end = std.num.min((y + 1).to_f64(), q.y)
+        let dy = end - top
+        let next = x + slope * dy
+        let d = dy * dir
+        let l = std.num.clamp(std.num.min(x, next), 0.0, w)
+        let r = std.num.clamp(std.num.max(x, next), 0.0, w)
+        let at = y * wide
+        let li = std.f64.floor(l)
+        let i = li.to_u64()
+        let j = std.f64.ceil(r).to_u64()
+        let (from, to) = rows[y]
+        rows[y] = (std.num.min(from, i.to_u32()), std.num.max(to, std.num.min(std.num.max(j, i + 1), wide - 2).to_u32()))
+        if j <= i + 1 {
+            let mid = (l + r) / 2.0 - li
+            sum[at + i] += (d - d * mid).to_f32()
+            sum[at + i + 1] += (d * mid).to_f32()
+        } else {
+            let s = 1.0 / (r - l)
+            let f0 = l - li
+            let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0)
+            let f1 = r - j.to_f64() + 1.0
+            let am = 0.5 * s * f1 * f1
+            sum[at + i] += (d * a0).to_f32()
+            if j == i + 2 { sum[at + i + 1] += (d * (1.0 - a0 - am)).to_f32() }
+            else {
+                let a1 = s * (1.5 - f0)
+                sum[at + i + 1] += (d * (a1 - a0)).to_f32()
+                for k in i + 2..j - 1 { sum[at + k] += (d * s).to_f32() }
+                let a2 = a1 + (j - i - 3).to_f64() * s
+                sum[at + j - 1] += (d * (1.0 - a2 - am)).to_f32()
+            }
+            sum[at + j] += (d * am).to_f32()
+        }
+        x = next
+        top = end
+        y += 1
+    }
+}
+
+/// The line itself, `width` pixels wide with round ends. Every pixel takes the piece of line nearest to it, so joints show no seams.
+fn StagePen.stroke(mut p: StagePen, width: f64) -> bool {
+    let r = std.num.max(width, 0.2) / 2.0
+    if !p.open(r + 1.0) { return false }
+    // Lines thinner than a pixel get fainter instead.
+    let most = std.num.min(1.0, 2.0 * r) * 255.0
+    let off = Spot { x: p.mask.x.to_f64() + 0.5, y: p.mask.y.to_f64() + 0.5 }
+    let (w, h) = (p.mask.w, p.mask.h)
+    for s in 0..p.starts.len() - 1 {
+        let (i, j) = (p.starts[s], p.starts[s + 1])
+        for k in i + 1..j { stroke_piece(mut p.mask.px.items.slice_mut(0, w * h), w, h, p.line[k - 1].minus(off), p.line[k].minus(off), r, most, mut p.mask.rows) }
+        if j == i + 1 { stroke_piece(mut p.mask.px.items.slice_mut(0, w * h), w, h, p.line[i].minus(off), p.line[i].minus(off), r, most, mut p.mask.rows) }
+    }
+    true
+}
+
+fn stroke_piece(mut px: [u8], w: u64, h: u64, a: Spot, b: Spot, r: f64, most: f64, mut rows: Vec<(u32, u32)>) {
+    let reach = r + 0.5
+    let d = b.minus(a)
+    let len = d.length()
+    let u = if len > 1.0e-9 { d.times(1.0 / len) } else { RIGHT }
+    let y0 = std.num.max(std.f64.ceil(std.num.min(a.y, b.y) - reach), 0.0)
+    let y1 = std.num.min(std.f64.floor(std.num.max(a.y, b.y) + reach), h.to_f64() - 1.0)
+    if !(y1 >= y0) { return }
+    let left = std.num.max(std.num.min(a.x, b.x) - reach, 0.0)
+    let right = std.num.min(std.num.max(a.x, b.x) + reach, w.to_f64() - 1.0)
+    for y in y0.to_u64()..y1.to_u64() + 1 {
+        let dy = y.to_f64() - a.y
+        let (x0, x1) = (left, right)
+        // On a slope only the pixels beside the line in this row matter.
+        if std.f64.abs(u.y) > 1.0e-6 {
+            let mid = a.x + dy * u.x / u.y
+            let half = reach / std.f64.abs(u.y)
+            x0 = std.num.max(x0, mid - half)
+            x1 = std.num.min(x1, mid + half)
+        }
+        if !(x1 >= x0) { continue }
+        let i = std.f64.ceil(x0).to_u64()
+        let j = std.f64.floor(x1).to_u64() + 1
+        if i >= j { continue }
+        let (from, to) = rows[y]
+        rows[y] = (std.num.min(from, i.to_u32()), std.num.max(to, j.to_u32()))
+        for x in i..j {
+            let dx = x.to_f64() - a.x
+            let t = dx * u.x + dy * u.y
+            let far = if t < 0.0 { std.f64.sqrt(dx * dx + dy * dy) } else if t > len { std.f64.hypot(dx - d.x, dy - d.y) } else { std.f64.abs(dx * u.y - dy * u.x) }
+            let c = reach - far
+            if c <= 0.0 { continue }
+            let v = ((if c >= 1.0 { 1.0 } else { c }) * most + 0.5).to_u8()
+            let at = y * w + x
+            if v > px[at] { px[at] = v }
+        }
+    }
+}
+
+// ---- onto the frame
+
+/// Lays one colour through a mask onto the frame.
+fn stage_lay(mut f: blotion.Frame, m: StageMask, rgb: u32, opacity: f64) {
+    let a = (stage_unit(opacity) * 256.0 + 0.5).to_u32()
+    if a == 0 || m.w == 0 { return }
+    let c = blotion.ink(rgb)
+    let luma = f.w * f.h
+    let half = f.w / 2
+    let glass = f.alpha.len() > 0
+    for y in 0..m.h {
+        let (from, to) = m.rows[y]
+        if from >= to { continue }
+        let (i, j) = (from.to_u64(), to.to_u64())
+        let at = (m.y + y) * f.w + m.x
+        lay_run(mut f.px.items.slice_mut(at + i, at + j), m.px.view_of()[y * m.w + i..y * m.w + j], c.y, a)
+        if glass { lay_run(mut f.alpha.items.slice_mut(at + i, at + j), m.px.view_of()[y * m.w + i..y * m.w + j], 255, a) }
+    }
+    for q in 0..m.h / 2 {
+        let (f0, t0) = m.rows[q * 2]
+        let (f1, t1) = m.rows[q * 2 + 1]
+        let from = std.num.min(f0, f1).to_u64()
+        let to = std.num.max(t0, t1).to_u64()
+        if from >= to { continue }
+        let (i, j) = (from / 2, std.num.min((to + 2) / 2, m.w / 2))
+        let at = luma + (m.y / 2 + q) * half + m.x / 2
+        let up = m.px.view_of()[q * 2 * m.w..(q * 2 + 1) * m.w]
+        let low = m.px.view_of()[(q * 2 + 1) * m.w..(q * 2 + 2) * m.w]
+        lay_colour(mut f.px.items.slice_mut(at + i, at + j), up, low, i, c.u, a)
+        let second = luma / 4
+        lay_colour(mut f.px.items.slice_mut(at + second + i, at + second + j), up, low, i, c.v, a)
+    }
+}
+
+@overflow(wrap)
+fn lay_run(mut d: [u8], m: [u8], c: u8, a: u32) requires m.len == d.len {
+    let k = c.to_u32()
+    for i in 0..d.len {
+        let v = m[i].to_u32() * a
+        d[i] = ((d[i].to_u32() * (65280 - v) + k * v + 32640) / 65280).to_u8()
+    }
+}
+
+/// The same for a colour plane, whose samples sit level with every other column.
+@overflow(wrap)
+fn lay_colour(mut d: [u8], up: [u8], low: [u8], first: u64, c: u8, a: u32) requires up.len == low.len {
+    let k = c.to_u32()
+    for i in 0..d.len {
+        let x = (first + i) * 2
+        let l = if x == 0 { 0 } else { x - 1 }
+        let s = up[l].to_u32() + low[l].to_u32() + 2 * (up[x].to_u32() + low[x].to_u32()) + up[x + 1].to_u32() + low[x + 1].to_u32()
+        if s == 0 { continue }
+        let v = ((s + 4) >> 3) * a
+        d[i] = ((d[i].to_u32() * (65280 - v) + k * v + 32640) / 65280).to_u8()
+    }
+}
+
+/// How a part is shown while it comes, goes or changes.
+@derive(Copy)
+struct StageShow {
+    map: StageMap
+    /// Pixels for each hundredth of a unit of line width.
+    grain: f64
+    opacity: f64 = 1.0
+    /// The stretch of its line that's there, and how much of the fill.
+    from: f64 = 0.0
+    to: f64 = 1.0
+    filled: f64 = 1.0
+    /// A thin line in the colour of the fill, for letters being written.
+    pencil: f64 = 0.0
+    /// Another colour laid over it, and how strongly.
+    tint: u32 = 0
+    tinted: f64 = 0.0
+}
+
+/// Draws a part.
+fn StagePen.draw(mut p: StagePen, mut f: blotion.Frame, loops: Vec<ThingLoop>, part: ThingPart, s: StageShow) {
+    let inside = part.fill_opacity * s.filled * s.opacity
+    let edge = part.stroke_opacity * s.opacity
+    let fill = if s.tinted > 0.0 { blotion.mix_rgb(part.fill, s.tint, s.tinted) } else { part.fill }
+    let line = if s.tinted > 0.0 { blotion.mix_rgb(part.stroke, s.tint, s.tinted) } else { part.stroke }
+    let some = s.to > s.from
+    let lined = part.width > 0.0 && edge > 0.0 && some
+    let written = s.pencil > 0.0 && some && !lined
+    if inside <= 0.0 && !lined && !written { return }
+    p.trace(loops, s.map)
+    if inside > 0.0 && p.fill() { p.put(mut f, fill, inside) }
+    if lined || written {
+        p.cut(s.from, s.to)
+        if lined { if p.stroke(part.width * s.grain) { p.put(mut f, line, edge) } }
+        else if p.stroke(1.6 * s.grain) { p.put(mut f, fill, s.pencil * s.opacity) }
+    }
+}
+
+/// A mask kept for later, with its colour.
+struct StageInk { mask: StageMask, rgb: u32, opacity: f64 }
+
+fn StagePen.put(mut p: StagePen, mut f: blotion.Frame, rgb: u32, opacity: f64) {
+    stage_lay(mut f, p.mask, rgb, opacity)
+    if !p.keeping { return }
+    let m = StageMask { x: p.mask.x, y: p.mask.y, w: p.mask.w, h: p.mask.h, px: p.mask.px.slice(0, p.mask.w * p.mask.h), rows: p.mask.rows.clone() }
+    p.kept.push(StageInk { mask: move m, rgb, opacity })
+}

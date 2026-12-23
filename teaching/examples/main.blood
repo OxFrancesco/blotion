@@ -1,0 +1,40 @@
+namespace lessons
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    let s = teaching.Stage.new(1920, 1080, 30)
+    // Fonts can be given in this order: words, formulas, code. Without them, the ones Debian installs.
+    s.font(if c.args.len() > 0 { c.args[0].clone() } else { "/usr/share/fonts/opentype/inter/Inter-Medium.otf" })?
+    s.maths_font(if c.args.len() > 1 { c.args[1].clone() } else { "/usr/share/texmf/fonts/opentype/public/lm-math/latinmodern-math.otf" })?
+    s.code_font(if c.args.len() > 2 { c.args[2].clone() } else { "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf" })?
+    if c.comp == "sheet" || c.comp == "" { sheet(move c, mut s)?; return }
+    if c.comp == "derivative" {
+        let k = derivative(mut s)?
+        let j = c.start(s.video("derivative"))?
+        let f = j.frame()
+        while j.next(mut f)? is .Some(n) { s.draw_live(mut f, n, { l => k.follow(mut l) }) }
+        return
+    }
+    if c.comp == "bench" {
+        let (a, x, line) = bench(mut s)?
+        let j = c.start(s.video("bench"))?
+        let f = j.frame()
+        while j.next(mut f)? is .Some(n) { s.draw_live(mut f, n, { l => let v = l.value(x); l.swap(line, touch(a, v)) }) }
+        return
+    }
+    if c.comp == "pythagoras" { pythagoras(mut s)?; film(move c, mut s, "pythagoras")?; return }
+    if c.comp == "next_word" { next_word(mut s)?; film(move c, mut s, "next_word")?; return }
+    fail blotion.Refused { why: "there is no lesson called ${c.comp}: pythagoras, derivative, next_word or sheet" }
+}
+
+fn film(move c: blotion.Cli, mut s: teaching.Stage, name: str) needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let j = c.start(s.video(name))?
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) { s.draw(mut f, n) }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}
