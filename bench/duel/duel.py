@@ -100,7 +100,7 @@ def tune():
             if u < t: k, t = q, u
         tryit(multi=True)
         if scene in VIDEO: tryit(tag="offthread")
-        for c in sorted({max(1, cores // 4), max(1, cores * 3 // 4), cores, cores * 3 // 2} - {cores // 2}): tryit(concurrency=c)
+        for c in sorted({max(1, cores // 4), max(1, cores * 3 // 4), cores} - {cores // 2}): tryit(concurrency=c)
         for gl in ("swangle", "swiftshader", "angle-egl", "egl", "vulkan"): tryit(gl=gl)
         if scene in VIDEO: tryit(tag="media" if k["tag"] == "offthread" else "offthread")
         best[scene] = k; json.dump(best, open(out + "/best.json", "w"), indent=1); print(f"{scene}: best {t:.2f} s with {k}", flush=True)
