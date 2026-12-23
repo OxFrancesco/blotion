@@ -77,6 +77,7 @@ fn text_key(text: str, f: Font, extra: u64) -> u64 {
 }
 
 fn Web.width(mut w: Web, s: Style, text: str) -> f64 needs { Native } fails { Refused } {
+    if w.fonts.len() == 0 { fail Refused { why: "a page with text needs a font: call Web.font first" } }
     let sum: f64 = 0.0
     for r in w.runs(s, text) {
         let k = text_key(r.0, r.1, 0)
