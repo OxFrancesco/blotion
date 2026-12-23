@@ -1,0 +1,250 @@
+namespace teaching
+
+// Chalk on a board. The sound follows the pen: a tap when it lands, a scratch that gets louder and brighter with speed, and now and then a squeak.
+
+/// One line drawn without lifting the chalk: points of (seconds, x, y), with x and y in metres on the board.
+pub struct SoundStroke { pub points: Vec<(f64, f64, f64)> }
+
+/// How the chalk sounds. `pan` is where the middle of the board stands, and `wide` how far a metre to the side moves the sound.
+pub struct SoundChalk { pub tap: f64 = 1.0, pub scratch: f64 = 1.0, pub squeak: f64 = 0.05, pub soft: f64 = 0.0, pub pan: f64 = 0.0, pub wide: f64 = 0.25, pub middle: f64 = 2.1 }
+
+const SOUND_BOARD: [(f64, f64, f64); 7] = [(172.0, 0.75, 0.085), (296.0, 0.9, 0.070), (463.0, 0.7, 0.052), (781.0, 0.42, 0.034), (1290.0, 0.24, 0.022), (2550.0, 0.20, 0.012), (4180.0, 0.13, 0.008)]
+
+/// The chalk's end meeting the board.
+fn sound_tap(mut o: Vec<f32>, at: u64, loud: f64, mut r: SoundSeed) {
+    for m in SOUND_BOARD {
+        if at < o.len() { sound_ring(mut o, at, SoundRing { f: m.0 * r.from(0.94, 1.06), gain: m.1 * loud * r.from(0.5, 1.2) * 0.30, fall: m.2 * r.from(0.8, 1.3), phase: r.from(-0.5, 0.5) }) }
+    }
+    for i in at..std.num.min(at + 220, o.len()) { o[i] += (r.noise() * loud * 0.20 * std.f64.exp(0.0 - (i - at).to_f64() / 45.0)).to_f32() }
+}
+
+/// Adds the sound of chalk following these strokes. The same seed always gives the same sound.
+pub fn SoundTape.chalk(mut t: SoundTape, strokes: Vec<SoundStroke>, how: SoundChalk, gain: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    for s in strokes {
+        let n = s.points.len()
+        if n == 0 { continue }
+        let first = s.points[0]
+        let last = s.points[n - 1]
+        let long = last.0 - first.0
+        let o: Vec<f32> = Vec.filled<f32>(sound_samples(long + 0.16), 0.0f32)
+        // How hard the hand is: every stroke a little different.
+        let press = r.from(0.72, 1.12)
+        sound_tap(mut o, 0, how.tap * 0.8 * r.from(0.35, 1.0) * (0.55 + 0.45 * std.f64.min(long / 0.12, 1.0)), mut r)
+        if long > 0.015 {
+            let count = sound_samples(long)
+            let stick: [SoundFilter; 5] = [sound_band(1480.0 * r.from(0.92, 1.08), 1.7), sound_band(2740.0 * r.from(0.92, 1.08), 2.4), sound_band(4350.0 * r.from(0.92, 1.08), 2.6), sound_band(6900.0 * r.from(0.92, 1.08), 2.2), sound_band(9800.0, 1.5)]
+            let mix: [f64; 5] = [1.45, 1.25, 0.72, 0.34, 0.10]
+            let wood: [SoundFilter; 3] = [sound_band(215.0 * r.from(0.92, 1.08), 3.0), sound_band(392.0 * r.from(0.92, 1.08), 3.0), sound_band(690.0 * r.from(0.92, 1.08), 2.5)]
+            let shade: SoundSweep = SoundSweep {}
+            let rough = sound_low(46.0, 0.7)
+            let k: u64 = 1
+            let v: f64 = 0.0
+            let (sings, tone) = (r.next() < how.squeak && long > 0.10, r.from(2150.0, 3300.0))
+            let turn: f64 = 0.0
+            for i in 0..count {
+                let x = i.to_f64() / SOUND_RATE
+                while k + 1 < n && s.points[k].0 - first.0 < x { k += 1 }
+                let a = s.points[k - 1]
+                let b = s.points[k]
+                let now = std.f64.hypot(b.1 - a.1, b.2 - a.2) / std.f64.max(b.0 - a.0, 0.0005)
+                v += (now - v) * 0.0035
+                // 0.8 metres a second is a brisk hand.
+                let q = std.f64.min(v / 0.8, 2.2)
+                if i % 32 == 0 { shade.tune(1100.0 + 3300.0 * std.f64.min(q, 1.6) * (1.0 - 0.6 * how.soft), 0.6) }
+                let uneven = 1.0 + 5.5 * rough.step(r.noise())
+                let edge = std.f64.min(x / 0.006, 1.0) * std.f64.min((long - x) / 0.014, 1.0)
+                let e = std.f64.pow(q, 0.75) * press * edge * std.f64.clamp(uneven, 0.25, 2.0)
+                // Grains break off one by one: many small clicks, more of them the faster it goes.
+                let grain: f64 = if r.next() < (500.0 + 2900.0 * q) / SOUND_RATE { r.noise() * 2.7 } else { 0.0 }
+                let w = (grain + r.noise() * 0.20) * e
+                let high: f64 = 0.0
+                for m in 0..5u64 { high += stick[m].step(w) * mix[m] }
+                let low: f64 = 0.0
+                for m in 0..3u64 { low += wood[m].step(w) }
+                let y = shade.step(high).0 + low * 1.75
+                if sings {
+                    turn += tone * (1.0 + 0.05 * std.f64.sin(x * 21.0) + 0.05 * q) / SOUND_RATE
+                    if turn >= 1.0 { turn -= 1.0 }
+                    let p = std.f64.sin(SOUND_TAU * turn)
+                    y += (p + p * p * p * 0.6) * 0.030 * std.f64.smoothstep(0.2, 0.7, q) * std.f64.smoothstep(0.02, 0.07, x) * std.f64.smoothstep(0.0, 0.05, long - x)
+                }
+                o[i] += (y * how.scratch * 0.62).to_f32()
+            }
+        }
+        if o.len() > 0 { sound_touch(mut o, 0.0003, long + 0.1, 0.1) }
+        t.place(o, first.0, gain, std.f64.clamp(how.pan + ((first.1 + last.1) / 2.0 - how.middle) * how.wide, -0.9, 0.9))
+    }
+}
+
+/// Strokes for words when nobody has drawn them yet: letter by letter, about as a hand would write them between two moments.
+/// `x` and `y` say where the line starts on the board and `tall` how high a capital is, in metres.
+pub fn sound_handwriting(text: str, from: f64, to: f64, x: f64, y: f64, tall: f64, seed: u64) -> Vec<SoundStroke> {
+    let r = SoundSeed.new(seed)
+    let parts: Vec<(f64, f64, f64)> = []
+    let at = x
+    let whole: f64 = 0.0
+    for c in text.chars() {
+        if c == ' ' { at += tall * 0.42; parts.push((0.0, at, 0.55)); whole += 0.55; continue }
+        if c == '.' || c == ',' || c == '-' || c == ':' { parts.push((0.10, at, 0.35)); whole += 0.35; at += tall * 0.25; continue }
+        let capital = c < 'a'
+        let lines: u64 = if c == 'A' || c == 'E' || c == 'F' || c == 'H' || c == 'I' || c == 'W' || c == '=' { 3 } else if c == 'i' || c == 't' || c == 'k' || c == 'x' || c == 'f' || c == 'j' || c == '4' || c == '?' || c == 'T' || c == 'D' || c == 'B' || c == 'h' || c == 'm' || c == 'n' || c == 'b' || c == 'p' || c == 'd' { 2 } else { 1 }
+        for k in 0..lines {
+            let dot = (c == 'i' || c == 'j' || c == '?') && k == 1
+            let long = if dot { 0.08 } else { r.from(0.7, 1.25) * (if capital { 1.15 } else { 0.95 }) / std.f64.pow(lines.to_f64(), 0.55) }
+            parts.push((long, at + tall * 0.12 * k.to_f64(), long + 0.24))
+            whole += long + 0.24
+        }
+        at += tall * (if capital { 0.66 } else { 0.52 })
+    }
+    let o: Vec<SoundStroke> = []
+    let t = from
+    let speed = (to - from) / std.f64.max(whole, 0.01)
+    for p in parts {
+        if p.0 > 0.0 {
+            let long = p.0 * speed
+            let (w, h) = (tall * r.from(0.25, 0.5), tall * r.from(0.5, 0.95) * std.f64.min(p.0 / 0.5, 1.0))
+            let (a, b) = (r.from(0.0, 6.0), r.from(0.7, 1.4))
+            let points: Vec<(f64, f64, f64)> = []
+            for i in 0..17u64 {
+                let q = i.to_f64() / 16.0
+                points.push((t + long * q, p.1 + w * q + 0.15 * w * std.f64.sin(a + q * 5.0), y + h * (0.5 - 0.5 * std.f64.cos(SOUND_TAU * b * q + a * 0.2))))
+            }
+            o.push(SoundStroke { points })
+        }
+        t += p.2 * speed
+    }
+    o
+}
+
+/// The same with beats: pairs of (which letter, when it starts), counting spaces too. The letters between two beats share the time between them.
+/// A beat past the last letter says when the writing ends. Without one the last letters get a moment each.
+pub fn sound_paced_writing(text: str, beats: Vec<(u64, f64)>, x: f64, y: f64, tall: f64, wide: f64, seed: u64) -> Vec<SoundStroke> {
+    let letters: Vec<std.text.Char> = []
+    for c in text.chars() { letters.push(c) }
+    let n = letters.len()
+    let o: Vec<SoundStroke> = []
+    for i in 0..beats.len() {
+        let from = beats[i].0
+        if from >= n { break }
+        let last = i + 1 == beats.len()
+        let to = if last { n } else { std.num.min(beats[i + 1].0, n) }
+        let end = if last { beats[i].1 + 0.13 * (n - from).to_f64() } else { beats[i + 1].1 }
+        let part = ""
+        for k in from..to { part.push_char(letters[k]) }
+        for s in sound_handwriting(part, beats[i].1, end, x + wide * from.to_f64() / n.to_f64(), y, tall, seed * 64 + i) { o.push(s.clone()) }
+    }
+    o
+}
+
+/// A straight line drawn slowly or fast, from one place to another.
+pub fn sound_stroke(from: f64, to: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> SoundStroke {
+    let points: Vec<(f64, f64, f64)> = []
+    for i in 0..33u64 {
+        let q = i.to_f64() / 32.0
+        let e = q * q * (3.0 - 2.0 * q)
+        points.push((from + (to - from) * q, x0 + (x1 - x0) * e, y0 + (y1 - y0) * e))
+    }
+    SoundStroke { points }
+}
+
+const SOUND_CHALK_FALL: [(f64, f64, f64); 7] = [(2320.0, 0.34, 0.034), (3870.0, 0.26, 0.026), (5640.0, 0.15, 0.018), (7480.0, 0.07, 0.012), (238.0, 0.34, 0.070), (415.0, 0.30, 0.055), (890.0, 0.16, 0.030)]
+const SOUND_WIPER: [(f64, f64, f64); 3] = [(118.0, 0.5, 0.10), (205.0, 0.45, 0.08), (370.0, 0.2, 0.05)]
+
+/// A stick of chalk dropped on the wooden tray: it bounces, each time sooner and quieter, then rolls and settles.
+pub fn SoundTape.chalk_drop(mut t: SoundTape, at: f64, loud: f64, pan: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    let o: Vec<f32> = Vec.filled<f32>(sound_samples(1.8), 0.0f32)
+    let x: f64 = 0.0
+    let gap: f64 = 0.17
+    let g: f64 = 1.0
+    for i in 0..13u64 {
+        for m in SOUND_CHALK_FALL {
+            sound_ring(mut o, sound_samples(x), SoundRing { f: m.0 * r.from(0.97, 1.03), gain: m.1 * g * r.from(0.5, 1.1), fall: m.2, phase: r.from(-0.4, 0.4) })
+        }
+        x += gap * r.from(0.85, 1.1)
+        gap = std.f64.max(gap * 0.68, 0.030)
+        g = if i < 5 { g * 0.60 } else { g * 0.82 }
+    }
+    sound_touch(mut o, 0.0004, 1.6, 0.15)
+    t.place(o, at, loud * 0.8, pan)
+}
+
+/// A stick of chalk set down on its end: one small, clear knock.
+pub fn SoundTape.chalk_knock(mut t: SoundTape, at: f64, gain: f64, pan: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    let o: Vec<f32> = Vec.filled<f32>(sound_samples(0.2), 0.0f32)
+    let k = r.from(0.82, 1.22)
+    for m in SOUND_CHALK_FALL { sound_ring(mut o, 0, SoundRing { f: m.0 * k * r.from(0.98, 1.02), gain: m.1 * r.from(0.6, 1.0), fall: m.2 * 1.3 }) }
+    sound_touch(mut o, 0.0005, 0.17, 0.03)
+    t.place(o, at, gain * 0.7, pan)
+}
+
+/// A felt wiper rubbing the board along these strokes: a soft rush that follows the hand, with a dull knock where it lands.
+pub fn SoundTape.wipe(mut t: SoundTape, strokes: Vec<SoundStroke>, how: SoundChalk, gain: f64, seed: u64) {
+    let r = SoundSeed.new(seed)
+    for s in strokes {
+        let n = s.points.len()
+        if n < 2 { continue }
+        let first = s.points[0]
+        let long = s.points[n - 1].0 - first.0
+        let count = sound_samples(long)
+        let o: Vec<f32> = Vec.filled<f32>(sound_samples(long + 0.2), 0.0f32)
+        for m in SOUND_WIPER { sound_ring(mut o, 0, SoundRing { f: m.0, gain: m.1 * how.tap * 0.35, fall: m.2 }) }
+        let body = sound_band(430.0, 0.7)
+        let felt = sound_band(1500.0, 0.6)
+        let dust = sound_band(3600.0, 0.8)
+        let rough = sound_low(24.0, 0.7)
+        let shade: SoundSweep = SoundSweep {}
+        let k: u64 = 1
+        let v: f64 = 0.0
+        for i in 0..count {
+            let x = i.to_f64() / SOUND_RATE
+            while k + 1 < n && s.points[k].0 - first.0 < x { k += 1 }
+            let (a, b) = (s.points[k - 1], s.points[k])
+            v += (std.f64.hypot(b.1 - a.1, b.2 - a.2) / std.f64.max(b.0 - a.0, 0.0005) - v) * 0.0012
+            let q = std.f64.min(v / 1.2, 1.8)
+            if i % 32 == 0 { shade.tune(500.0 + 2600.0 * q, 0.6) }
+            let w = r.noise()
+            let e = std.f64.pow(q, 1.1) * std.f64.clamp(1.0 + 5.0 * rough.step(r.noise()), 0.4, 1.8) * std.f64.min(x / 0.03, 1.0) * std.f64.min((long - x) / 0.05, 1.0)
+            o[i] += (shade.step(body.step(w) * 1.5 + felt.step(w) * 0.9 + dust.step(w) * 0.35).0 * e * how.scratch * 0.55).to_f32()
+        }
+        let last = s.points[n - 1]
+        t.place(o, first.0, gain, std.f64.clamp(how.pan + ((first.1 + last.1) / 2.0 - how.middle) * how.wide, -0.9, 0.9))
+    }
+}
+
+/// Dust in the air: thousands of tiny grains. `line` says how many a second at each moment, `high` how high they sound (1 as chalk).
+pub fn SoundTape.dust(mut t: SoundTape, at: f64, line: Vec<(f64, f64)>, high: f64, gain: f64, seed: u64) {
+    if line.len() == 0 { return }
+    let r = SoundSeed.new(seed)
+    let long = line[line.len() - 1].0
+    let count = sound_samples(long)
+    let from = sound_samples(at)
+    let bands: [f64; 6] = [2600.0, 3700.0, 4900.0, 6100.0, 7600.0, 9400.0]
+    let left: [SoundFilter; 6] = [sound_band(1000.0, 1.0); 6]
+    let right: [SoundFilter; 6] = [sound_band(1000.0, 1.0); 6]
+    for k in 0..6u64 { left[k] = sound_band(bands[k] * high, 5.0); right[k] = sound_band(bands[k] * high * 1.07, 5.0) }
+    let air_l = sound_band(4200.0 * high, 0.7)
+    let air_r = sound_band(4700.0 * high, 0.7)
+    let many: f64 = 0.0
+    for i in 0..count {
+        if i % 64 == 0 { many = sound_line(line, i.to_f64() / SOUND_RATE) }
+        let a: f64 = 0.0
+        let b: f64 = 0.0
+        let hit: u64 = 9
+        if r.next() < many / SOUND_RATE {
+            let p = r.next()
+            let size = r.next()
+            let g = size * size * size * 3.2 + 0.5
+            a = g * (1.0 - p)
+            b = g * p
+            hit = (r.next() * 6.0).to_u64()
+        }
+        let bed = std.f64.sqrt(many / 4000.0) * 0.05
+        let l = air_l.step(r.noise()) * bed
+        let q = air_r.step(r.noise()) * bed
+        for k in 0..6u64 { l += left[k].step(if k == hit { a } else { 0.0 }); q += right[k].step(if k == hit { b } else { 0.0 }) }
+        if from + i < t.l.len() { t.l[from + i] += (l * gain).to_f32(); t.r[from + i] += (q * gain).to_f32() }
+    }
+}

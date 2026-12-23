@@ -1,0 +1,147 @@
+namespace teaching
+
+// Filters, echo and reverb.
+
+/// A filter with two poles. Make one, then give it every sample in order. The formulas are Robert Bristow-Johnson's.
+@derive(Copy)
+pub struct SoundFilter { a: f64, b: f64, c: f64, d: f64, e: f64, y: f64 = 0.0, z: f64 = 0.0 }
+
+fn sound_biquad(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> SoundFilter { SoundFilter { a: b0 / a0, b: b1 / a0, c: b2 / a0, d: a1 / a0, e: a2 / a0 } }
+fn sound_corner(f: f64) -> (f64, f64) { std.f64.sin_cos(SOUND_TAU * std.f64.clamp(f, 5.0, 22000.0) / SOUND_RATE) }
+
+/// Keeps what's below `f` hertz.
+pub fn sound_low(f: f64, q: f64) -> SoundFilter { let (s, c) = sound_corner(f); let k = s / (2.0 * q); sound_biquad((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0, 1.0 + k, 0.0 - 2.0 * c, 1.0 - k) }
+/// Keeps what's above `f` hertz.
+pub fn sound_high(f: f64, q: f64) -> SoundFilter { let (s, c) = sound_corner(f); let k = s / (2.0 * q); sound_biquad((1.0 + c) / 2.0, 0.0 - (1.0 + c), (1.0 + c) / 2.0, 1.0 + k, 0.0 - 2.0 * c, 1.0 - k) }
+/// Keeps what's around `f` hertz. A higher `q` is narrower and rings longer.
+pub fn sound_band(f: f64, q: f64) -> SoundFilter { let (s, c) = sound_corner(f); let k = s / (2.0 * q); sound_biquad(k, 0.0, 0.0 - k, 1.0 + k, 0.0 - 2.0 * c, 1.0 - k) }
+/// Turns what's around `f` hertz up or down by `db`.
+pub fn sound_peak(f: f64, q: f64, db: f64) -> SoundFilter { let (s, c) = sound_corner(f); let k = s / (2.0 * q); let g = std.f64.pow(10.0, db / 40.0); sound_biquad(1.0 + k * g, 0.0 - 2.0 * c, 1.0 - k * g, 1.0 + k / g, 0.0 - 2.0 * c, 1.0 - k / g) }
+
+pub fn SoundFilter.step(mut f: SoundFilter, x: f64) -> f64 {
+    let o = f.a * x + f.y
+    f.y = f.b * x - f.d * o + f.z
+    f.z = f.c * x - f.e * o
+    o
+}
+
+/// Runs a filter over both sides of a tape.
+pub fn SoundTape.filter(mut t: SoundTape, f: SoundFilter) {
+    let a = f
+    let b = f
+    for i in 0..t.l.len() {
+        t.l[i] = a.step(t.l[i].to_f64()).to_f32()
+        t.r[i] = b.step(t.r[i].to_f64()).to_f32()
+    }
+}
+
+/// A filter whose corner can move with every sample without clicking. Andrew Simper's form of the state variable filter.
+@derive(Copy)
+pub struct SoundSweep { y: f64 = 0.0, z: f64 = 0.0, g: f64 = 0.1, k: f64 = 1.4 }
+
+pub fn SoundSweep.tune(mut s: SoundSweep, f: f64, q: f64) {
+    let (a, b) = std.f64.sin_cos(SOUND_TAU * 0.5 * std.f64.clamp(f, 5.0, 20000.0) / SOUND_RATE)
+    s.g = a / b
+    s.k = 1.0 / q
+}
+
+/// What's below, around and above the corner.
+pub fn SoundSweep.step(mut s: SoundSweep, x: f64) -> (f64, f64, f64) {
+    let a = 1.0 / (1.0 + s.g * (s.g + s.k))
+    let v3 = x - s.z
+    let band = a * s.y + a * s.g * v3
+    let low = s.z + a * s.g * s.y + a * s.g * s.g * v3
+    s.y = 2.0 * band - s.y
+    s.z = 2.0 * low - s.z
+    (low, band * s.k, x - s.k * band - low)
+}
+
+/// Moves a low-pass filter along a line of (seconds, hertz) points.
+pub fn SoundTape.sweep(mut t: SoundTape, line: Vec<(f64, f64)>, q: f64) {
+    let a: SoundSweep = SoundSweep {}
+    let b: SoundSweep = SoundSweep {}
+    for i in 0..t.l.len() {
+        if i % 32 == 0 { let f = sound_line(line, i.to_f64() / SOUND_RATE); a.tune(f, q); b.tune(f, q) }
+        t.l[i] = a.step(t.l[i].to_f64()).0.to_f32()
+        t.r[i] = b.step(t.r[i].to_f64()).0.to_f32()
+    }
+}
+
+/// Echoes that swap sides, each quieter and duller than the last. Gives only the echoes.
+pub fn SoundTape.echo(t: SoundTape, seconds: f64, again: f64, dull: f64) -> SoundTape {
+    let n = t.l.len()
+    let o = SoundTape.new(t.seconds())
+    let d = std.num.max(sound_samples(seconds), 1)
+    let fl = sound_low(dull, 0.7)
+    let fr = sound_low(dull, 0.7)
+    for i in d..n {
+        let g = again.to_f32()
+        o.l[i] = fl.step((t.l[i - d] * 0.7f32 + o.r[i - d] * g).to_f64()).to_f32()
+        o.r[i] = fr.step((t.r[i - d] * 0.35f32 + o.l[i - d] * g).to_f64()).to_f32()
+    }
+    o
+}
+
+/// A room to put sounds in. `seconds` is how long a sound takes to fade by 60 decibels, `size` how large the room is
+/// (0.2 a classroom, 1 a hall), `dull` where the walls start to swallow high sounds, `before` the wait for the first reflection.
+pub struct SoundRoom { pub seconds: f64 = 2.4, pub size: f64 = 1.0, pub dull: f64 = 4500.0, pub before: f64 = 0.018, pub low: f64 = 140.0 }
+
+// Lengths that share no factors, so the echoes never pile up on one another.
+const SOUND_LINES: [f64; 16] = [1423.0, 1559.0, 1693.0, 1801.0, 1949.0, 2081.0, 2203.0, 2357.0, 2503.0, 2659.0, 2801.0, 2969.0, 3121.0, 3301.0, 3469.0, 3659.0]
+const SOUND_SPREAD: [f64; 8] = [142.0, 107.0, 379.0, 277.0, 163.0, 121.0, 353.0, 311.0]
+
+/// Only the reverb of a tape: sixteen delays that feed one another, slowly drifting so that no pitch rings.
+pub fn SoundTape.reverb(t: SoundTape, room: SoundRoom) -> SoundTape {
+    let n = t.l.len()
+    let o = SoundTape.new(t.seconds())
+    let store: Vec<f32> = Vec.filled<f32>(16 * 8192, 0.0f32)
+    let spread: Vec<f32> = Vec.filled<f32>(8 * 1024, 0.0f32)
+    let size: [f64; 16] = [0.0; 16]
+    let gain: [f64; 16] = [0.0; 16]
+    let held: [f64; 16] = [0.0; 16]
+    let turn: [f64; 16] = [0.0; 16]
+    for k in 0..16u64 {
+        size[k] = std.f64.clamp(SOUND_LINES[k] * (0.12 + 0.88 * room.size), 60.0, 8000.0)
+        gain[k] = std.f64.pow(10.0, -3.0 * size[k] / SOUND_RATE / std.f64.max(room.seconds, 0.05)) * 0.25
+    }
+    let keep = std.f64.exp(0.0 - SOUND_TAU * room.dull / SOUND_RATE)
+    let wait = sound_samples(room.before)
+    let fl = sound_high(room.low, 0.7)
+    let fr = sound_high(room.low, 0.7)
+    for i in 0..n {
+        let a: f64 = if i < wait { 0.0 } else { fl.step(t.l[i - wait].to_f64()) }
+        let b: f64 = if i < wait { 0.0 } else { fr.step(t.r[i - wait].to_f64()) }
+        // Smear the attack first, so that a tap becomes a soft burst and not a row of clicks.
+        for k in 0..8u64 {
+            let d = (SOUND_SPREAD[k] * (0.3 + 0.7 * room.size)).to_u64() + 1
+            let base = k * 1024
+            let old = spread[base + ((i + 1024 - d) & 1023)].to_f64()
+            if k < 4 { let v = a - old * 0.62; spread[base + (i & 1023)] = v.to_f32(); a = old + v * 0.62 } else { let v = b - old * 0.62; spread[base + (i & 1023)] = v.to_f32(); b = old + v * 0.62 }
+        }
+        let v: [f64; 16] = [0.0; 16]
+        for k in 0..16u64 {
+            if i % 64 == 0 { turn[k] = 5.0 * std.f64.sin(SOUND_TAU * (0.11 + 0.037 * k.to_f64()) * i.to_f64() / SOUND_RATE + k.to_f64()) }
+            let d = size[k] + turn[k]
+            let whole = d.to_u64()
+            let part = d - whole.to_f64()
+            let base = k * 8192
+            let x = store[base + ((i + 8192 - whole) & 8191)].to_f64() * (1.0 - part) + store[base + ((i + 8191 - whole) & 8191)].to_f64() * part
+            held[k] = x + (held[k] - x) * keep
+            v[k] = held[k] * gain[k]
+        }
+        o.l[i] = ((v[0] - v[3] + v[4] - v[7] + v[8] - v[11] + v[12] - v[15]) * 1.6).to_f32()
+        o.r[i] = ((v[1] - v[2] + v[5] - v[6] + v[9] - v[10] + v[13] - v[14]) * 1.6).to_f32()
+        // Every delay feeds every other one: a Hadamard matrix, as four rounds of sums and differences.
+        let h: u64 = 1
+        while h < 16 {
+            let j: u64 = 0
+            while j < 16 {
+                for k in j..j + h { let p = v[k]; let q = v[k + h]; v[k] = p + q; v[k + h] = p - q }
+                j += h * 2
+            }
+            h = h * 2
+        }
+        for k in 0..16u64 { store[k * 8192 + (i & 8191)] = (v[k] + (if k % 2 == 0 { a } else { b })).to_f32() }
+    }
+    o
+}

@@ -1,0 +1,4 @@
+/// `teaching`: explainers from code. Chalk, maths, space, and the sound that goes with them.
+Package {
+    name: "teaching"
+}

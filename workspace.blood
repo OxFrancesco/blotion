@@ -5,6 +5,8 @@ Workspace {
         "examples/footage",
         "examples/gallery",
         "examples/overlay",
+        "teaching",
+        "teaching/examples/sound",
         "bench/mix",
         "bench/match",
         "bench/lottie",

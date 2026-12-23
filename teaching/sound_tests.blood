@@ -1,0 +1,165 @@
+namespace teaching
+
+fn sound_close(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+fn sound_sine(f: f64, seconds: f64, gain: f64) -> SoundTape {
+    let t = SoundTape.new(seconds)
+    for i in 0..t.len() { let v = (std.f64.sin(SOUND_TAU * f * i.to_f64() / SOUND_RATE) * gain).to_f32(); t.l[i] = v; t.r[i] = v }
+    t
+}
+
+/// How much of one pitch there is between two moments: a single step of a Fourier transform.
+fn sound_much(t: SoundTape, f: f64, from: f64, to: f64) -> f64 {
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    let n = sound_samples(to - from)
+    for i in 0..n {
+        let (s, c) = std.f64.sin_cos(SOUND_TAU * f * i.to_f64() / SOUND_RATE)
+        let w = 0.5 - 0.5 * std.f64.cos(SOUND_TAU * i.to_f64() / n.to_f64())
+        let v = (t.l[sound_samples(from) + i] + t.r[sound_samples(from) + i]).to_f64() * w
+        a += v * c
+        b += v * s
+    }
+    std.f64.hypot(a, b) / n.to_f64()
+}
+
+fn sound_energy(t: SoundTape, from: f64, to: f64) -> f64 {
+    let sum: f64 = 0.0
+    for i in sound_samples(from)..std.num.min(sound_samples(to), t.len()) { sum += (t.l[i] * t.l[i] + t.r[i] * t.r[i]).to_f64() }
+    std.f64.sqrt(sum / std.f64.max((to - from) * SOUND_RATE * 2.0, 1.0))
+}
+
+fn sound_same(a: SoundTape, b: SoundTape) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a.l[i] != b.l[i] || a.r[i] != b.r[i] { return false } }
+    true
+}
+
+test "loudness of a sine is what BS.1770 says" {
+    // A 997 Hz sine at full scale on both sides measures 0 LUFS, and at a tenth of that -20.
+    assert sound_close(sound_sine(997.0, 3.0, 1.0).loudness(), 0.0, 0.05)
+    assert sound_close(sound_sine(997.0, 3.0, 0.1).loudness(), -20.0, 0.05)
+}
+
+test "pauses don't count towards loudness" {
+    let t = SoundTape.new(8.0)
+    t.add(sound_sine(997.0, 3.0, 0.1), 0.0, 1.0)
+    assert sound_close(t.loudness(), -20.0, 0.5)
+}
+
+test "true peak finds the wave between samples" {
+    // A quarter of the sample rate, half a step off: every sample is at 0.707 and the wave still reaches 1.
+    let t = SoundTape.new(0.2)
+    for i in 0..t.len() { let v = std.f64.sin(SOUND_TAU * (0.25 * i.to_f64() + 0.125)).to_f32(); t.l[i] = v; t.r[i] = v }
+    assert sound_close(t.true_peak(), 0.0, 0.2)
+}
+
+test "the limiter holds peaks under its ceiling and leaves quiet sound alone" {
+    let t = sound_sine(220.0, 1.0, 0.2)
+    t.add(sound_sine(220.0, 0.2, 1.6), 0.4, 1.0)
+    let was = t.l[4800]
+    t.limit(-1.0, 0.1)
+    assert t.true_peak() <= -0.95
+    assert sound_close(t.l[4800].to_f64(), was.to_f64(), 0.001)
+}
+
+test "mastering reaches the level that's asked for" {
+    let t = sound_sine(440.0, 4.0, 0.02)
+    for i in 0..8u64 { t.deep(SoundNote { at: i.to_f64() * 0.5, key: 41.0, long: 0.4, loud: 0.9 }) }
+    let _ = t.master(-14.0, -1.0)
+    assert sound_close(t.loudness(), -14.0, 0.2) && t.true_peak() <= -1.0
+}
+
+test "WAV files read back as they were written" {
+    let t = sound_sine(330.0, 0.1, 0.5)
+    t.r[100] = -0.25f32
+    let whole = sound_read(t.wav(32)) ?? SoundTape.new(0.0)
+    assert sound_same(whole, t)
+    let small = sound_read(t.wav(24)) ?? SoundTape.new(0.0)
+    assert small.len() == t.len() && sound_close(small.r[100].to_f64(), -0.25, 0.000001)
+    let rough = sound_read(t.wav(16)) ?? SoundTape.new(0.0)
+    assert rough.len() == t.len() && sound_close(rough.r[100].to_f64(), -0.25, 0.0001)
+}
+
+test "a file that isn't a WAV is refused" {
+    let refused = try { let _ = sound_read([1, 2, 3])?; false } catch { SoundRefused { .. } => true }
+    assert refused
+}
+
+test "filters keep and drop what they should" {
+    let high = sound_sine(6000.0, 0.4, 0.5)
+    high.filter(sound_low(600.0, 0.7))
+    let low = sound_sine(80.0, 0.4, 0.5)
+    low.filter(sound_low(600.0, 0.7))
+    assert sound_energy(high, 0.1, 0.4) < 0.01 && sound_energy(low, 0.1, 0.4) > 0.34
+    let swept = sound_sine(6000.0, 0.4, 0.5)
+    swept.sweep([(0.0, 600.0), (0.4, 600.0)], 0.7)
+    assert sound_energy(swept, 0.1, 0.4) < 0.01
+}
+
+test "reverb fades in the time it's given and stays calm" {
+    let t = SoundTape.new(4.0)
+    t.l[10] = 1.0f32
+    t.r[10] = 1.0f32
+    let o = t.reverb(SoundRoom { seconds: 1.5, dull: 16000.0 })
+    let a = 20.0 * std.f64.log10(sound_energy(o, 0.3, 0.5))
+    let b = 20.0 * std.f64.log10(sound_energy(o, 1.05, 1.25))
+    // Three quarters of a second is half of 1.5, so half of 60 decibels.
+    assert sound_close(a - b, 30.0, 6.0)
+    assert sound_energy(o, 3.5, 4.0) < 0.0001
+}
+
+test "instruments play in tune" {
+    for who in [SoundPlayer.Piano, .Box, .Pluck, .Strings, .Glass] {
+        let s = SoundScore.new()
+        s.chord(who, 0.0, 1.2, [69.0], 0.6, 0.1, 0.2, 0.5)
+        let t = s.stem(who, 1.5)
+        let here = sound_much(t, 440.0, 0.1, 0.9)
+        assert here > 4.0 * sound_much(t, 466.16, 0.1, 0.9) && here > 4.0 * sound_much(t, 415.3, 0.1, 0.9)
+    }
+}
+
+test "the same seed gives the same sound and another seed another" {
+    let made: Vec<SoundTape> = []
+    for seed in [4u64, 4, 5] {
+        let t = SoundTape.new(1.0)
+        t.chalk(sound_handwriting("ab", 0.0, 0.8, 0.0, 0.0, 0.2, seed), SoundChalk {}, 1.0, seed)
+        t.dust(0.0, [(0.0, 900.0), (1.0, 900.0)], 1.0, 0.5, seed)
+        t.water(0.0, [(0.0, 1.0), (1.0, 1.0)], 0.5, seed)
+        made.push(move t)
+    }
+    assert sound_same(made[0], made[1]) && !sound_same(made[0], made[2])
+}
+
+test "chalk is silent between strokes and louder when it's faster" {
+    let t = SoundTape.new(3.0)
+    let slow = sound_stroke(0.2, 0.7, 0.0, 0.0, 0.1, 0.0)
+    let fast = sound_stroke(1.6, 2.1, 0.0, 0.0, 0.6, 0.0)
+    t.chalk([slow, fast], SoundChalk { tap: 0.0, squeak: 0.0 }, 1.0, 5)
+    assert sound_energy(t, 1.0, 1.5) == 0.0
+    assert sound_energy(t, 1.7, 2.0) > 1.8 * sound_energy(t, 0.3, 0.6) && sound_energy(t, 0.3, 0.6) > 0.0
+}
+
+test "handwriting stays between its moments and lifts the chalk" {
+    let s = sound_handwriting("What is AI?", 1.0, 4.0, 0.5, 0.3, 0.2, 9)
+    assert s.len() > 11
+    let last: f64 = 1.0
+    for k in s { assert k.points[0].0 >= last - 0.000001; last = k.points[k.points.len() - 1].0 }
+    assert last <= 4.000001
+}
+
+test "paced writing starts each letter on its beat" {
+    let s = sound_paced_writing("one two", [(0, 1.0), (4, 2.5), (7, 3.0)], 0.0, 0.0, 0.1, 1.0, 3)
+    let on_beat = false
+    for k in s { if sound_close(k.points[0].0, 2.5, 0.000001) { on_beat = true }; assert k.points[0].0 >= 1.0 && k.points[k.points.len() - 1].0 <= 3.000001 }
+    assert on_beat
+}
+
+test "sounds that stick out of the tape are left out" {
+    let t = SoundTape.new(0.5)
+    t.add(sound_sine(440.0, 1.0, 0.5), -0.25, 1.0)
+    t.add(sound_sine(440.0, 1.0, 0.5), 0.4, 1.0)
+    t.music_box(SoundNote { at: 0.45, key: 80.0 })
+    t.pass(0.2, 0.5, 20.0, 80.0, 0.5, 1)
+    assert t.len() == 24000
+}
