@@ -1,3 +1,58 @@
 namespace space
 
-pub fn main() -> u8 { 0 }
+// Ten seconds: a torus of lines draws itself, dust settles on it, and it all gives way to a black hole.
+
+struct Stage { sheet: teaching.SpaceSheet, water: teaching.SpaceSheet, torus: teaching.SpaceFour, from: teaching.SpaceCloud, on: teaching.SpaceCloud, hole: teaching.SpaceHole }
+
+fn Stage.new() -> Stage {
+    let torus = teaching.space_torus(70, 100, 0.17)
+    let on = torus.shadow(teaching.SpaceTurn { xw: 16.0 }).dust(40000, 0.02, 1)
+    Stage { sheet: teaching.SpaceSheet.new(1920, 1080), water: teaching.SpaceSheet.new(480, 270), torus: move torus, from: teaching.space_ball(40000, teaching.p3(0.0, 0.0, 0.0), 5.0, 0.4, 2), on: move on, hole: teaching.SpaceHole.new() }
+}
+
+fn Stage.rings(mut s: Stage, t: f32) {
+    let cam = teaching.space_cam(teaching.p3(0.0, -6.4, 4.4), teaching.p3(0.0, 0.0, -0.15), 30.0, 1920.0, 1080.0)
+    let art = s.torus.shadow(teaching.SpaceTurn { xw: 16.0, xy: t * 6.0, zspin: t * 8.0 })
+    let ink = teaching.SpaceInk { light: 0.45, thin: 0.8, drawn: teaching.space_step(0.0, 2.0, t), gone: teaching.space_step(3.8, 4.8, t) }
+    s.sheet.art(cam, art, ink)
+    s.sheet.dust(cam, s.from, s.on, teaching.SpaceDust { p: teaching.space_unit(t / 3.0), about: teaching.p3(0.0, 0.0, 0.0), size: 0.012, light: 0.8 * (1.0 - ink.gone) })
+    // The same again upside down, on a small sheet, makes the water.
+    s.water.clear()
+    s.water.art(cam.mirrored(-1.3).sized(0.25), art, teaching.SpaceInk { thin: 0.3, ..ink })
+    s.sheet.water(mut s.water, t, 800.0, 0.5)
+}
+
+fn Stage.dark(mut s: Stage, t: f32) {
+    let k = teaching.space_step(4.4, 9.0, t)
+    s.sheet.hole(s.hole, teaching.SpaceHoleView {
+        x: 960.0, y: 540.0, ring: 60.0 + 130.0 * k, tilt: 55.0 - 47.0 * k, roll: 6.0 * k, far: 120.0 - 75.0 * k
+        turn: t * 26.0, wind: t * 12.0, outer: 130.0 - 88.0 * k
+        light: teaching.space_step(4.0, 5.4, t), fog: 1.0 - teaching.space_step(4.4, 6.4, t)
+    })
+}
+
+fn draw(mut f: blotion.Frame, mut s: Stage, n: u64) {
+    // The dry run only wants to know what the picture depends on.
+    if f.custom([n.to_f64()]) { return }
+    let t = n.to_f32() / 30.0
+    f.clear(blotion.ink(0x07100b))
+    s.sheet.clear()
+    if t < 4.9 { s.rings(t) }
+    if t > 4.0 { s.dark(t) }
+    s.sheet.glow(9.0, 0.2)
+    s.sheet.lay(mut f, blotion.ink(0xe9ebe6), 1.0)
+}
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    let j = c.start(blotion.Video { w: 1920, h: 1080, fps: 30, frames: 300, name: "space" })?
+    let f = j.frame()
+    let s = Stage.new()
+    while j.next(mut f)? is .Some(n) { draw(mut f, mut s, n) }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}

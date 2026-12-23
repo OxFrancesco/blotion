@@ -449,12 +449,13 @@ pub fn space_star(points: u64, lines: u64) -> SpaceArt {
     let a = SpaceArt.new()
     a.pen(0.01, 0.75)
     let k = points.to_f32()
-    a.net(points * 8, lines, 40, true) { u, v =>
+    a.net(points * 8, lines, points * 16, true) { u, v =>
         let (s, c) = std.f32.sin_cos(u * 6.2831853)
-        let (s2, c2) = std.f32.sin_cos(u * 6.2831853 * (k - 1.0))
+        // Sharp at the points, hollow between them.
+        let dip = std.f32.abs(std.f32.sin(u * 3.1415927 * k))
         let (up, out) = std.f32.sin_cos((v - 0.5) * 3.1415927)
-        let r = 0.3 + 0.7 * out * out
-        p3(((k - 1.0) * c + c2) / k * out * r, up * 0.6, ((k - 1.0) * s - s2) / k * out * r)
+        let far = 1.0 - 0.5 * std.f32.pow(dip, 0.6) * out
+        p3(far * c * out, up * 0.6, far * s * out)
     }
     a
 }
@@ -494,7 +495,7 @@ pub fn SpaceFour.shadow(f: SpaceFour, k: SpaceTurn) -> SpaceArt {
         let w3 = y1 * s2 + w2 * c2
         let z4 = z1 * c3 - w3 * s3
         let w4 = z1 * s3 + w3 * c3
-        let q = 1.0 / std.f32.max(1.0 - w4, 0.012)
+        let q = 1.0 / std.f32.max(1.0 - w4, 0.03)
         a.pts.push(P3 { x: x2 * q, y: y3 * q, z: z4 * q })
     }
     a.runs = f.runs.clone()

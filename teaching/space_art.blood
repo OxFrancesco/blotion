@@ -231,10 +231,10 @@ pub fn SpaceArt.dust(a: SpaceArt, n: u64, spread: f32, seed: u32) -> SpaceCloud 
     SpaceCloud { pts: move o }
 }
 
-/// `n` points in a ball, thicker towards the middle.
-pub fn space_ball(n: u64, c: P3, r: f32, seed: u32) -> SpaceCloud {
+/// `n` points in a ball. `core` 0.33 spreads them evenly, 1 crowds them in the middle.
+pub fn space_ball(n: u64, c: P3, r: f32, core: f32, seed: u32) -> SpaceCloud {
     let o: Vec<P3> = Vec.with_capacity<P3>(n)
-    for q in 0..n { o.push(c.add(space_way(q, seed).times(r * space_random(q, seed + 2)))) }
+    for q in 0..n { o.push(c.add(space_way(q, seed).times(r * std.f32.pow(space_random(q, seed + 2), core)))) }
     SpaceCloud { pts: move o }
 }
 
@@ -267,8 +267,8 @@ pub struct SpaceDust {
     pub late: f32 = 0.5
     /// How far back its streak starts, in the same numbers as `p`.
     pub streak: f32 = 0.012
-    /// Hides grains that have arrived, or haven't left, by this much.
-    pub settle: f32 = 0.0
+    /// The light of a grain at rest, as a part of its light on the way.
+    pub rest: f32 = 0.2
     pub seed: u32 = 1
 }
 
@@ -289,14 +289,15 @@ fn space_travel(a: P3, b: P3, i: u64, p: f32, k: SpaceDust) -> P3 {
 /// Dust on its way from one shape to another. Grain `i` goes from point `i` of `a` to point `i` of `b`.
 pub fn SpaceSheet.dust(mut s: SpaceSheet, cam: SpaceCam, a: SpaceCloud, b: SpaceCloud, k: SpaceDust) {
     let n = std.num.min(a.pts.len(), b.pts.len())
-    s.grains(cam, n, k.size, k.light) { i =>
+    s.grains(cam, n, k.size, k.light, k.rest) { i =>
         (space_travel(a.pts[i], b.pts[i], i, k.p, k), space_travel(a.pts[i], b.pts[i], i, k.p - k.streak, k))
     }
 }
 
 /// Dust that moves as you like: `f(i)` says where grain `i` is now, and where its streak begins.
+/// Grains that hardly move have `rest` of the light, so a crowd that has arrived doesn't burn out.
 @inline(always)
-pub fn SpaceSheet.grains(mut s: SpaceSheet, cam: SpaceCam, n: u64, size: f32, light: f32, f: u64 -> (P3, P3)) {
+pub fn SpaceSheet.grains(mut s: SpaceSheet, cam: SpaceCam, n: u64, size: f32, light: f32, rest: f32, f: u64 -> (P3, P3)) {
     let w = s.w
     let h = s.h
     for i in 0..n {
@@ -312,13 +313,13 @@ pub fn SpaceSheet.grains(mut s: SpaceSheet, cam: SpaceCam, n: u64, size: f32, li
         let iq = 1.0 / q.z
         // No two grains are alike.
         let v = space_random(i, 21)
-        s.grain_at(x, y, q.x * iq, q.y * iq, size * cam.zoom * ip * (0.5 + v), light * (0.35 + 0.65 * space_random(i, 22)))
+        s.grain_at(x, y, q.x * iq, q.y * iq, size * cam.zoom * ip * (0.5 + v), light * (0.35 + 0.65 * space_random(i, 22)), rest)
     }
 }
 
 /// One grain: a short streak, or a dot when it hardly moves. The faster it goes, the fainter it is.
 @overflow(wrap)
-fn SpaceSheet.grain_at(mut s: SpaceSheet, x0: f32, y0: f32, x1: f32, y1: f32, size: f32, light: f32) {
+fn SpaceSheet.grain_at(mut s: SpaceSheet, x0: f32, y0: f32, x1: f32, y1: f32, size: f32, light: f32, rest: f32) {
     let w = s.w
     let h = s.h
     let dx = x1 - x0
@@ -326,6 +327,7 @@ fn SpaceSheet.grain_at(mut s: SpaceSheet, x0: f32, y0: f32, x1: f32, y1: f32, si
     let far = std.f32.abs(dx) + std.f32.abs(dy)
     let r = if size < 0.8 { 0.8 } else { size }
     let a = if size < 0.8 { light * size * size * 1.5625 } else { light }
+    if far < 2.0 { a *= rest + (1.0 - rest) * far * 0.5 }
     if a < 0.002 { return }
     if far > r * 0.8 {
         // A streak that ends in the middle of a pixel is stretched to a whole one.

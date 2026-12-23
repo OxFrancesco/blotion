@@ -21,8 +21,10 @@ const DISC_W: u64 = 4096
 const DISC_H: u64 = 1024
 const DISC_FROM: f32 = 1.3
 const DISC_SPAN: f32 = 3.4
+/// The disc itself may reach further, out to 540: the texture repeats every coil, so it goes on without a seam.
+const DISC_REACH: f32 = 5.0
 
-/// Everything about a black hole that never changes. Making one takes about a second: do it once.
+/// Everything about a black hole that never changes. Making one takes about half a second: do it once.
 pub struct SpaceHole { lens: Vec<f32>, tone: Vec<Vec<u8>>, fog: Vec<u8> }
 
 /// How the hole is seen in one frame.
@@ -46,12 +48,18 @@ pub struct SpaceHoleView {
     pub inner: f32 = 5.3
     pub outer: f32 = 42.0
     pub light: f32 = 1.0
+    /// How much the disc glows close to the hole. 0 leaves only the arms.
+    pub hot: f32 = 1.0
+    /// Fills the gaps between the arms, most of all close to the hole.
+    pub fill: f32 = 0.0
     /// How much brighter the side that comes nearer is. 1 is what physics says for the speed, 0 is even.
     pub beam: f32 = 0.55
     /// 1 is only smoke, 0 only the finished disc.
     pub fog: f32 = 0.0
     /// How grainy its faint parts are.
     pub grit: f32 = 0.5
+    /// The light of the images behind the hole: the ring below it and the thin circle.
+    pub echo: f32 = 1.0
     /// 0 draws light in straight lines.
     pub bend: f32 = 1.0
 }
@@ -97,16 +105,16 @@ fn hole_dust(a: f32, s: f32) -> f32 {
     let threads = hole_noise(a * 11.0, bent * 61.0, 11, 61, 6)
     let fine = hole_noise(a * 26.0, bent * 163.0, 26, 163, 7)
     let puffs = hole_noise(a * 46.0, bent * 57.0, 46, 57, 8) * 0.6 + hole_noise(a * 97.0, bent * 121.0, 97, 121, 9) * 0.4
-    let body = space_step(0.34, 0.68, arms + 0.24 * (bands - 0.5) + 0.12 * (threads - 0.5) + 0.12 * (puffs - 0.5))
-    let v = 0.07 + body * (0.5 + 0.5 * bands) + 0.16 * threads * bands
+    let body = space_step(0.26, 0.7, arms + 0.24 * (bands - 0.5) + 0.12 * (threads - 0.5) + 0.12 * (puffs - 0.5))
+    let v = 0.16 + body * (0.48 + 0.44 * bands) + 0.2 * threads * bands
     v * (0.62 + 0.5 * threads + 0.25 * (fine - 0.5) + 0.35 * (puffs - 0.5))
 }
 
 fn hole_smoke(a: f32, s: f32) -> f32 {
     let c = s / HOLE_COIL + a
     let w = c + 0.25 * (hole_noise(a * 4.0, c * 3.0, 4, 3, 31) - 0.5)
-    let n = hole_noise(a * 5.0, w * 3.0, 5, 3, 32) * 0.5 + hole_noise(a * 11.0, w * 7.0, 11, 7, 33) * 0.27 + hole_noise(a * 23.0, w * 17.0, 23, 17, 34) * 0.15 + hole_noise(a * 47.0, w * 41.0, 47, 41, 35) * 0.08
-    space_step(0.26, 0.78, n)
+    let n = hole_noise(a * 5.0, w * 3.0, 5, 3, 32) * 0.36 + hole_noise(a * 11.0, w * 7.0, 11, 7, 33) * 0.27 + hole_noise(a * 23.0, w * 17.0, 23, 17, 34) * 0.21 + hole_noise(a * 53.0, w * 41.0, 53, 41, 35) * 0.16
+    0.16 + 0.84 * space_step(0.2, 0.86, n)
 }
 
 pub fn SpaceHole.new() -> SpaceHole {
@@ -116,7 +124,7 @@ pub fn SpaceHole.new() -> SpaceHole {
         for x in 0..DISC_W {
             let v = hole_dust((x.to_f32() + 0.5) / DISC_W.to_f32(), s)
             // Single grains, so chalk stays chalk close up.
-            let g = 0.72 + 0.56 * hole_hash(x.to_i32(), y.to_i32(), 11)
+            let g = 0.62 + 0.5 * hole_hash(x.to_i32(), y.to_i32(), 11) + 0.26 * hole_hash(x.to_i32() / 2, y.to_i32() / 2, 12)
             first.push((space_unit(v * g * 0.8) * 255.0 + 0.5).to_u8())
         }
     }
@@ -206,6 +214,9 @@ struct HoleFrame {
     grit: f32
     beam: f32
     bend: f32
+    echo: f32
+    light: f32
+    inner: f32
 }
 
 const HOLE_DIRS: u64 = 4096
@@ -245,19 +256,19 @@ fn hole_frame(v: SpaceHoleView, reach: f32) -> HoleFrame {
     let inner = v.inner.to_f64()
     let outer = v.outer.to_f64()
     for i in 0..=HOLE_RINGS {
-        let s = DISC_FROM.to_f64() + DISC_SPAN.to_f64() * i.to_f64() / HOLE_RINGS.to_f64()
+        let s = DISC_FROM.to_f64() + DISC_REACH.to_f64() * i.to_f64() / HOLE_RINGS.to_f64()
         let d = std.f64.exp(s)
         let start = blotion.track(d, [inner * 0.985, inner * 1.05], [0.0, 1.0], blotion.linear())
         let fade = 1.0 - space_step(outer.to_f32() * 0.42, outer.to_f32(), d.to_f32()).to_f64()
         // Close to the hole the dust is thick and glows, further out only the arms are left.
         let hot = std.f64.pow(inner / d, 1.35)
-        ring.push((start * fade * (0.34 + 5.4 * hot * hot + 1.5 * hot) * v.light.to_f64()).to_f32())
+        ring.push((start * fade * (0.5 + (5.4 * hot * hot + 1.5 * hot) * v.hot.to_f64()) * v.light.to_f64()).to_f32())
         ring.push((start * fade * (0.35 + 0.6 * std.f64.pow(inner / d, 0.8))).to_f32())
         ring.push(((v.turn.to_f64() + v.wind.to_f64() * std.f64.pow(inner / d, 1.5)) / 360.0).to_f32())
         ring.push((std.f64.pow(d, -1.5)).to_f32())
         ring.push(std.f64.sqrt(std.f64.max(1.0 - 3.0 / d, 0.01)).to_f32())
-        ring.push((start * (0.55 + 1.6 * std.f64.pow(inner / d, 1.2)) * v.light.to_f64() * (1.0 - space_step(40.0, 108.0, d.to_f32()).to_f64())).to_f32())
-        ring.push((0.62 * std.f64.pow(inner / d, 2.6)).to_f32())
+        ring.push((start * (0.3 + 2.6 * std.f64.pow(inner / d, 0.62)) * v.light.to_f64() * (1.0 - space_step(150.0, 500.0, d.to_f32()).to_f64())).to_f32())
+        ring.push(std.num.min(0.62 * v.hot.to_f64() * std.f64.pow(inner / d, 2.6) + v.fill.to_f64() * std.f64.pow(inner / d, 0.8), 0.9).to_f32())
     }
     let lead: Vec<f32> = Vec.with_capacity<f32>(HOLE_LEADS + 2)
     for i in 0..HOLE_LEADS + 2 {
@@ -271,7 +282,7 @@ fn hole_frame(v: SpaceHoleView, reach: f32) -> HoleFrame {
         }
         lead.push((sum / 32.0 / far).to_f32())
     }
-    HoleFrame { dir: move dir, ring: move ring, lead: move lead, aim: aim.to_f32(), focal: focal.to_f32(), fog: v.fog, grit: v.grit, beam: v.beam, bend: v.bend }
+    HoleFrame { dir: move dir, ring: move ring, lead: move lead, aim: aim.to_f32(), focal: focal.to_f32(), fog: v.fog, grit: v.grit, beam: v.beam, bend: v.bend, echo: v.echo, light: v.light, inner: v.inner }
 }
 
 /// Adds the hole to a sheet. Where it's dark it adds nothing: it hides what is behind it only if nothing is there.
@@ -413,8 +424,9 @@ fn hole_look(h: SpaceHole, f: HoleFrame, rho: f32, per: f32, psi: f32, turn: f32
 @overflow(wrap)
 fn hole_shade(h: SpaceHole, f: HoleFrame, at: HoleHit, order: u64, above: f32) -> (f32, f32) {
     let s = at.s
-    let e = (s - DISC_FROM) * (HOLE_RINGS.to_f32() / DISC_SPAN)
-    if e < 0.0 || e >= HOLE_RINGS.to_f32() { return (0.0, 0.0) }
+    let e = (s - DISC_FROM) * (HOLE_RINGS.to_f32() / DISC_REACH)
+    if e < 0.0 { return (0.0, 0.0) }
+    if e >= HOLE_RINGS.to_f32() || s > 8.5 { return (0.0, 0.0) }
     let ei = e.to_u64()
     let ef = e - ei.to_f32()
     let g = ei * 7
@@ -429,7 +441,7 @@ fn hole_shade(h: SpaceHole, f: HoleFrame, at: HoleHit, order: u64, above: f32) -
     let step = if order > 0 { 0.03 } else if above < 8.0 { std.f32.abs(s - above) } else { 0.004 }
     let rows = step * (DISC_H.to_f32() / DISC_SPAN)
     let level: u64 = if rows < 1.6 { 0 } else if rows < 3.2 { 1 } else if rows < 6.4 { 2 } else if rows < 12.8 { 3 } else { 4 }
-    let v = (s - DISC_FROM) / DISC_SPAN
+    let v = ((if s > DISC_FROM + DISC_SPAN { s - HOLE_COIL } else { s }) - DISC_FROM) / DISC_SPAN
     let tone = hole_tap(h.tone[level].view_of(), DISC_W >> level, DISC_H >> level, u, v)
     // Doppler: dust that comes towards us is brighter. The light travels against the ray we follow, hence the plus.
     let shift = f.ring[g + 4] / (1.0 + at.run * f.ring[g + 3])
@@ -439,7 +451,7 @@ fn hole_shade(h: SpaceHole, f: HoleFrame, at: HoleHit, order: u64, above: f32) -
     let q = if faint < 0.0 { 0.0 } else { faint }
     let shine = q * glow * (if boost < 0.12 { 0.12 } else { boost })
     // The images behind the hole show the whole disc again. Only its bright inner part matters.
-    if order > 0 { shine *= 0.18 + 1.6 * full }
+    if order > 0 { shine *= (0.18 + 1.6 * full) * f.echo }
     let cover = q * thick
     if f.fog > 0.0 {
         shine = shine * (1.0 - f.fog) + hole_tap(h.fog.view_of(), 1024, 256, u, v) * smoke * f.fog
@@ -470,5 +482,5 @@ fn hole_tap(t: [u8], w: u64, h: u64, u: f32, v: f32) -> f32 requires t.len == w 
 /// The hole from straight above, as a chalk drawing: draw it on a sheet that covers the board at `per` pixels a metre.
 /// `u` and `v` are the centre in board coordinates and `r` the radius of the dark, in metres. `SpaceSheet.mask` gives the mask.
 pub fn space_hole_board(u: f32, v: f32, r: f32, per: f32, turn: f32, wind: f32) -> SpaceHoleView {
-    SpaceHoleView { x: u * per, y: v * per, ring: r * per * 0.83, tilt: 90.0, far: 60.0, turn, wind, inner: 5.3, outer: 24.0, light: 0.62, beam: 0.0, grit: 1.0 }
+    SpaceHoleView { x: u * per, y: v * per, ring: r * per * 0.83, tilt: 90.0, far: 60.0, turn, wind, inner: 5.3, outer: 16.0, light: 1.7, hot: 0.16, fill: 0.55, beam: 0.0, grit: 1.0, echo: 0.0 }
 }

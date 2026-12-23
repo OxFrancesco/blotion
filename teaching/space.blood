@@ -266,7 +266,7 @@ fn space_line(mut px: [f32], grain: [f32], w: u64, h: u64, x0: f32, y0: f32, x1:
             if rough > 0.0 {
                 let g = grain[if flat { (b & 255) * 256 + (at & 255) } else { (at & 255) * 256 + (b & 255) }]
                 let edge = 1.0 - d / (half + 0.5)
-                let k2 = (edge * 2.2 + 1.0 - rough * (0.35 + 1.75 * g)) * 1.4
+                let k2 = (edge * 1.5 + 0.55 - rough * (0.2 + 1.9 * g)) * 2.0
                 px[i] = px[i] + light * cover * (if k2 > 1.0 { 1.0 } else if k2 < 0.0 { 0.0 } else { k2 })
             } else { px[i] = px[i] + light * cover }
             b += 1
@@ -449,7 +449,7 @@ pub fn SpaceSheet.mask(s: SpaceSheet) -> Vec<u8> {
 /// It's smeared downwards, broken into ripples that move with `t` seconds, and dimmed by `k`. `shore` is the row where the water starts.
 @overflow(wrap)
 pub fn SpaceSheet.water(mut s: SpaceSheet, mut m: SpaceSheet, t: f32, shore: f32, k: f32) {
-    let tall = std.num.max(m.h / 36, 1)
+    let tall = std.num.max(m.h / 20, 1)
     m.soften(1, tall)
     let w = s.w
     let kx = m.w.to_f32() / w.to_f32()
@@ -459,11 +459,11 @@ pub fn SpaceSheet.water(mut s: SpaceSheet, mut m: SpaceSheet, t: f32, shore: f32
     for y in top..s.h {
         // Waves look closer together and calmer near the shore.
         let near = (y.to_f32() - shore) / span
-        let deep = 1.0 / (near + 0.06)
-        let (r1, _) = space_sin_cos(deep * 41.0 + t * 1.9)
-        let (r2, _) = space_sin_cos(deep * 23.0 - t * 1.3 + 1.7)
-        let (r3, _) = space_sin_cos(y.to_f32() * 1.13 + t * 2.9)
-        let push = (r1 * 5.0 + r2 * 7.0 + r3 * 2.0) * (0.15 + near) * kx
+        let deep = 1.0 / (near + 0.25)
+        let (r1, _) = space_sin_cos(deep * 22.0 + t * 1.9)
+        let (r2, _) = space_sin_cos(deep * 13.0 - t * 1.3 + 1.7)
+        let (r3, _) = space_sin_cos(deep * 29.0 - t * 2.9)
+        let push = (r1 * 4.0 + r2 * 6.0 + r3 * 2.0) * (0.15 + near) * kx
         let light = k * (0.78 + 0.13 * r1 + 0.09 * r3) * space_step(0.0, 0.03, near)
         let v = std.f32.max((y.to_f32() + 0.5) * ky - 0.5 + r2 * 1.5 * near, 0.0)
         let j = std.num.min(v.to_u64(), m.h - 1)
@@ -515,7 +515,7 @@ pub fn SpaceSheet.smudge(mut s: SpaceSheet, x: f32, y: f32, rx: f32, ry: f32, de
             if e >= 1.0 { continue }
             let a = dx * cs - dy * sn
             let b = dx * sn + dy * cs + a * a * 0.00012
-            let n = hole_noise(a / 260.0 + 40.0, b / 13.0 + 200.0, 256, 512, seed) * 0.5 + hole_noise(a / 420.0 + 40.0, b / 46.0 + 200.0, 256, 512, seed + 1) * 0.7
+            let n = hole_noise(a / 170.0 + 40.0, b / 9.0 + 200.0, 256, 512, seed) * 0.5 + hole_noise(a / 420.0 + 40.0, b / 52.0 + 200.0, 256, 512, seed + 1) * 0.5 + hole_noise(a / 60.0 + 40.0, b / 5.0 + 250.0, 256, 512, seed + 2) * 0.2
             q.px[j * w + i] = light * (1.0 - e) * space_step(0.35, 0.95, n)
         }
     }

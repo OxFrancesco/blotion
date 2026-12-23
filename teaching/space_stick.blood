@@ -55,10 +55,12 @@ pub fn space_stick(mut f: blotion.Frame, cam: SpaceCam, k: SpaceStick) {
             for x in x0..x1 {
                 let sum: f32 = 0.0
                 let hit: f32 = 0.0
-                // The middle first: only edges need more looks.
+                // Only edges need all four looks.
                 for q in 0..4u64 {
-                    let ox: f32 = if q == 0 || q == 3 { 0.25 } else { 0.75 }
-                    let oy: f32 = if q < 2 { 0.25 } else { 0.75 }
+                    // Two opposite corners agree: we're inside or outside, and that's enough.
+                    if q == 2 && hit != 1.0 { sum *= 2.0; hit *= 2.0; break }
+                    let ox: f32 = if q == 0 || q == 2 { 0.25 } else { 0.75 }
+                    let oy: f32 = if q == 0 || q == 3 { 0.25 } else { 0.75 }
                     let d = space_ray(back, x.to_f32() + ox, row.to_f32() + oy)
                     let l = stick_look(eye, d, k, axis, side, up, long, sun)
                     if l >= 0.0 { sum += l; hit += 1.0 }
@@ -154,7 +156,7 @@ fn stick_look(eye: P3, d: P3, k: SpaceStick, axis: P3, side: P3, up: P3, long: f
 fn stick_light(n: P3, sun: P3) -> f32 {
     let d = n.dot(sun)
     let wrap = space_unit((d + 0.35) / 1.35)
-    0.2 + 0.68 * wrap * wrap + 0.07 * space_unit(n.z)
+    0.34 + 0.6 * wrap + 0.05 * space_unit(n.z)
 }
 
 /// A stick drawn with a stick: an outline, and strokes across it one way and back.
@@ -184,7 +186,8 @@ pub fn SpaceSketch.at(k: SpaceSketch, p: f32) -> P3 {
     let zig = along * k.hatch.to_f32()
     let part = zig - std.f32.floor(zig)
     let v = 1.0 - std.f32.abs(part * 2.0 - 1.0) * 2.0
-    let lean = (if back { -1.0 } else { 1.0 }) * v * 0.5 * k.r
+    // Strokes across a round thing bend.
+    let lean = (if back { -1.0 } else { 1.0 }) * (v * 0.35 + 0.5 * (1.0 - v * v)) * k.r
     k.a.add(d.times(std.f32.clamp(along * long + lean, 0.0, long))).add(u.times(v * k.r * 0.92))
 }
 
@@ -197,7 +200,7 @@ fn SpaceSketch.end(k: SpaceSketch, d: P3, u: P3, at: f32, angle: f32, way: f32) 
 /// The drawing so far. `from` leaves out its beginning.
 pub fn SpaceSketch.art(k: SpaceSketch, drawn: f32) -> SpaceArt {
     let o = SpaceArt.new()
-    o.pen(k.r * 0.13, 1.6)
+    o.pen(k.r * 0.2, 1.6)
     if drawn <= 0.0 { return o }
     let n: u64 = 60 + k.hatch * 24
     o.begin(k.at(0.0))
