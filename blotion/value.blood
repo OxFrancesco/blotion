@@ -1,0 +1,476 @@
+namespace blotion
+
+// Numbers, lengths, sums and colours the way CSS writes them.
+
+/// A length: `px` pixels plus `part` of whatever it's relative to, kept between `lo` and `hi`. `auto` when it's left to the layout,
+/// where `fit` says how: 1 is `min-content`, 2 `max-content` and 3 `fit-content`.
+@derive(Copy)
+struct Len { px: f64 = 0.0, part: f64 = 0.0, auto: bool = false, fit: u8 = 0, lo: f32 = -1.0e30, hi: f32 = 1.0e30 }
+
+fn Len.of(l: Len, whole: f64) -> f64 { let v = l.px + l.part * whole; if l.part == 0.0 { v } else { std.num.max(l.lo.to_f64(), std.num.min(v, l.hi.to_f64())) } }
+fn auto_len() -> Len { Len { auto: true } }
+fn px_len(x: f64) -> Len { Len { px: x } }
+
+/// What percentages and `em`, `vw` and `vh` are measured against. `ch` is the width of a zero and `line` a line's height, 0 when nobody asked.
+@derive(Copy)
+struct Units { em: f64, rem: f64, vw: f64, vh: f64, ch: f64 = 0.0, line: f64 = 0.0 }
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || is_digit(c) || c == '-' || c == '_' || c >= 0x80 }
+
+/// Reads a number at `i`. Gives it and the place after it, which is still `i` when there is none.
+fn read_number(s: str, i: u64) -> (f64, u64) {
+    let n = s.len()
+    let q = i
+    let minus = false
+    if q < n && (s.byte(q) == '-' || s.byte(q) == '+') { minus = s.byte(q) == '-'; q += 1 }
+    let v: f64 = 0.0
+    let any = false
+    while q < n && is_digit(s.byte(q)) { v = v * 10.0 + (s.byte(q) - '0').to_f64(); q += 1; any = true }
+    if q < n && s.byte(q) == '.' && (any || q + 1 < n && is_digit(s.byte(q + 1))) {
+        q += 1
+        let down: f64 = 1.0
+        while q < n && is_digit(s.byte(q)) { if down < 1.0e17 { v = v * 10.0 + (s.byte(q) - '0').to_f64(); down *= 10.0 }; q += 1; any = true }
+        v = v / down
+    }
+    if !any { return (0.0, i) }
+    // Tiny numbers print as 1.2e-9. An `e` that starts a unit, as in 2em, has no digit after it.
+    if q < n && (s.byte(q) == 'e' || s.byte(q) == 'E') {
+        let p = q + 1
+        let down = false
+        if p < n && (s.byte(p) == '-' || s.byte(p) == '+') { down = s.byte(p) == '-'; p += 1 }
+        if p < n && is_digit(s.byte(p)) {
+            let e: f64 = 0.0
+            while p < n && is_digit(s.byte(p)) { e = e * 10.0 + (s.byte(p) - '0').to_f64(); p += 1 }
+            v = v * std.f64.pow(10.0, if down { 0.0 - e } else { e })
+            q = p
+        }
+    }
+    (if minus { 0.0 - v } else { v }, q)
+}
+
+/// A number with its unit, or `.None`.
+fn css_unit(s: str) -> Option<(f64, str)> {
+    let (v, q) = read_number(s, 0)
+    if q == 0 { return .None }
+    let u: view str = s[q..s.len()]
+    .Some((v, u.trim()))
+}
+
+/// How many pixels one of this unit is, or not a number when it isn't a length.
+fn unit_px(u: str, k: Units) -> f64 {
+    if u == "px" || u == "" { 1.0 } else if u == "em" { k.em } else if u == "rem" { k.rem }
+    else if u == "vw" || u == "dvw" || u == "svw" || u == "lvw" || u == "cqw" || u == "cqi" || u == "vi" { k.vw / 100.0 }
+    else if u == "vh" || u == "dvh" || u == "svh" || u == "lvh" || u == "cqh" || u == "cqb" || u == "vb" { k.vh / 100.0 }
+    else if u == "vmin" || u == "cqmin" { std.num.min(k.vw, k.vh) / 100.0 } else if u == "vmax" || u == "cqmax" { std.num.max(k.vw, k.vh) / 100.0 }
+    else if u == "ch" { if k.ch > 0.0 { k.ch } else { k.em / 2.0 } } else if u == "ex" { k.em / 2.0 } else if u == "ic" { k.em }
+    else if u == "lh" || u == "rlh" { if k.line > 0.0 { k.line } else { k.em * 1.2 } }
+    else if u == "pt" { 4.0 / 3.0 } else if u == "pc" { 16.0 } else if u == "in" { 96.0 } else if u == "cm" { 96.0 / 2.54 } else if u == "mm" { 9.6 / 2.54 } else if u == "Q" { 2.4 / 2.54 }
+    else { std.f64.NAN }
+}
+/// How many degrees, or seconds, one of this unit is.
+fn unit_deg(u: str) -> f64 { if u == "deg" { 1.0 } else if u == "rad" { 180.0 / PI } else if u == "turn" { 360.0 } else if u == "grad" { 0.9 } else { std.f64.NAN } }
+fn unit_sec(u: str) -> f64 { if u == "s" { 1.0 } else if u == "ms" { 0.001 } else { std.f64.NAN } }
+
+/// Part of a sum. `kind` is 0 for a plain number, 1 for a length, 2 for degrees and 3 for seconds.
+@derive(Copy)
+struct Sum { px: f64 = 0.0, part: f64 = 0.0, lo: f64 = -1.0e30, hi: f64 = 1.0e30, kind: u8 = 0 }
+
+fn Sum.is_free(a: Sum) -> bool { a.lo < -1.0e29 && a.hi > 1.0e29 }
+fn Sum.times(a: Sum, f: f64) -> Sum {
+    let (lo, hi) = if f < 0.0 { (a.hi, a.lo) } else { (a.lo, a.hi) }
+    Sum { px: a.px * f, part: a.part * f, lo: if std.f64.abs(lo) > 1.0e29 { -1.0e30 } else { lo * f }, hi: if std.f64.abs(hi) > 1.0e29 { 1.0e30 } else { hi * f }, kind: a.kind }
+}
+fn Sum.plus(a: Sum, b: Sum) -> Sum {
+    let kind = std.num.max(a.kind, b.kind)
+    let o = Sum { px: a.px + b.px, part: a.part + b.part, kind }
+    if !a.is_free() { o.lo = a.lo + b.px; o.hi = a.hi + b.px } else if !b.is_free() { o.lo = b.lo + a.px; o.hi = b.hi + a.px }
+    o
+}
+/// The smaller or larger of two. When one depends on the layout and the other doesn't, the other becomes its limit.
+fn Sum.least(a: Sum, b: Sum, small: bool, k: Units) -> Sum {
+    if a.part == 0.0 && b.part == 0.0 || a.part != 0.0 && b.part != 0.0 {
+        let (u, v) = (a.px + a.part * k.vw, b.px + b.part * k.vw)
+        return if (u < v) == small { a } else { b }
+    }
+    let (o, c) = if a.part == 0.0 { (b, a.px) } else { (a, b.px) }
+    if small { o.hi = std.num.min(o.hi, c); o.lo = std.num.min(o.lo, c) } else { o.lo = std.num.max(o.lo, c); o.hi = std.num.max(o.hi, c) }
+    o
+}
+fn Sum.len(a: Sum) -> Len { if a.part == 0.0 { Len { px: std.num.max(a.lo, std.num.min(a.px, a.hi)) } } else { Len { px: a.px, part: a.part, lo: a.lo.to_f32(), hi: a.hi.to_f32() } } }
+
+/// Reads sums. `names` are the words that stand for a number, as `l` does in `oklch(from red l c h)`.
+struct Reader { s: str, i: u64, names: Vec<(str, f64)> }
+
+fn Reader.skip(mut r: Reader) { while r.i < r.s.len() && r.s.byte(r.i) <= ' ' { r.i += 1 } }
+fn Reader.peek(r: Reader) -> u8 { if r.i < r.s.len() { r.s.byte(r.i) } else { 0 } }
+
+fn Reader.sum(mut r: Reader, k: Units) -> Sum {
+    let a = r.product(k)
+    while true {
+        r.skip()
+        let c = r.peek()
+        if c != '+' && c != '-' { return a }
+        r.i += 1
+        let b = r.product(k)
+        a = a.plus(if c == '-' { b.times(-1.0) } else { b })
+    }
+    a
+}
+fn Reader.product(mut r: Reader, k: Units) -> Sum {
+    let a = r.atom(k)
+    while true {
+        r.skip()
+        let c = r.peek()
+        if c != '*' && c != '/' { return a }
+        r.i += 1
+        let b = r.atom(k)
+        if c == '/' { a = a.times(if b.px != 0.0 { 1.0 / b.px } else { 0.0 }); if b.kind == a.kind { a.kind = 0 } }
+        else if a.kind == 0 && a.part == 0.0 { a = b.times(a.px) } else { a = a.times(b.px) }
+    }
+    a
+}
+fn Reader.atom(mut r: Reader, k: Units) -> Sum {
+    r.skip()
+    let c = r.peek()
+    if c == '(' { r.i += 1; let v = r.sum(k); r.skip(); if r.peek() == ')' { r.i += 1 }; return v }
+    let (v, e) = read_number(r.s, r.i)
+    if e > r.i {
+        let q = e
+        while q < r.s.len() && (r.s.byte(q) >= 'a' && r.s.byte(q) <= 'z' || r.s.byte(q) == 'Q') { q += 1 }
+        let u = "${r.s[e..q]}"
+        r.i = q
+        if q == e { if q < r.s.len() && r.s.byte(q) == '%' { r.i += 1; return Sum { part: v / 100.0, kind: 1 } }; return Sum { px: v } }
+        let p = unit_px(u, k)
+        if p == p { return Sum { px: v * p, kind: 1 } }
+        let d = unit_deg(u)
+        if d == d { return Sum { px: v * d, kind: 2 } }
+        let t = unit_sec(u)
+        return if t == t { Sum { px: v * t, kind: 3 } } else { Sum { px: v } }
+    }
+    let minus = c == '-'
+    if minus { r.i += 1 }
+    let a = r.i
+    while r.i < r.s.len() && is_word(r.s.byte(r.i)) { r.i += 1 }
+    let name = "${r.s[a..r.i]}"
+    if a == r.i { r.i += 1; return Sum {} }
+    let o = Sum {}
+    if r.peek() == '(' { r.i += 1; o = r.call(name, k) }
+    else {
+        for n in r.names { if n.0 == name { o.px = n.1 } }
+        if name == "pi" { o.px = PI } else if name == "e" { o.px = 2.718281828459045 } else if name == "infinity" { o.px = 1.0e9 }
+    }
+    if minus { o.times(-1.0) } else { o }
+}
+/// The arguments of a function up to its bracket, and what it makes of them.
+fn Reader.call(mut r: Reader, name: str, k: Units) -> Sum {
+    let a: Vec<Sum> = []
+    let how = ""
+    r.skip()
+    if name == "round" { for w in ["nearest", "up", "down", "to-zero"] { let rest: view str = r.s[r.i..r.s.len()]; if rest.starts_with(w) { how = w.clone() } }; if how != "" { r.i += how.len(); r.skip(); if r.peek() == ',' { r.i += 1 } } }
+    while r.i < r.s.len() && r.peek() != ')' {
+        a.push(r.sum(k))
+        r.skip()
+        if r.peek() == ',' { r.i += 1; r.skip() } else if r.peek() != ')' { r.i += 1 }
+    }
+    r.i += 1
+    let n = a.len()
+    if n == 0 { return Sum {} }
+    let x = a[0]
+    let y = if n > 1 { a[1] } else { Sum { px: 1.0 } }
+    let rad = if x.kind == 2 { x.px * PI / 180.0 } else { x.px }
+    if name == "min" || name == "max" { let o = x; for i in 1..n { o = o.least(a[i], name == "min", k) }; return o }
+    if name == "clamp" && n == 3 { return a[1].least(a[2], true, k).least(x, false, k) }
+    if name == "abs" { return if x.px < 0.0 { x.times(-1.0) } else { x } }
+    if name == "sign" { return Sum { px: if x.px > 0.0 { 1.0 } else if x.px < 0.0 { -1.0 } else { 0.0 } } }
+    if name == "sin" { return Sum { px: std.f64.sin(rad) } }
+    if name == "cos" { return Sum { px: std.f64.cos(rad) } }
+    if name == "tan" { return Sum { px: std.f64.tan(rad) } }
+    if name == "asin" { return Sum { px: std.f64.asin(x.px) * 180.0 / PI, kind: 2 } }
+    if name == "acos" { return Sum { px: std.f64.acos(x.px) * 180.0 / PI, kind: 2 } }
+    if name == "atan" { return Sum { px: std.f64.atan2(x.px, 1.0) * 180.0 / PI, kind: 2 } }
+    if name == "atan2" { return Sum { px: std.f64.atan2(x.px, y.px) * 180.0 / PI, kind: 2 } }
+    if name == "sqrt" { return Sum { px: std.f64.sqrt(std.num.max(0.0, x.px)) } }
+    if name == "pow" { return Sum { px: std.f64.pow(x.px, y.px) } }
+    if name == "exp" { return Sum { px: std.f64.exp(x.px) } }
+    if name == "log" { return Sum { px: if n > 1 { std.f64.ln(x.px) / std.f64.ln(y.px) } else { std.f64.ln(x.px) } } }
+    if name == "hypot" { let s: f64 = 0.0; for q in a { s += q.px * q.px }; return Sum { px: std.f64.sqrt(s), kind: x.kind } }
+    if name == "round" || name == "mod" || name == "rem" {
+        if y.px == 0.0 { return x }
+        let q = x.px / y.px
+        let f = std.f64.floor(q)
+        if name == "mod" { return Sum { px: x.px - f * y.px, kind: x.kind } }
+        let t = if q < 0.0 { std.f64.ceil(q) } else { f }
+        if name == "rem" { return Sum { px: x.px - t * y.px, kind: x.kind } }
+        return Sum { px: y.px * (if how == "up" { std.f64.ceil(q) } else if how == "down" { f } else if how == "to-zero" { t } else { std.f64.floor(q + 0.5) }), kind: x.kind }
+    }
+    x
+}
+fn css_sum(s: str, k: Units) -> Sum { let r = Reader { s: s.clone(), i: 0, names: [] }; r.sum(k) }
+
+fn css_len(raw: str, k: Units) -> Len {
+    let s = raw.trim()
+    if s == "" { return auto_len() }
+    let c = s.byte(0)
+    if is_digit(c) || c == '.' || (c == '-' || c == '+') && s.len() > 1 && (is_digit(s.byte(1)) || s.byte(1) == '.') {
+        let (v, q) = read_number(s, 0)
+        if q == s.len() { return px_len(v) }
+        if s.byte(q) == '%' { return Len { part: v / 100.0 } }
+        let u: view str = s[q..s.len()]
+        let p = unit_px(u, k)
+        return px_len(if p == p { v * p } else { v })
+    }
+    if s == "auto" || s == "none" || s == "normal" || s == "content" { return auto_len() }
+    if s == "min-content" || s == "-webkit-min-content" { return Len { auto: true, fit: 1 } }
+    if s == "max-content" || s == "-webkit-max-content" { return Len { auto: true, fit: 2 } }
+    if s.starts_with("fit-content") || s == "-webkit-fit-content" || s == "-moz-fit-content" { return Len { auto: true, fit: 3 } }
+    if s == "stretch" || s == "-webkit-fill-available" { return Len { part: 1.0 } }
+    if !s.contains("(") { return auto_len() }
+    css_sum(s, k).len()
+}
+
+/// A plain number, or a percentage as a part of 1.
+fn css_num(raw: str, other: f64) -> f64 {
+    let s = raw.trim()
+    let (v, q) = read_number(s, 0)
+    if q > 0 { return if q < s.len() && s.byte(q) == '%' { v / 100.0 } else { v } }
+    if !s.contains("(") { return other }
+    let o = css_sum(s, Units { em: 16.0, rem: 16.0, vw: 100.0, vh: 100.0 })
+    o.px + o.part
+}
+
+/// Degrees.
+fn css_angle(raw: str) -> f64 {
+    let s = raw.trim()
+    let (v, q) = read_number(s, 0)
+    if q > 0 { let u: view str = s[q..s.len()]; let d = unit_deg(u); return if d == d { v * d } else { v } }
+    if s.contains("(") { css_sum(s, Units { em: 16.0, rem: 16.0, vw: 100.0, vh: 100.0 }).px } else { 0.0 }
+}
+/// Seconds.
+fn css_time(raw: str) -> Option<f64> {
+    let s = raw.trim()
+    let (v, q) = read_number(s, 0)
+    if q > 0 { let u: view str = s[q..s.len()]; let d = unit_sec(u); return if d == d { .Some(v * d) } else { .None } }
+    if !s.contains("(") { return .None }
+    let o = css_sum(s, Units { em: 16.0, rem: 16.0, vw: 100.0, vh: 100.0 })
+    if o.kind == 3 { .Some(o.px) } else { .None }
+}
+
+// ---- colours
+
+fn unbend(x: f64) -> f64 { let a = std.f64.abs(x); let v = if a <= 0.04045 { a / 12.92 } else { std.f64.pow((a + 0.055) / 1.055, 2.4) }; if x < 0.0 { 0.0 - v } else { v } }
+fn bend(x: f64) -> f64 { let a = std.f64.abs(x); let v = if a <= 0.0031308 { a * 12.92 } else { 1.055 * std.f64.pow(a, 1.0 / 2.4) - 0.055 }; if x < 0.0 { 0.0 - v } else { v } }
+fn cbrt(x: f64) -> f64 { if x < 0.0 { 0.0 - std.f64.pow(0.0 - x, 1.0 / 3.0) } else { std.f64.pow(x, 1.0 / 3.0) } }
+fn by_rows(m: [f64; 9], c: [f64; 3]) -> [f64; 3] { [m[0] * c[0] + m[1] * c[1] + m[2] * c[2], m[3] * c[0] + m[4] * c[1] + m[5] * c[2], m[6] * c[0] + m[7] * c[1] + m[8] * c[2]] }
+fn each3(c: [f64; 3], f: f64 -> f64) -> [f64; 3] { [f(c[0]), f(c[1]), f(c[2])] }
+fn to_polar(c: [f64; 3]) -> [f64; 3] { let h = std.f64.atan2(c[2], c[1]) * 180.0 / PI; [c[0], std.f64.hypot(c[1], c[2]), if h < 0.0 { h + 360.0 } else { h }] }
+fn from_polar(c: [f64; 3]) -> [f64; 3] { let (s, k) = std.f64.sin_cos(c[2] * PI / 180.0); [c[0], c[1] * k, c[1] * s] }
+
+const RGB_XYZ: [f64; 9] = [0.41239079926595934, 0.357584339383878, 0.1804807884018343, 0.21263900587151027, 0.715168678767756, 0.07219231536073371, 0.01933081871559182, 0.11919477979462598, 0.9505321522496607]
+const XYZ_RGB: [f64; 9] = [3.2409699419045226, -1.537383177570094, -0.4986107602930034, -0.9692436362808796, 1.8759675015077202, 0.04155505740717559, 0.05563007969699366, -0.20397695888897652, 1.0569715142428786]
+const D65_D50: [f64; 9] = [1.0479298208405488, 0.022946793341019088, -0.05019222954313557, 0.029627815688159344, 0.990434484573249, -0.01707382502938514, -0.009243058152591178, 0.015055144896577895, 0.7518742899580008]
+const D50_D65: [f64; 9] = [0.9554734527042182, -0.023098536874261423, 0.0632593086610217, -0.028369706963208136, 1.0099954580058226, 0.021041398966943008, 0.012314001688319899, -0.020507696433477912, 1.3303659366080753]
+const P3_XYZ: [f64; 9] = [0.4865709486482162, 0.26566769316909306, 0.1982172852343625, 0.2289745640697488, 0.6917385218365064, 0.079286914093745, 0.0, 0.04511338185890264, 1.043944368900976]
+const A98_XYZ: [f64; 9] = [0.5766690429101305, 0.1855582379065463, 0.1882286462349947, 0.29734497525053605, 0.6273635662554661, 0.07529145849399788, 0.02703136138641234, 0.07068885253582723, 0.9913375368376388]
+const PRO_XYZ: [f64; 9] = [0.7977604896723027, 0.13518583717574031, 0.0313493495815248, 0.2880711282292934, 0.7118432178101014, 0.00008565396060525902, 0.0, 0.0, 0.8251046025104601]
+const R20_XYZ: [f64; 9] = [0.6369580483012914, 0.14461690358620832, 0.1688809751641721, 0.2627002120112671, 0.6779980715188708, 0.05930171646986196, 0.0, 0.028072693049087428, 1.060985057710791]
+
+/// The colour spaces by number: those with a hue are 3, 5, 6 and 7.
+fn space_of(s: str) -> u8 {
+    if s == "srgb" { 0 } else if s == "srgb-linear" { 1 } else if s == "oklab" { 2 } else if s == "oklch" { 3 } else if s == "lab" { 4 } else if s == "lch" { 5 } else if s == "hsl" { 6 } else if s == "hwb" { 7 }
+    else if s == "display-p3" { 8 } else if s == "a98-rgb" { 9 } else if s == "prophoto-rgb" { 10 } else if s == "rec2020" { 11 } else if s == "xyz" || s == "xyz-d65" { 12 } else if s == "xyz-d50" { 13 } else { 0 }
+}
+/// Which part of a colour is its hue, or 3.
+fn hue_of(space: u8) -> u64 { if space == 3 || space == 5 { 2 } else if space == 6 || space == 7 { 0 } else { 3 } }
+
+/// From plain sRGB, 0 to 1, into a space.
+fn into_space(c: [f64; 3], space: u8) -> [f64; 3] {
+    if space == 0 { return c }
+    if space == 6 || space == 7 {
+        let hi = std.num.max(c[0], std.num.max(c[1], c[2]))
+        let lo = std.num.min(c[0], std.num.min(c[1], c[2]))
+        let d = hi - lo
+        let h = if d < 0.000001 { 0.0 } else if hi == c[0] { (c[1] - c[2]) / d + if c[1] < c[2] { 6.0 } else { 0.0 } } else if hi == c[1] { (c[2] - c[0]) / d + 2.0 } else { (c[0] - c[1]) / d + 4.0 }
+        if space == 7 { return [h * 60.0, lo * 100.0, (1.0 - hi) * 100.0] }
+        let l = (hi + lo) / 2.0
+        return [h * 60.0, if d < 0.000001 { 0.0 } else { d / (1.0 - std.f64.abs(2.0 * l - 1.0)) * 100.0 }, l * 100.0]
+    }
+    let n = each3(c) { x => unbend(x) }
+    if space == 1 { return n }
+    if space == 2 || space == 3 {
+        let l = cbrt(0.4122214708 * n[0] + 0.5363325363 * n[1] + 0.0514459929 * n[2])
+        let m = cbrt(0.2119034982 * n[0] + 0.6806995451 * n[1] + 0.1073969566 * n[2])
+        let s = cbrt(0.0883024619 * n[0] + 0.2817188376 * n[1] + 0.6299787005 * n[2])
+        let o = [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
+        return if space == 3 { to_polar(o) } else { o }
+    }
+    let x = by_rows(RGB_XYZ, n)
+    if space == 13 { return by_rows(D65_D50, x) }
+    if space == 4 || space == 5 {
+        let w = by_rows(D65_D50, x)
+        let f = each3([w[0] / 0.9642956764295677, w[1], w[2] / 0.8251046025104602]) { v => if v > 0.008856451679035631 { cbrt(v) } else { (903.2962962962963 * v + 16.0) / 116.0 } }
+        let o = [116.0 * f[1] - 16.0, 500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2])]
+        return if space == 5 { to_polar(o) } else { o }
+    }
+    x
+}
+
+/// Back to plain sRGB. What a screen can't show comes out below 0 or above 1.
+fn out_of_space(c: [f64; 3], space: u8) -> [f64; 3] {
+    if space == 0 { return c }
+    if space == 6 || space == 7 {
+        let h = c[0] / 30.0
+        let s = c[1] / 100.0
+        let l = c[2] / 100.0
+        if space == 7 {
+            if s + l >= 1.0 { let g = s / (s + l); return [g, g, g] }
+            let p = out_of_space([c[0], 100.0, 50.0], 6)
+            return each3(p) { x => x * (1.0 - s - l) + s }
+        }
+        let a = s * std.num.min(l, 1.0 - l)
+        return each3([0.0, 8.0, 4.0]) { n => { let k = n + h - std.f64.floor((n + h) / 12.0) * 12.0; l - a * std.num.max(-1.0, std.num.min(std.num.min(k - 3.0, 9.0 - k), 1.0)) } }
+    }
+    if space == 1 { return each3(c) { x => bend(x) } }
+    if space == 2 || space == 3 {
+        let q = if space == 3 { from_polar(c) } else { c }
+        let l = q[0] + 0.3963377774 * q[1] + 0.2158037573 * q[2]
+        let m = q[0] - 0.1055613458 * q[1] - 0.0638541728 * q[2]
+        let s = q[0] - 0.0894841775 * q[1] - 1.2914855480 * q[2]
+        let (l3, m3, s3) = (l * l * l, m * m * m, s * s * s)
+        return each3([4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3, -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3, -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3]) { x => bend(x) }
+    }
+    let x = c
+    if space == 4 || space == 5 {
+        let q = if space == 5 { from_polar(c) } else { c }
+        let fy = (q[0] + 16.0) / 116.0
+        let f = each3([q[1] / 500.0 + fy, fy, fy - q[2] / 200.0]) { v => if v * v * v > 0.008856451679035631 { v * v * v } else { (116.0 * v - 16.0) / 903.2962962962963 } }
+        x = by_rows(D50_D65, [f[0] * 0.9642956764295677, f[1], f[2] * 0.8251046025104602])
+    } else if space == 8 { x = by_rows(P3_XYZ, each3(c) { v => unbend(v) }) }
+    else if space == 9 { x = by_rows(A98_XYZ, each3(c) { v => std.f64.pow(std.num.max(v, 0.0), 563.0 / 256.0) }) }
+    else if space == 10 { x = by_rows(D50_D65, by_rows(PRO_XYZ, each3(c) { v => if v <= 0.03125 { v / 16.0 } else { std.f64.pow(v, 1.8) } })) }
+    else if space == 11 { x = by_rows(R20_XYZ, each3(c) { v => if v < 0.08124285829863151 { v / 4.5 } else { std.f64.pow((v + 0.09929682680944) / 1.09929682680944, 1.0 / 0.45) } }) }
+    else if space == 13 { x = by_rows(D50_D65, c) }
+    each3(by_rows(XYZ_RGB, x)) { v => bend(v) }
+}
+
+fn px_of(c: [f64; 3], a: f64) -> Px { Px { r: c[0].to_f32(), g: c[1].to_f32(), b: c[2].to_f32(), a: a.to_f32() }.times_alpha() }
+fn Px.three(p: Px) -> [f64; 3] { let q = p.whole(); [q.r.to_f64(), q.g.to_f64(), q.b.to_f64()] }
+
+/// Part of the way from one colour to another through a space. `way` is how the hue goes round: 0 the short way, 1 the long way, 2 up, 3 down.
+fn mix_through(a: Px, b: Px, t: f64, space: u8, way: u8) -> Px {
+    let u = into_space(a.three(), space)
+    let v = into_space(b.three(), space)
+    let (aa, ba) = (a.a.to_f64(), b.a.to_f64())
+    // Something with no colour of its own takes the hue of the other, and what can't be seen takes everything.
+    if aa <= 0.0 { u = v }
+    if ba <= 0.0 { v = u }
+    let h = hue_of(space)
+    if h < 3 {
+        let (cu, cv) = if h == 2 { (u[1], v[1]) } else if space == 6 { (u[1] / 100.0, v[1] / 100.0) } else { (100.0 - u[1] - u[2], 100.0 - v[1] - v[2]) }
+        let none = if space == 5 { 0.02 } else { 0.0004 }
+        if cu < none { u[h] = v[h] } else if cv < none { v[h] = u[h] }
+        let d = v[h] - u[h]
+        if way == 0 { if d > 180.0 { u[h] += 360.0 } else if d < -180.0 { v[h] += 360.0 } }
+        else if way == 1 { if d > 0.0 && d < 180.0 { u[h] += 360.0 } else if d > -180.0 && d <= 0.0 { v[h] += 360.0 } }
+        else if way == 2 { if d < 0.0 { v[h] += 360.0 } } else if d > 0.0 { u[h] += 360.0 }
+    }
+    let al = aa + (ba - aa) * t
+    let o: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { o[i] = if i == h || al <= 0.0 { u[i] + (v[i] - u[i]) * t } else { (u[i] * aa * (1.0 - t) + v[i] * ba * t) / al } }
+    px_of(out_of_space(o, space), al)
+}
+
+fn hex_of(c: u8) -> u32 { if is_digit(c) { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { 99 } }
+
+/// The pieces of a colour's brackets: split at spaces, commas and the slash before the transparency.
+fn color_words(s: str) -> Vec<str> {
+    let o: Vec<str> = []
+    let depth: i64 = 0
+    let from: u64 = 0
+    for i in 0..s.len() + 1 {
+        let c = if i < s.len() { s.byte(i) } else { ' ' }
+        if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+        if depth <= 0 && (c <= ' ' || c == ',' || c == '/') { if i > from { o.push("${s[from..i]}") }; from = i + 1 }
+    }
+    o
+}
+/// One part of a colour. A percentage is taken of `full`.
+fn color_part(s: str, full: f64, names: Vec<(str, f64)>) -> f64 {
+    if s == "none" { return 0.0 }
+    for n in names { if n.0 == s { return n.1 } }
+    let r = Reader { s: s.clone(), i: 0, names: names.clone() }
+    let v = r.sum(Units { em: 16.0, rem: 16.0, vw: 100.0, vh: 100.0 })
+    v.px + v.part * full
+}
+
+/// Any CSS colour. `now` is what `currentColor` stands for. Colours are multiplied by their transparency.
+fn css_color(raw: str, now: Px) -> Option<Px> {
+    let s = raw.trim()
+    if s == "" { return .None }
+    let c = s.byte(0)
+    if c == '#' {
+        let n = s.len() - 1
+        if n != 3 && n != 4 && n != 6 && n != 8 { return .None }
+        let v: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+        for i in 0..(if n < 5 { n } else { n / 2 }) {
+            let h = if n < 5 { let d = hex_of(s.byte(i + 1)); d * 17 } else { hex_of(s.byte(i * 2 + 1)) * 16 + hex_of(s.byte(i * 2 + 2)) }
+            if h > 255 { return .None }
+            v[i] = h.to_f64() / 255.0
+        }
+        return .Some(px_of([v[0], v[1], v[2]], v[3]))
+    }
+    if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { return .None }
+    if s == "transparent" { return .Some(Px {}) }
+    if s == "currentColor" || s == "currentcolor" { return .Some(now) }
+    if !s.contains("(") {
+        if s == "rebeccapurple" { return .Some(px_of([0.4, 0.2, 0.6], 1.0)) }
+        if s == "canvas" || s == "Canvas" { return .Some(px_of([1.0, 1.0, 1.0], 1.0)) }
+        if s == "canvastext" || s == "CanvasText" || s == "ButtonText" || s == "buttontext" { return .Some(px_of([0.0, 0.0, 0.0], 1.0)) }
+        let b = std.bytes.of_str(s)
+        let .Some(q) = svg.parse_color(b.view_of(), svg.Span { start: 0, end: b.len() }) else { return .None }
+        return .Some(px_of([q.r.to_f64() / 255.0, q.g.to_f64() / 255.0, q.b.to_f64() / 255.0], q.a.to_f64() / 255.0))
+    }
+    let (name, args) = css_call(s)
+    if name == "color-mix" {
+        let p = css_split(args, ',')
+        if p.len() < 3 { return .None }
+        let how = css_split(p[0], ' ')
+        let space = if how.len() > 1 { space_of(how[1]) } else { 2 }
+        let way: u8 = if how.len() > 2 { if how[2] == "longer" { 1 } else if how[2] == "increasing" { 2 } else if how[2] == "decreasing" { 3 } else { 0 } } else { 0 }
+        let two: [Px; 2] = [Px {}, Px {}]
+        let part: [f64; 2] = [-1.0, -1.0]
+        for i in 0..2u64 { for w in css_split(p[i + 1], ' ') { if w.ends_with("%") || w.starts_with("calc") { part[i] = css_num(w, 0.5) } else if css_color(w, now) is .Some(q) { two[i] = q } else { return .None } } }
+        if part[0] < 0.0 && part[1] < 0.0 { part[0] = 0.5; part[1] = 0.5 } else if part[0] < 0.0 { part[0] = 1.0 - part[1] } else if part[1] < 0.0 { part[1] = 1.0 - part[0] }
+        let sum = part[0] + part[1]
+        if sum <= 0.0 { return .None }
+        return .Some(mix_through(two[0], two[1], part[1] / sum, space, way).scale(std.num.min(sum, 1.0).to_f32()))
+    }
+    if name == "light-dark" { let p = css_split(args, ','); return if p.len() > 0 { css_color(p[0], now) } else { .None } }
+    let w = color_words(args)
+    let names: Vec<(str, f64)> = []
+    let alpha: f64 = 1.0
+    let at: u64 = 0
+    let space: u8 = if name == "rgb" || name == "rgba" { 0 } else if name == "hsl" || name == "hsla" { 6 } else if name == "color" { 99 } else if name == "oklch" || name == "oklab" || name == "lab" || name == "lch" || name == "hwb" { space_of(name) } else { return .None }
+    let from: Option<Px> = .None
+    if w.len() > 1 && w[0] == "from" { from = css_color(w[1], now); if from is .None { return .None }; at = 2 }
+    if space == 99 { if w.len() < at + 1 { return .None }; space = space_of(w[at]); at += 1 }
+    if from is .Some(q) {
+        let v = into_space(q.three(), space)
+        let k: f64 = if space == 0 && name != "color" { 255.0 } else { 1.0 }
+        let l: [str; 3] = if space == 6 { ["h", "s", "l"] } else if space == 7 { ["h", "w", "b"] } else if space == 3 || space == 5 { ["l", "c", "h"] } else if space == 2 || space == 4 { ["l", "a", "b"] } else if space > 11 { ["x", "y", "z"] } else { ["r", "g", "b"] }
+        for i in 0..3u64 { names.push((l[i].clone(), v[i] * k)) }
+        names.push(("alpha", q.a.to_f64()))
+        alpha = q.a.to_f64()
+    }
+    if w.len() < at + 3 { return .None }
+    let full: [f64; 3] = if name == "rgb" || name == "rgba" { [255.0, 255.0, 255.0] } else if space == 4 { [100.0, 125.0, 125.0] } else if space == 5 { [100.0, 150.0, 360.0] } else if space == 2 { [1.0, 0.4, 0.4] } else if space == 3 { [1.0, 0.4, 360.0] } else if space == 6 || space == 7 { [360.0, 100.0, 100.0] } else { [1.0, 1.0, 1.0] }
+    let v: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { v[i] = color_part(w[at + i], full[i], names) }
+    if name == "rgb" || name == "rgba" { v = each3(v) { x => std.num.max(0.0, std.num.min(1.0, x / 255.0)) } }
+    if w.len() > at + 3 { alpha = unit(color_part(w[at + 3], 1.0, names)) }
+    .Some(px_of(out_of_space(v, space), alpha))
+}
+/// Whether a word could be a colour.
+fn css_is_color(s: str) -> bool { css_color(s, Px {}) is .Some(_) }
+/// The colour, or black.
+fn paint_of(s: str, now: Px) -> Px { css_color(s, now) ?? Px { a: 1.0 } }

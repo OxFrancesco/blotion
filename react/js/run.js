@@ -8,7 +8,7 @@ import {due, fontLine, fonts, place, setClock, settle, sheetFor, systemFonts, ti
 
 const N = globalThis.__native, h = React.createElement;
 const page = document.createElement('div'); document.body.appendChild(page);
-let root = null, comp = null, props = {}, config = null, broken = null, show = () => {}, first = -1, fresh = true;
+let root = null, comp = null, props = {}, config = null, broken = null, show = () => {}, first = -1, fresh = false;
 
 class Catch extends React.Component { constructor(p) { super(p); this.state = {bad: false}; } static getDerivedStateFromError() { return {bad: true}; } componentDidCatch(e, i) { broken ??= e; if (i?.componentStack && broken && typeof broken === 'object') broken.where = i.componentStack; } render() { return this.state.bad ? null : this.props.children; } }
 const options = {onUncaughtError: (e) => { broken ??= e; }, onCaughtError: (e) => { broken ??= e; }, onRecoverableError() {}};
@@ -64,7 +64,7 @@ globalThis.__blot = {
   },
   frame: (s) => {
     const n = +s; setClock((n / config.fps) * 1000);
-    if (first < 0) { first = n; flush(() => root.render(h(Catch, null, h(Main, {C: comp})))); } else flush(() => show(n));
+    if (first < 0) { first = n; fresh = true; flush(() => root.render(h(Catch, null, h(Main, {C: comp})))); } else flush(() => show(n));
     calm(`frame ${n}`);
     const html = page._write();
     let o = ''; for (const x of state.sounds.values()) o += `${x.at}\t${x.volume}\t${x.rate}\t${x.tone}\t${x.path}\n`;

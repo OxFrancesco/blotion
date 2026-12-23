@@ -3,13 +3,10 @@ namespace blotion
 // Elements that aren't HTML, for pages that a script writes (see ../react): a transition between two scenes, effects over what's inside,
 // and a Lottie. And where every element ends up, for scripts that measure.
 
-/// Which `blot-` element a node is, painted here instead of by `web.blood`. False for a tag nobody knows.
-fn Tree.paint_part(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) -> bool needs { Native, std.sys.Fs } fails { Refused } {
+/// Paints a `blot-` element, which `web.blood` leaves to this.
+fn Tree.paint_part(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
     let tag = t.nodes[i].tag.clone()
-    if tag == "blot-mix" { t.paint_mix(mut w, mut f, i, x, y, b)?; return true }
-    if tag == "blot-fx" { t.paint_fx(mut w, mut f, i, x, y, b)?; return true }
-    if tag == "blot-lottie" { t.paint_lottie(mut w, mut f, i, x, y, b)?; return true }
-    false
+    if tag == "blot-mix" { t.paint_mix(mut w, mut f, i, x, y, b)? } else if tag == "blot-fx" { t.paint_fx(mut w, mut f, i, x, y, b)? } else if tag == "blot-lottie" { t.paint_lottie(mut w, mut f, i, x, y, b)? }
 }
 
 /// `<blot-mix name="dissolve" options="{}" progress="0.4">` with two scenes inside. Both are drawn whole, over black, then mixed.
@@ -23,9 +20,9 @@ fn Tree.paint_mix(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: 
     let k = g.open_solid()
     if !k.plan { k.clear(ink(0)) }
     t.paint(mut w, mut k, kids[1], x + t.nodes[kids[1]].x, y + t.nodes[kids[1]].y, own)?
-    let name = t.nodes[i].attr("name")
-    let o = Options.parse(t.nodes[i].attr("options"))?
-    if !g.transition_named(move k, name, o, unit(css_num(t.nodes[i].attr("progress"), 0.0))) { fail Refused { why: "Blotion has no transition called $name" } }
+    let name = t.attr(i, "name")
+    let o = Options.parse(t.attr(i, "options"))?
+    if !g.transition_named(move k, name, o, unit(css_num(t.attr(i, "progress"), 0.0))) { fail Refused { why: "Blotion has no transition called $name" } }
     f.close(move g, Look { opacity: b.opacity, inside: b.clip, radius: b.round })
 }
 
@@ -35,7 +32,7 @@ fn Tree.paint_fx(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: B
     let gh = std.num.max((std.f64.ceil(t.nodes[i].h / 2.0 - 0.001) * 2.0).to_u64(), 4)
     let g = f.open_sized(gw, gh, true)
     for c in t.nodes[i].kids { if t.nodes[c].tag != "#text" { t.paint(mut w, mut g, c, t.nodes[c].x, t.nodes[c].y, Brush {})? } }
-    let list = std.json.Value.parse(t.nodes[i].attr("effects")) catch { _ => fail Refused { why: "these effects are not JSON" } }
+    let list = std.json.Value.parse(t.attr(i, "effects")) catch { _ => fail Refused { why: "these effects are not JSON" } }
     let s = g.sheet()
     for n in 0..list.len() {
         let .Some(one) = list.at_view(n) else { continue }
@@ -54,35 +51,37 @@ fn Tree.paint_fx(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: B
 fn Tree.paint_lottie(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
     let n = t.nodes[i]
     if n.style.unseen { return }
-    let src = n.attr("src")
-    let key = "$src ${n.attr("rate")} ${n.attr("direction")} ${n.attr("loop")}"
+    let src = t.attr(i, "src")
+    let key = "$src ${t.attr(i, "rate")} ${t.attr(i, "direction")} ${t.attr(i, "loop")}"
     if w.lotties.get_view(key) is .None {
         let l = Lottie.load(src)?
-        if n.attr("assets") != "" { l.assets(n.attr("assets"))? }
-        let way = n.attr("direction")
-        l.play = LottiePlay { playbackRate: css_num(n.attr("rate"), 1.0), direction: if way == "" { "forward" } else { way }, r#loop: n.attr("loop") == "true" }
+        if t.attr(i, "assets") != "" { l.assets(t.attr(i, "assets"))? }
+        let way = t.attr(i, "direction")
+        l.play = LottiePlay { playbackRate: css_num(t.attr(i, "rate"), 1.0), direction: if way == "" { "forward" } else { way }, r#loop: t.attr(i, "loop") == "true" }
         for q in w.fonts { l.font(q.name, q.path) catch { _ => () } }
         w.lotties.insert(key.clone(), move l)
     }
     let (to, look) = b.lay(Place { x, y, w: n.w, h: n.h }, 1.0)
-    if w.lotties.get_view(key) is .Some(l) { f.lottie(l, css_num(n.attr("at"), 0.0), to, look) }
+    if w.lotties.get_view(key) is .Some(l) { f.lottie(l, css_num(t.attr(i, "at"), 0.0), to, look) }
 }
 
 /// Lays a page out and tells where its elements are, in the order they're written: for each the box it fills on the frame after transforms,
 /// then the box before them. Numbers in tabs, an element on each line. `getBoundingClientRect` and `offsetWidth`.
 pub fn Web.boxes(mut w: Web, mut f: Frame, src: str, width: f64, height: f64) -> str needs { Native, std.sys.Fs } fails { Refused } {
-    let t = Tree.read(src, width, height)
-    t.lay(mut w, mut f, 0, width, height, width, height)?
-    let at: Vec<Box4> = [Box4 { a: [0.0, 0.0, 0.0, 0.0], b: [0.0, 0.0, 0.0, 0.0], seen: false } for _ in 0..t.nodes.len()]
+    let t = w.grow(f, src, width, height)
+    t.lay_page(mut w, mut f, width, height)?
+    let at: Vec<Box4> = [Box4 { a: [0.0, 0.0, 0.0, 0.0], b: [0.0, 0.0, 0.0, 0.0], seen: false } for _ in 0..t.dom.marks.len()]
     t.find_boxes(0, 0.0, 0.0, .None, mut at)
     let o = std.bytes.Bytes.new()
-    for i in 1..t.nodes.len() {
-        let tag = t.nodes[i].tag
-        if tag.starts_with("#") || tag == "blot-p" { continue }
+    for i in 1..t.dom.marks.len() {
+        let m = t.dom.marks[i]
+        // What's inside a drawing isn't laid out.
+        if m.tag.starts_with("#") || m.tag == "blot-p" || t.dom.marks[m.up].vector { continue }
         for v in at[i].a { o.push_str("$v\t") }
         for v in at[i].b { o.push_str("$v\t") }
         o.push_byte('\n')
     }
+    w.done(mut t)
     std.text.from_utf8_lossy(o.view_of())
 }
 
@@ -106,26 +105,28 @@ fn around(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     [x, y, std.num.max(a[0] + a[2], b[0] + b[2]) - x, std.num.max(a[1] + a[3], b[1] + b[3]) - y]
 }
 
-/// The same walk as `paint`, without the paint.
-fn Tree.find_boxes(t: Tree, i: u64, x0: f64, y0: f64, m0: Option<Matrix>, mut at: Vec<Box4>) {
-    let (x, y, m) = (x0, y0, m0)
-    let s = t.nodes[i].style
-    if s.show == Show.None { return }
-    if s.stand == Stand.Relative && i > 0 {
-        let up = t.nodes[i].up
-        x += if !s.left.auto { s.left.of(t.nodes[up].w) } else if !s.right.auto { 0.0 - s.right.of(t.nodes[up].w) } else { 0.0 }
-        y += if !s.top.auto { s.top.of(t.nodes[up].h) } else if !s.bottom.auto { 0.0 - s.bottom.of(t.nodes[up].h) } else { 0.0 }
-    }
-    if t.turned(i, x, y) is .Some(k) { m = .Some(if m is .Some(p) { k.then(p) } else { k }) }
-    at[i].put(x, y, t.nodes[i].w, t.nodes[i].h, m)
-    for r in t.nodes[i].rows { for q in r.bits {
+/// The same walk as `paint`, without the paint. A place is kept under the number its element has in the document.
+fn Tree.find_boxes(t: Tree, i: u64, x: f64, y: f64, m0: Option<Matrix>, mut at: Vec<Box4>) {
+    let m = m0
+    let n = t.nodes[i]
+    if n.style.show == Show.None || n.gone { return }
+    if t.turned_flat(i, x, y) is .Some(k) { m = .Some(if m is .Some(p) { k.then(p) } else { k }) }
+    if i > 0 && !n.tag.starts_with("#") { at[n.el].put(x, y, n.w, n.h, m) }
+    for r in n.rows { for q in r.bits {
         // Every inline element a word stands in reaches at least around that word.
-        let n = if q.atom { t.nodes[q.node].up } else { q.node }
-        while n != i && n != 0 { if t.nodes[n].tag != "#text" { at[n].put(x + q.x, y + r.y, q.w, r.h, m) }; n = t.nodes[n].up }
+        let u = if q.atom { t.nodes[q.node].up } else { q.node }
+        while u != i && u != 0 { if !t.nodes[u].tag.starts_with("#") { at[t.nodes[u].el].put(x + q.x, y + r.y, q.w, r.h, m) }; u = t.nodes[u].up }
         if q.atom { t.find_boxes(q.node, x + t.nodes[q.node].x, y + t.nodes[q.node].y, m, mut at) }
     } }
+    t.find_kids(i, x, y, m, mut at)
+}
+fn Tree.find_kids(t: Tree, i: u64, x: f64, y: f64, m: Option<Matrix>, mut at: Vec<Box4>) {
     for c in t.nodes[i].kids {
-        if t.nodes[c].is_inline() && !t.nodes[c].is_out() { continue }
-        t.find_boxes(c, x + t.nodes[c].x, y + t.nodes[c].y, m, mut at)
+        let n = t.nodes[c]
+        // Text has been seen to, but what's placed absolutely may stand inside an inline element.
+        if n.is_inline() && !n.is_out() { if n.style.show == Show.Inline && !n.is_media() { t.find_kids(c, x, y, m, mut at) }; continue }
+        if n.tag == "#text" { continue }
+        let (dx, dy) = t.nudge(c)
+        t.find_boxes(c, x + n.x + dx, y + n.y + dy, m, mut at)
     }
 }

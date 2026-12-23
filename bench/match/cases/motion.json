@@ -1,0 +1,32 @@
+[
+{
+"id": "keyframes",
+"name": "html",
+"html": "<style>.b{width:60px;height:46px;background:#e74c3c;margin-bottom:14px} @keyframes slide{from{transform:translateX(0)}to{transform:translateX(500px) rotate(180deg)}} @keyframes spin{to{transform:rotate(360deg)}} @keyframes fade{0%{opacity:0}50%{opacity:1;margin-left:200px}100%{opacity:.3}} @keyframes col{from{background:#2ecc71;border-radius:0}to{background:#8e44ad;border-radius:50%}} @keyframes wide{from{width:10%}to{width:300px}} .a{animation:slide 2s ease-in-out forwards} .s{animation:spin 1.5s linear infinite} .f{animation:fade 2s .2s ease both} .col{animation:col 1s ease-in infinite alternate} .w{animation:wide 2s cubic-bezier(.2,.8,.2,1) forwards;background:#3498db}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px\"><div class=\"b a\"></div><div class=\"b s\"></div><div class=\"b f\"></div><div class=\"b col\"></div><div class=\"b w\"></div></div>",
+"t": 0.7
+},
+{
+"id": "keyframes-more",
+"name": "html",
+"html": "<style>.b{width:60px;height:40px;background:#e67e22;margin-bottom:10px} @keyframes go{from{translate:0 0}to{translate:400px 0}} @keyframes pulse{0%,100%{scale:1}50%{scale:1.4;animation-timing-function:ease-in}} @keyframes tint{to{background-color:#2980b9}} @keyframes sh{from{text-shadow:0 0 0 #c0392b;letter-spacing:0;color:#222}to{text-shadow:10px 10px 4px #c0392b;letter-spacing:12px;color:#16a085}} .st{animation:go 2s steps(4,end) infinite} .dl{animation:go 2s linear 3s backwards;translate:100px 0} .rv{animation:go 2s linear reverse} .two{animation:pulse 1.2s infinite,tint 2s linear forwards} .ps{animation:go 2s linear paused;animation-delay:-.5s} .t{font-size:50px;font-weight:800;animation:sh 2s linear both}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px\"><div class=\"b st\"></div><div class=\"b dl\"></div><div class=\"b rv\"></div><div class=\"b two\"></div><div class=\"b ps\"></div><div class=\"t\">Type</div></div>",
+"t": 1.1
+},
+{
+"id": "registered",
+"name": "html",
+"html": "<style>@property --a{syntax:\"<angle>\";inherits:false;initial-value:0deg} @property --k{syntax:\"<color>\";inherits:true;initial-value:#e74c3c} @keyframes turn{to{--a:360deg}} @keyframes k{to{--k:#2980b9}} .r{width:220px;height:220px;border-radius:50%;background:conic-gradient(from var(--a),#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00);animation:turn 4s linear infinite} .n{width:220px;height:220px;background:var(--k);animation:k 2s linear both}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:30px;display:flex;gap:40px\"><div class=\"r\"></div><div class=\"n\"></div></div>",
+"t": 1.0
+},
+{
+"id": "starting",
+"name": "html",
+"html": "<style>.c{background:#fff;padding:30px;width:320px;transition:opacity 1s ease,transform 1s ease-out;opacity:1;transform:none} @starting-style{.c{opacity:0;transform:translateY(80px)}}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:60px;font-size:40px\"><div class=\"c\">Entered</div></div>",
+"t": 0.4
+},
+{
+"id": "svg-keyframes",
+"name": "html",
+"html": "<style>.l{fill:none;stroke:#c0392b;stroke-width:8;stroke-dasharray:1;stroke-dashoffset:1;animation:draw 2s ease forwards} @keyframes draw{to{stroke-dashoffset:0}} .g{transform-box:fill-box;transform-origin:center;animation:sp 2s linear infinite} @keyframes sp{to{transform:rotate(360deg)}} .p{fill:#2ecc71;animation:pp 1s infinite alternate} @keyframes pp{to{fill:#8e44ad;r:50px}}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:30px\"><svg width=\"560\" height=\"260\" viewBox=\"0 0 560 260\"><path class=\"l\" d=\"M20 200 C120 20 240 240 360 100 S520 60 540 40\" pathLength=\"1\"/><g class=\"g\"><rect x=\"60\" y=\"60\" width=\"60\" height=\"60\" fill=\"#3498db\"/></g><circle class=\"p\" cx=\"440\" cy=\"190\" r=\"30\"/></svg></div>",
+"t": 0.8
+}
+]

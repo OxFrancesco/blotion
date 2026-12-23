@@ -14,7 +14,7 @@ for c in cases:
     # Remotion's pictures don't change, so each is made once.
     key = hashlib.sha1(json.dumps(c, sort_keys=True).encode()).hexdigest(); mark = f"{o}/r/{c['id']}.key"
     if os.path.exists(mark) and open(mark).read() == key: continue
-    if "html" in c: jobs.append({"id": c["id"], "comp": "html", "props": {"html": c["html"]}, "key": key})
+    if "html" in c: jobs.append({"id": c["id"], "comp": "html", "props": {"html": c["html"], "time": c.get("t", 0)}, "key": key})
     elif "at" in c: jobs.append({"id": c["id"], "comp": "tr", "frame": 10 + round(c["at"] * 20), "props": {"name": c["name"], "options": c.get("options", {})}, "key": key})
     else: jobs.append({"id": c["id"], "comp": "fx", "props": {"name": c["name"], "options": c.get("options", {}), "src": c.get("src", "a.png")}, "key": key})
 json.dump(jobs, open(o + "/jobs.json", "w"))

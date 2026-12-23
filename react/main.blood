@@ -51,7 +51,7 @@ fn draw_canvas(mut p: Page, svg: str, w: f64, h: f64) needs { blotion.Native, st
 }
 
 /// Calls the script and answers what it asks on the way: how large things are.
-fn ask(mut p: Page, name: str, arg: str) -> str needs { Js, blotion.Native, std.sys.Fs } fails { blotion.Refused } {
+fn ask(mut p: Page, name: str, arg: str) -> str needs { Js, blotion.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { blotion.Refused } {
     let n = std.bytes.of_str(name)
     let a = std.bytes.of_str(arg)
     let r = Js.call(n.view_of(), a.view_of())
@@ -64,6 +64,7 @@ fn ask(mut p: Page, name: str, arg: str) -> str needs { Js, blotion.Native, std.
         add_fonts(mut p.web, "${q[e..cut]}")?
         if head.len() > 2 { draw_canvas(mut p, "${q[cut + 2..q.len()]}", number(head[0]), number(head[1]))?; r = answered(p.made); continue }
         let boxes = p.web.boxes(mut p.frame, "${q[cut + 2..q.len()]}", std.num.parse_f64(head[0]) catch { _ => 0.0 }, std.num.parse_f64(head[1]) catch { _ => 0.0 })?
+        if std.sys.Env.var("BLOTION_BOXES") is .Some(_) { std.sys.Stdio.eprintln("${q[cut + 2..q.len()]}\n$boxes") }
         r = answered(boxes)
     }
     if r < 0 { fail blotion.Refused { why: taken() } }
@@ -80,7 +81,7 @@ fn get(i: u64) -> str needs { Js } fails { blotion.Refused } {
 }
 
 /// Draws up `want`, from `next` on, until none is left. Fonts and times go into slots after the frames.
-fn draw_up(mut p: Page, want: Vec<u64>, size: u64, shared: i64, who: u64, last: u64, open: str) needs { Js, blotion.Native, std.sys.Fs } fails { blotion.Refused } {
+fn draw_up(mut p: Page, want: Vec<u64>, size: u64, shared: i64, who: u64, last: u64, open: str) needs { Js, blotion.Native, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { blotion.Refused } {
     Js.store_own(who.to_u32())
     let began = blotion.Native.clock()
     ask(mut p, "open", open)?

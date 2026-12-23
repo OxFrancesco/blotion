@@ -1,0 +1,263 @@
+namespace blotion
+
+// Tables: columns as wide as their cells need, or fixed ones, cells over several rows or columns, and borders that join.
+
+/// A cell with its row, its column and how many of each it takes.
+@derive(Copy)
+struct Slot { node: u64, r: u64, c: u64, rs: u64, cs: u64 }
+struct Sheet2 { slots: Vec<Slot>, rows: Vec<u64>, cols: u64, wide: Vec<Len>, captions: Vec<u64> }
+
+fn Tree.span_of(t: Tree, i: u64, name: str) -> u64 { if t.nodes[i].tag.starts_with("#") { return 1 }; let v = t.attr(i, name); if v == "" { 1 } else { std.num.max(1, css_num(v, 1.0).to_u64()) } }
+
+/// Finds the rows, heads first and feet last, and gives every cell its place.
+fn Tree.table_slots(t: Tree, i: u64) -> Sheet2 {
+    let o = Sheet2 { slots: [], rows: [], cols: 0, wide: [], captions: [] }
+    for pass in 0..3u64 {
+        for c in t.nodes[i].kids {
+            let s = t.nodes[c].style.show
+            let tag = t.nodes[c].tag
+            let when: u64 = if tag == "thead" { 0 } else if tag == "tfoot" { 2 } else { 1 }
+            if s == Show.Caption && pass == 0 { o.captions.push(c) }
+            if s == Show.Column && pass == 0 { if tag == "colgroup" && t.nodes[c].kids.len() > 0 { for q in t.nodes[c].kids { for _ in 0..t.span_of(q, "span") { o.wide.push(t.nodes[q].style.width) } } } else { for _ in 0..t.span_of(c, "span") { o.wide.push(t.nodes[c].style.width) } } }
+            if when != pass { continue }
+            if s == Show.Row { o.rows.push(c) } else if s == Show.Group { for q in t.nodes[c].kids { if t.nodes[q].style.show == Show.Row { o.rows.push(q) } } }
+        }
+    }
+    for r in 0..o.rows.len() {
+        let c: u64 = 0
+        for q in t.nodes[o.rows[r]].kids {
+            if t.nodes[q].style.show != Show.Cell { continue }
+            while o.is_full(r, c) { c += 1 }
+            let cs = t.span_of(q, "colspan")
+            let rs = std.num.min(t.span_of(q, "rowspan"), o.rows.len() - r)
+            o.slots.push(Slot { node: q, r, c, rs, cs })
+            c += cs
+            o.cols = std.num.max(o.cols, c)
+        }
+    }
+    o.cols = std.num.max(o.cols, o.wide.len())
+    o
+}
+fn Sheet2.is_full(o: Sheet2, r: u64, c: u64) -> bool { for s in o.slots { if s.r <= r && r < s.r + s.rs && s.c <= c && c < s.c + s.cs { return true } }; false }
+
+/// Where borders join, each cell keeps half of the widest one on every side.
+fn Tree.join_borders(mut t: Tree, i: u64, o: Sheet2) {
+    if !t.nodes[i].style.collapse || t.nodes[i].turned == 9 { return }
+    t.nodes[i].turned = 9
+    let full: Vec<[f64; 4]> = []
+    for s in o.slots {
+        let b = t.nodes[s.node].style.border
+        for q in o.slots {
+            let over = t.nodes[q.node].style.border
+            let level = q.r < s.r + s.rs && s.r < q.r + q.rs
+            let above = q.c < s.c + s.cs && s.c < q.c + q.cs
+            if level && q.c == s.c + s.cs { b[1] = std.num.max(b[1], over[3]) }
+            if level && q.c + q.cs == s.c { b[3] = std.num.max(b[3], over[1]) }
+            if above && q.r == s.r + s.rs { b[2] = std.num.max(b[2], over[0]) }
+            if above && q.r + q.rs == s.r { b[0] = std.num.max(b[0], over[2]) }
+        }
+        let outer = t.nodes[i].style.border
+        let row = t.nodes[o.rows[s.r]].style.border
+        b[0] = std.num.max(b[0], std.num.max(row[0], if s.r == 0 { outer[0] } else { 0.0 }))
+        b[2] = std.num.max(b[2], std.num.max(row[2], if s.r + s.rs == o.rows.len() { outer[2] } else { 0.0 }))
+        if s.c == 0 { b[3] = std.num.max(b[3], outer[3]) }
+        if s.c + s.cs == o.cols { b[1] = std.num.max(b[1], outer[1]) }
+        full.push(b)
+    }
+    let edge: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..o.slots.len() {
+        let s = o.slots[k]
+        let b = full[k]
+        let n = s.node
+        let row = o.rows[s.r]
+        for q in 0..4u64 {
+            // A side that comes from the row or the table brings its colour along.
+            if t.nodes[n].style.border[q] < b[q] && t.nodes[n].style.border_style[q] == 0 { let from = if t.nodes[row].style.border[q] > 0.0 { row } else { i }; if t.nodes[from].style.border_style[q] > 0 { t.nodes[n].style.border_style[q] = t.nodes[from].style.border_style[q]; t.nodes[n].style.border_color[q] = t.nodes[from].style.border_color[q] } }
+            t.nodes[n].style.edge[q] = if t.nodes[n].style.border_style[q] == 0 { 0.0 } else { b[q] }
+            t.nodes[n].style.border[q] = if q == 0 || q == 3 { std.f64.floor(b[q] / 2.0) } else { std.f64.ceil(b[q] / 2.0) }
+        }
+        if s.r == 0 { edge[0] = std.num.max(edge[0], std.f64.ceil(b[0] / 2.0)) }
+        if s.r + s.rs == o.rows.len() { edge[2] = std.num.max(edge[2], std.f64.floor(b[2] / 2.0)) }
+        if s.c == 0 { edge[3] = std.num.max(edge[3], std.f64.ceil(b[3] / 2.0)) }
+        if s.c + s.cs == o.cols { edge[1] = std.num.max(edge[1], std.f64.floor(b[1] / 2.0)) }
+    }
+    t.nodes[i].style.border = edge
+    t.nodes[i].style.border_style = [0, 0, 0, 0]
+    t.nodes[i].style.padding = [Len {}, Len {}, Len {}, Len {}]
+    for r in o.rows { t.nodes[r].style.border = [0.0, 0.0, 0.0, 0.0] }
+}
+
+/// What every column needs at least and would like, what's asked for it in pixels, and in parts of the whole.
+struct Needs { low: Vec<f64>, high: Vec<f64>, given: Vec<bool>, part: Vec<f64> }
+fn Tree.table_needs(mut t: Tree, mut w: Web, mut f: Frame, o: Sheet2, gap: f64) -> Needs needs { Native, std.sys.Fs } fails { Refused } {
+    let n = o.cols
+    let v = Needs { low: Vec.filled<f64>(n, 0.0f64), high: Vec.filled<f64>(n, 0.0f64), given: Vec.filled<bool>(n, false), part: Vec.filled<f64>(n, 0.0f64) }
+    for c in 0..o.wide.len() { let l = o.wide[c]; if !l.auto && l.part == 0.0 && l.px > 0.0 { v.high[c] = l.px; v.given[c] = true } else if l.part > 0.0 { v.part[c] = l.part } }
+    for pass in 0..2u64 {
+        for s in o.slots {
+            if (s.cs > 1) != (pass == 1) { continue }
+            let width = t.nodes[s.node].style.width
+            t.nodes[s.node].style.width = auto_len()
+            let low = t.wants(mut w, mut f, s.node, true)?
+            let high = t.wants(mut w, mut f, s.node, false)?
+            t.nodes[s.node].style.width = width
+            let fr = t.nodes[s.node].style.frame_x(0.0)
+            let fixed = if width.auto || width.part != 0.0 { -1.0 } else { t.nodes[s.node].style.outer(width, 0.0, fr) }
+            if fixed >= 0.0 { high = std.num.max(low, fixed) }
+            if s.cs == 1 {
+                v.low[s.c] = std.num.max(v.low[s.c], low)
+                if fixed >= 0.0 && !v.given[s.c] { v.given[s.c] = true; v.high[s.c] = high } else if fixed >= 0.0 || !v.given[s.c] { v.high[s.c] = std.num.max(v.high[s.c], high) }
+                v.high[s.c] = std.num.max(v.high[s.c], v.low[s.c])
+                if width.part > 0.0 { v.part[s.c] = std.num.max(v.part[s.c], width.part) }
+                continue
+            }
+            // A cell over several columns asks more of them in the measure of what they already have.
+            let (lo, hi) = (gap * (s.cs - 1).to_f64(), gap * (s.cs - 1).to_f64())
+            for q in s.c..s.c + s.cs { lo += v.low[q]; hi += v.high[q] }
+            for q in s.c..s.c + s.cs { let k = if hi > 0.0 { v.high[q] / std.num.max(0.001, hi - gap * (s.cs - 1).to_f64()) } else { 1.0 / s.cs.to_f64() }; if low > lo { v.low[q] += (low - lo) * k }; if high > hi { v.high[q] += (high - hi) * k }; v.high[q] = std.num.max(v.high[q], v.low[q]) }
+        }
+    }
+    v
+}
+/// The narrowest and the widest a table goes by itself, with its borders.
+fn Tree.table_wants(mut t: Tree, mut w: Web, mut f: Frame, i: u64) -> (f64, f64) needs { Native, std.sys.Fs } fails { Refused } {
+    let o = t.table_slots(i)
+    t.join_borders(i, o)
+    let gap = if t.nodes[i].style.collapse { 0.0 } else { t.nodes[i].style.spacing_x }
+    let v = t.table_needs(mut w, mut f, o, gap)?
+    let fr = t.nodes[i].style.frame_x(0.0) + gap * (o.cols + 1).to_f64()
+    let (a, b) = (fr, fr)
+    for c in 0..o.cols { a += v.low[c]; b += v.high[c] }
+    // A part of the whole says how wide the whole has to be.
+    for c in 0..o.cols { if v.part[c] > 0.0 && v.part[c] < 1.0 { b = std.num.max(b, v.high[c] / v.part[c] + fr) } }
+    let given = t.nodes[i].style.outer(t.nodes[i].style.width, -1.0, t.nodes[i].style.frame_x(0.0))
+    if given >= 0.0 { let g = std.num.max(given, a); return (g, g) }
+    (a, b)
+}
+
+/// Shares the width of a table between its columns.
+fn share_columns(v: Needs, room: f64) -> Vec<f64> {
+    let n = v.low.len()
+    let o: Vec<f64> = [v.low[c] for c in 0..n]
+    let left = room
+    for c in 0..n { if v.part[c] > 0.0 { o[c] = std.num.max(v.low[c], v.part[c] * room) }; left -= o[c] }
+    if left <= 0.0 { return o }
+    // First the columns with a width of their own, then the rest, up to what they'd like.
+    for fixed in [true, false] {
+        let want: f64 = 0.0
+        for c in 0..n { if v.given[c] == fixed && v.part[c] == 0.0 { want += v.high[c] - o[c] } }
+        if want <= 0.0 { continue }
+        let k = std.num.min(1.0, left / want)
+        for c in 0..n { if v.given[c] == fixed && v.part[c] == 0.0 { let d = (v.high[c] - o[c]) * k; o[c] += d; left -= d } }
+        if left <= 0.0001 { return o }
+    }
+    // What's over goes to columns without a width, larger ones first in line.
+    let sum: f64 = 0.0
+    let free = false
+    for c in 0..n { if !v.given[c] && v.part[c] == 0.0 { sum += v.high[c]; free = true } }
+    let all: f64 = 0.0
+    for c in 0..n { all += o[c] }
+    for c in 0..n { if free { if !v.given[c] && v.part[c] == 0.0 { o[c] += left * if sum > 0.0 { v.high[c] / sum } else { 1.0 / n.to_f64() } } } else { o[c] += left * if all > 0.0 { o[c] / all } else { 1.0 / n.to_f64() } } }
+    o
+}
+
+fn Tree.lay_table(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw0: f64, ih: f64, aw: f64) needs { Native, std.sys.Fs } fails { Refused } {
+    let o = t.table_slots(i)
+    let before = t.nodes[i].style.frame_x(aw)
+    t.join_borders(i, o)
+    let iw = iw0 + before - t.nodes[i].style.frame_x(aw)
+    let joined = t.nodes[i].style.collapse
+    let (gx, gy) = if joined { (0.0f64, 0.0f64) } else { (t.nodes[i].style.spacing_x, t.nodes[i].style.spacing_y) }
+    let n = o.cols
+    let room = std.num.max(0.0, iw - gx * (n + 1).to_f64())
+    let wide: Vec<f64> = []
+    if t.nodes[i].style.fixed && !t.nodes[i].style.width.auto {
+        // The first row decides, and the rest share what it leaves.
+        let v: Vec<f64> = Vec.filled<f64>(n, -1.0f64)
+        for c in 0..std.num.min(n, o.wide.len()) { if !o.wide[c].auto { v[c] = o.wide[c].of(room) } }
+        for s in o.slots { if s.r == 0 && !t.nodes[s.node].style.width.auto { let x = t.nodes[s.node].style.outer(t.nodes[s.node].style.width, room, t.nodes[s.node].style.frame_x(0.0)); for c in s.c..s.c + s.cs { if v[c] < 0.0 { v[c] = x / s.cs.to_f64() } } } }
+        let left = room
+        let open: u64 = 0
+        for x in v { if x >= 0.0 { left -= x } else { open += 1 } }
+        for x in v { wide.push(if x < 0.0 { std.num.max(0.0, left) / open.to_f64() } else if open == 0 && room > left { x * room / std.num.max(0.001, room - left) } else { x }) }
+    } else { let v = t.table_needs(mut w, mut f, o, gx)?; wide = share_columns(v, room) }
+    let xs: Vec<f64> = []
+    let x = gx
+    for v in wide { xs.push(x); x += v + gx }
+    let (x0, y0) = t.corner(i, aw)
+    // Rows are as tall as their tallest cell, or as their style says.
+    let tall: Vec<f64> = Vec.filled<f64>(o.rows.len(), 0.0f64)
+    for r in 0..o.rows.len() { let h = t.nodes[o.rows[r]].style.height; if !h.auto && h.part == 0.0 { tall[r] = h.px } }
+    let base: Vec<f64> = Vec.filled<f64>(o.rows.len(), 0.0f64)
+    for pass in 0..2u64 {
+        for s in o.slots {
+            if (s.rs > 1) != (pass == 1) { continue }
+            let cw = xs[s.c + s.cs - 1] + wide[s.c + s.cs - 1] - xs[s.c]
+            t.lay(mut w, mut f, s.node, cw, -1.0, cw, -1.0)?
+            let h = t.nodes[s.node].h
+            if s.rs == 1 {
+                if t.nodes[s.node].style.hang == 0 { let b = t.first_base(s.node); if b >= 0.0 { let old = base[s.r]; base[s.r] = std.num.max(old, b); tall[s.r] = std.num.max(tall[s.r] + if b > old && old > 0.0 { b - old } else { 0.0 }, base[s.r] + h - b) } }
+                tall[s.r] = std.num.max(tall[s.r], h)
+                continue
+            }
+            let have = gy * (s.rs - 1).to_f64()
+            for r in s.r..s.r + s.rs { have += tall[r] }
+            if h > have { let sum = have - gy * (s.rs - 1).to_f64(); for r in s.r..s.r + s.rs { tall[r] += (h - have) * if sum > 0.0 { tall[r] / sum } else { 1.0 / s.rs.to_f64() } } }
+        }
+    }
+    let sum = gy * (o.rows.len() + 1).to_f64()
+    if o.rows.len() == 0 { sum = 0.0 }
+    let own: f64 = 0.0
+    for v in tall { own += v }
+    if ih >= 0.0 && ih > sum + own && own > 0.0 { let k = (ih - sum) / own; for r in 0..tall.len() { tall[r] = tall[r] * k }; own = ih - sum }
+    // Captions stand outside of the table's own box.
+    let head: f64 = 0.0
+    let foot: f64 = 0.0
+    for c in o.captions {
+        t.lay(mut w, mut f, c, t.nodes[i].w, -1.0, t.nodes[i].w - t.sides(c, t.nodes[i].w), -1.0)?
+        let m = t.nodes[c].style.margin
+        let h = t.nodes[c].h + side(m[0], aw) + side(m[2], aw)
+        t.nodes[c].x = side(m[3], aw)
+        if t.nodes[c].style.caption_low { t.nodes[c].y = 0.0 - 1.0 - foot; foot += h } else { t.nodes[c].y = head + side(m[0], aw); head += h }
+    }
+    let ys: Vec<f64> = []
+    let y = gy
+    for v in tall { ys.push(y); y += v + gy }
+    let whole = std.num.max(sum + own, std.num.max(ih, 0.0))
+    t.nodes[i].h = head + whole + t.nodes[i].style.frame_y(aw) + foot
+    t.nodes[i].head = head
+    t.nodes[i].step = foot
+    for c in o.captions { if t.nodes[c].style.caption_low { t.nodes[c].y = t.nodes[i].h - foot - 1.0 - t.nodes[c].y - 0.0 } }
+    // Groups and rows are boxes too, for their backgrounds.
+    let rtl = t.nodes[i].style.rtl
+    for r in 0..o.rows.len() {
+        let q = o.rows[r]
+        let (rx, ry) = (x0 + gx, y0 + head + ys[r])
+        t.nodes[q].x = rx
+        t.nodes[q].y = ry
+        t.nodes[q].w = std.num.max(0.0, iw - 2.0 * gx)
+        t.nodes[q].h = tall[r]
+        let g = t.nodes[q].up
+        if g != i {
+            if t.nodes[g].kids.len() > 0 && first_row(t, g) == q { t.nodes[g].x = rx; t.nodes[g].y = ry; t.nodes[g].w = t.nodes[q].w }
+            t.nodes[g].h = ry + tall[r] - t.nodes[g].y
+            t.nodes[q].x = 0.0
+            t.nodes[q].y = ry - t.nodes[g].y
+        }
+    }
+    for s in o.slots {
+        let cw = xs[s.c + s.cs - 1] + wide[s.c + s.cs - 1] - xs[s.c]
+        let ch = ys[s.r + s.rs - 1] + tall[s.r + s.rs - 1] - ys[s.r]
+        let c = s.node
+        let h = std.num.min(t.nodes[c].inner, t.nodes[c].h)
+        let b = t.first_base(c)
+        t.lay(mut w, mut f, c, cw, ch, cw, ch)?
+        let hang = t.nodes[c].style.hang
+        // Cells hold what's in them at the top, in the middle or at the bottom, or line up their first lines.
+        let by = if hang == 1 { (ch - h) / 2.0 } else if hang == 3 { ch - h } else if hang == 2 { 0.0 } else if b >= 0.0 && s.rs == 1 { base[s.r] - b } else { 0.0 }
+        if by > 0.001 { t.sink(c, by); t.nodes[c].asked = [-9.0, -9.0, -9.0, -9.0] }
+        t.nodes[c].x = if rtl { iw - 2.0 * gx - (xs[s.c] - gx) - cw } else { xs[s.c] - gx }
+        t.nodes[c].y = 0.0
+    }
+}
+fn first_row(t: Tree, g: u64) -> u64 { for c in t.nodes[g].kids { if t.nodes[c].style.show == Show.Row { return c } }; g }
