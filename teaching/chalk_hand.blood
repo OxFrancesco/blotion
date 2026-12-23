@@ -13,8 +13,8 @@ e 6,29 22,31 37,38 41,50 32,60 18,55 7,38 6,16 16,2 30,1 41,6 50,16
 f 42,97 33,105 23,99 19,82 18,0 / 4,59* 36,59*
 g 47,57* 32,60 16,51 5,31 6,10 17,0 30,7 41,27 47,57* 46,10 46,-16 40,-36 27,-43 15,-40 7,-32
 h 6,105* 6,0* 8,28 18,50 32,59 41,50 41,30 40,11 45,1 53,3 59,10
-i -4,49 5,59* 4,30 5,9 11,1 18,3 24,10 / 6,84 7,85
-j -2,49 7,59* 7,-18 1,-37 -13,-38 / 8,84 9,85
+i -4,49 5,59* 4,30 5,9 11,1 18,3 24,10 / 5,84 8,83 8,86 5,86
+j -2,49 7,59* 7,-18 1,-37 -13,-38 / 7,84 10,83 10,86 7,86
 k 6,105* 6,0* 7,28 22,51 36,53 38,41 27,31 9,28* 24,18 38,2 49,5
 l 6,105* 5,40 6,9 12,1 19,3 25,10
 m -3,49 6,59* 6,0* 8,28 17,51 28,59 36,49 36,28 36,0* 38,28 48,51 60,59 68,49 68,30 67,11 72,1 80,3 86,10
@@ -53,7 +53,7 @@ S 51,86 38,100 18,97 9,81 17,63 38,50 51,34 47,11 29,0 12,3 1,17
 T 0,100* 66,100* / 33,100* 33,0*
 U 6,101* 5,34 13,7 31,0 50,10 57,36 57,101*
 V 2,101* 31,0* 60,101*
-W 2,101* 25,0* 51,84* 72,0* 99,105*
+W 2,101* 26,0* 37,86* 62,0* 78,105*
 X 4,101* 55,0* / 56,101* 0,0*
 Y 3,101* 30,50* / 57,101* 30,50* 30,0*
 Z 6,100* 56,100* 2,1* 58,1*
@@ -67,12 +67,12 @@ Z 6,100* 56,100* 2,1* 58,1*
 7 3,100* 47,100* 15,0*
 8 42,88 28,101 12,93 11,74 25,56 41,39 45,16 29,0 11,7 6,27 17,45 36,62 44,78 42,88
 9 45,78 35,97 19,99 7,82 8,60 21,48 36,56 45,78 47,97* 43,50 40,0*
-. 4,1 6,2
+. 4,2 7,1 7,4 4,4
 , 7,5 6,-5 -1,-18
-: 6,46 7,47 / 4,1 5,2
-; 7,46 8,47 / 7,5 6,-5 -1,-18
-! 7,101* 6,30* / 5,1 6,2
-? 4,82 14,98 31,100 43,86 40,66 26,50 20,28 / 18,1 19,2
+: 5,45 8,44 8,47 5,47 / 4,2 7,1 7,4 4,4
+; 6,45 9,44 9,47 6,47 / 7,5 6,-5 -1,-18
+! 7,101* 6,30* / 4,2 7,1 7,4 4,4
+? 4,82 14,98 31,100 43,86 40,66 26,50 20,28 / 17,2 20,1 20,4 17,4
 ' 6,102* 4,82*
 " 6,102* 4,82* / 18,102* 16,82*
 - 2,36* 30,36*
@@ -110,20 +110,22 @@ $$ 48,84 34,95 16,91 10,76 20,60 38,48 46,32 40,12 24,5 4,16 / 28,110* 24,-10*
 pub struct ChalkGlyph { x: Vec<f64>, y: Vec<f64>, start: Vec<bool>, right: f64 }
 
 /// A handwriting made of single strokes.
-pub struct ChalkHand { glyphs: Map<u32, ChalkGlyph>, pub lean: f64, pub gap: f64, pub space: f64 }
+pub struct ChalkHand { glyphs: Map<u32, ChalkGlyph>, pub lean: f64, pub gap: f64, pub space: f64, pub wide: f64 }
 
 /// The school hand that comes with the package.
 pub fn ChalkHand.school() -> ChalkHand { ChalkHand.parse(CHALK_HAND) }
 
 /// Reads a handwriting from text laid out like `CHALK_HAND`. Lines it can't read are left out.
 pub fn ChalkHand.parse(text: str) -> ChalkHand {
-    let h = ChalkHand { glyphs: Map.new<u32, ChalkGlyph>(), lean: 0.19, gap: 13.0, space: 40.0 }
+    let h = ChalkHand { glyphs: Map.new<u32, ChalkGlyph>(), lean: 0.19, gap: 11.0, space: 40.0, wide: 1.0 }
     for l in text.lines() {
         if l.len() < 3 { continue }
         let (letter, size) = chalk_letter(l)
         let g = ChalkGlyph { x: [], y: [], start: [], right: 0.0 }
         let rest = "${l[size..l.len()]}"
         for stroke in rest.split(" / ") { g.stroke(stroke) }
+        // Letters that lean away at the foot let the one after come closer.
+        if letter == 87 || letter == 86 || letter == 84 || letter == 89 || letter == 70 || letter == 80 { g.right -= 7.0 }
         if g.x.len() > 1 { h.glyphs.insert(letter, move g) }
     }
     h
@@ -196,7 +198,22 @@ pub fn ChalkHand.width(h: ChalkHand, s: str, size: f64) -> f64 {
     for c in s.chars() { let q: u32 = c; x += h.advance(q) }
     std.num.max(0.0, x - h.gap) * size / 100.0
 }
-fn ChalkHand.advance(h: ChalkHand, c: u32) -> f64 { if h.glyphs.get_view(c) is .Some(g) { g.right + h.gap } else { h.space } }
+fn ChalkHand.advance(h: ChalkHand, c: u32) -> f64 { if h.glyphs.get_view(c) is .Some(g) { g.right * h.wide + h.gap } else { h.space } }
+
+/// The same hand with its letters a little wider or narrower, and closer or further apart, so that `s` comes out `wide` wide.
+pub fn ChalkHand.fit(h: ChalkHand, s: str, size: f64, wide: f64) -> ChalkHand {
+    let o = h.clone()
+    let n: f64 = 0.0
+    let spaces: f64 = 0.0
+    for c in s.chars() { let q: u32 = c; if h.knows(q) { n += 1.0 } else { spaces += 1.0 } }
+    if n + spaces < 2.0 || size <= 0.0 { return o }
+    o.wide = h.wide * std.num.max(0.88, std.num.min(1.18, wide / std.num.max(h.width(s, size), 0.000001)))
+    // A space takes a little more than a letter does.
+    let more = (wide - o.width(s, size)) * 100.0 / size / (n - 1.0 + spaces * 1.3)
+    o.gap = std.num.max(1.0, h.gap + more)
+    o.space = std.num.max(14.0, h.space + more * 1.3)
+    o
+}
 
 /// Whether the hand can write this letter.
 pub fn ChalkHand.knows(h: ChalkHand, c: u32) -> bool { h.glyphs.contains(c) }

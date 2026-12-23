@@ -89,12 +89,12 @@ fn ChalkMask.rod(mut m: ChalkMask, r: ChalkRod) {
                 let blot = chalk_noise(m.tile.view_of()[0..65536], gx, gy).to_f64() * 0.6 + chalk_noise(m.tile.view_of()[0..65536], gx * 3.1, gy * 2.7).to_f64() * 0.4
                 // Round the stick the light falls off. The end that faces us is flat, with a chipped rim.
                 let lit = std.num.max(0.0, (0.0 - e * ty) * r.nx + e * tx * r.ny + round * r.nz)
-                let body = 0.40 + 0.62 * lit + 0.045 * blot
+                let body = 0.52 + 0.56 * lit + 0.045 * blot
                 let end = long - round * r.r1 * r.cap
                 let face = chalk_clip((along - end) / soft + 0.5)
                 let rim = std.num.max(0.0, 1.0 - std.f64.abs(along - end) / (r.r1 * 0.13 + 0.4))
                 // Where it touches the board it's covered in its own dust.
-                l = body * (1.0 - face) + (0.70 + 0.14 * blot) * face + rim * 0.10 + 0.10 * std.f64.exp(0.0 - std.num.max(0.0, along) / r.r0 * 1.2)
+                l = body * (1.0 - face) + (0.80 + 0.14 * blot) * face + rim * 0.10 + 0.10 * std.f64.exp(0.0 - std.num.max(0.0, along) / r.r0 * 1.2)
             }
             chalk_over(mut m.a.items.slice_mut(0, n), mut m.b.items.slice_mut(0, n), y * m.w + x, c.to_f32(), (if l > 1.05 { 1.05f64 } else { l }).to_f32())
         }
@@ -122,8 +122,8 @@ pub fn chalk_sun(white: blotion.Frame, c: ChalkView, u: f64, v: f64) -> f64 {
 @derive(Copy)
 pub struct ChalkDust {
     /// Grains a second, and how many seconds one is seen.
-    pub rate: f64 = 260.0
-    pub life: f64 = 1.1
+    pub rate: f64 = 1500.0
+    pub life: f64 = 1.0
     /// The size of a grain, in metres.
     pub size: f64
     /// How fast it speeds up, in metres a second each second, and how far it's thrown aside, in metres a second.
@@ -136,17 +136,20 @@ pub struct ChalkDust {
 }
 
 /// Dust that suits writing with capitals `size` metres high.
-pub fn ChalkDust.of(size: f64, seed: u64) -> ChalkDust { ChalkDust { size: size * 0.0042, fall: size * 3.4, spread: size * 0.55, seed } }
+pub fn ChalkDust.of(size: f64, seed: u64) -> ChalkDust { ChalkDust { size: size * 0.0022, fall: size * 4.6, spread: size * 0.42, seed } }
 
 /// The dust in the air at second `now` of the writing. `now` can go on after the last stroke, until all of it has fallen.
-pub fn ChalkMask.dust(mut m: ChalkMask, l: ChalkLines, c: ChalkView, now: f64, d: ChalkDust) {
-    if l.at.len() < 2 || d.rate <= 0.0 || now <= 0.0 { return }
-    let first = std.f64.floor(std.num.max(0.0, now - d.life) * d.rate).to_u64()
+pub fn ChalkMask.dust(mut m: ChalkMask, l: ChalkLines, c: ChalkView, now: f64, d: ChalkDust) { m.dust_from(l, c, now, 0.0, d) }
+
+/// The same for strokes that begin at second `begin` rather than 0.
+pub fn ChalkMask.dust_from(mut m: ChalkMask, l: ChalkLines, c: ChalkView, now: f64, begin: f64, d: ChalkDust) {
+    if l.at.len() < 2 || d.rate <= 0.0 || now <= begin { return }
+    let first = std.f64.floor(std.num.max(begin, now - d.life) * d.rate).to_u64()
     let last = std.f64.ceil(std.num.min(now, l.seconds()) * d.rate).to_u64()
     for i in first..last {
         let t = (i.to_f64() + chalk_dice(i, d.seed)) / d.rate
         let age = now - t
-        if age < 0.0 || age > d.life { continue }
+        if age < 0.0 || age > d.life || t < begin { continue }
         let p = l.pen(t)
         if p.up > 0.0 { continue }
         let big = chalk_dice(i, d.seed + 1)

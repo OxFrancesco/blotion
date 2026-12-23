@@ -35,7 +35,7 @@ fn parts() -> Vec<Part> {
     let _ = sugar.text(hand, "sugar", 2.70, 0.74, 0.10)
     sugar.last(2.0)
     let days = teaching.ChalkLines.new(0.1, 8)
-    let _ = days.tally(13, 3.28, 0.84, 0.13)
+    let _ = days.tally(13, 3.28, 0.84, 0.13, 0.13)
     let _ = days.text(hand, "13 days", 3.28, 1.12, 0.10)
     days.last(2.0)
     [Part { lines: move title, size: 0.24, from: 0.3 }, Part { lines: move sun, size: 0.16, from: 4.0 }, Part { lines: move light, size: 0.12, from: 5.7 }, Part { lines: move leaf, size: 0.16, from: 7.1 }, Part { lines: move sugar, size: 0.12, from: 8.5 }, Part { lines: move days, size: 0.12, from: 10.6 }]

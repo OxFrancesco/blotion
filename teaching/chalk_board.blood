@@ -37,17 +37,19 @@ pub fn ChalkBoard.new(wide: f64, high: f64, scale: f64, look: ChalkBoardLook) ->
             let fine = chalk_noise(n, u * 520.0, v * 260.0)
             let cloud = chalk_noise(n, u * 2.1 + 9.0, v * 2.7 + 4.0) * 0.6 + chalk_noise(n, u * 6.3, v * 5.1 + 40.0) * 0.4
             let cloth = chalk_noise(n, u * 1.1 + v * 0.5 + 20.0, v * 46.0 - u * 5.0) * 0.5 + chalk_noise(n, u * 2.3 + 60.0, v * 120.0) * 0.5
-            let tone = 1.0 + 0.05 * fine + 0.10 * cloud + 0.05 * cloth
-            let film = (0.030 + 0.028 * cloud + 0.018 * cloth) * look.worn.to_f32() + old.a[y * w + x] * 0.30
-            let film = chalk_unit(film)
+            let tone = 1.0 + 0.05 * fine + 0.12 * cloud + 0.022 * cloth
+            let dust = (0.030 + 0.028 * cloud + 0.010 * cloth) * look.worn.to_f32() + old.a[y * w + x] * 0.30
+            let film = chalk_unit(dust)
             let sun = chalk_window(u, v, wide.to_f32(), high.to_f32()) * look.sun.to_f32()
             let edge = chalk_unit(1.15 - 0.75 * std.f32.sqrt((u / wide.to_f32() - 0.42) * (u / wide.to_f32() - 0.42) * 1.5 + (v / high.to_f32() - 0.45) * (v / high.to_f32() - 0.45) * 0.9))
             let shade = look.dim.to_f32() * edge
-            let lr = shade * 0.92 + sun * 0.78 * edge
-            let lg = shade * 0.98 + sun * 0.66 * edge
-            let lb = shade * 1.00 + sun * 0.46 * edge
+            let lr = shade * 0.96 + sun * 0.90 * edge
+            let lg = shade * 0.98 + sun * 0.74 * edge
+            let lb = shade * 0.90 + sun * 0.50 * edge
             a.push(chalk_byte((green[0] * tone * (1.0 - film) + white[0] * film) * lr)); a.push(chalk_byte((green[1] * tone * (1.0 - film) + white[1] * film) * lg)); a.push(chalk_byte((green[2] * tone * (1.0 - film) + white[2] * film) * lb)); a.push(255)
-            b.push(chalk_byte(white[0] * lr)); b.push(chalk_byte(white[1] * lg)); b.push(chalk_byte(white[2] * lb)); b.push(255)
+            // Chalk in the shade still catches the light of the room, more than the dark board does.
+            let sky = 0.70 * chalk_unit(0.35 + 0.8 * edge)
+            b.push(chalk_byte(white[0] * (sky * 0.93 + sun * 0.34 * edge))); b.push(chalk_byte(white[1] * (sky + sun * 0.26 * edge))); b.push(chalk_byte(white[2] * (sky * 1.10 + sun * 0.10 * edge))); b.push(255)
         }
     }
     ChalkBoard { plate: blotion.Pic.of_rgba(w, h, a.view_of()), white: blotion.Pic.of_rgba(w, h, b.view_of()), scale }

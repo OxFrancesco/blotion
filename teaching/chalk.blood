@@ -77,6 +77,9 @@ pub struct ChalkMask {
     /// The rows and columns the strokes touched, and those in use in all.
     box: ChalkBox
     used: ChalkBox
+    /// How much like wood a pixel is, for the wiper, and where. Empty until it's needed.
+    warm: Vec<f32>
+    warmed: ChalkBox
     tile: Vec<f32>
 }
 
@@ -89,7 +92,7 @@ const CHALK_FAR: f32 = -9.0
 
 pub fn ChalkMask.new(w: u64, h: u64) -> ChalkMask requires w % 2 == 0 && h % 2 == 0 {
     let n = w * h
-    ChalkMask { w, h, a: Vec.filled<f32>(n, 0.0f32), b: Vec.filled<f32>(n, 0.0f32), near: Vec.filled<f32>(n, CHALK_FAR), along: Vec.filled<f32>(n, 0.0f32), side: Vec.filled<f32>(n, 0.0f32), force: Vec.filled<f32>(n, 0.0f32), box: CHALK_EMPTY, used: CHALK_EMPTY, tile: chalk_tile(11) }
+    ChalkMask { w, h, a: Vec.filled<f32>(n, 0.0f32), b: Vec.filled<f32>(n, 0.0f32), near: Vec.filled<f32>(n, CHALK_FAR), along: Vec.filled<f32>(n, 0.0f32), side: Vec.filled<f32>(n, 0.0f32), force: Vec.filled<f32>(n, 0.0f32), box: CHALK_EMPTY, used: CHALK_EMPTY, warm: [], warmed: CHALK_EMPTY, tile: chalk_tile(11) }
 }
 
 fn chalk_zero(mut d: [f32]) { for x in mut d { x = 0.0 } }
@@ -98,6 +101,9 @@ fn chalk_zero(mut d: [f32]) { for x in mut d { x = 0.0 } }
 pub fn ChalkMask.clear(mut m: ChalkMask) {
     let u = m.used
     if u.x1 > u.x0 { for y in u.y0..u.y1 { let q = y * m.w; chalk_zero(mut m.a.items.slice_mut(q + u.x0, q + u.x1)); chalk_zero(mut m.b.items.slice_mut(q + u.x0, q + u.x1)) } }
+    let k = m.warmed
+    if k.x1 > k.x0 { for y in k.y0..k.y1 { chalk_zero(mut m.warm.items.slice_mut(y * m.w + k.x0, y * m.w + k.x1)) } }
+    m.warmed = CHALK_EMPTY
     m.used = CHALK_EMPTY
 }
 
@@ -234,7 +240,7 @@ pub fn ChalkMask.draw_part(mut m: ChalkMask, l: ChalkLines, look: ChalkLook, c: 
     let b = m.box
     if b.x1 <= b.x0 { return }
     m.used = m.used.with(b)
-    let cell = if look.grain > 0.0 { look.grain } else { look.width / 11.0 }
+    let cell = if look.grain > 0.0 { look.grain } else { look.width / 34.0 }
     let g = ChalkGrain { back, cell, px, look, ghost, seed: (look.seed % 64).to_f32() * 3.1 }
     for y in b.y0..b.y1 {
         let q = y * m.w
@@ -254,10 +260,10 @@ fn chalk_grain_row(t: [f32], g: ChalkGrain, x0: u64, y: u64, mut near: [f32], al
     let wide = (half * g.px).to_f32()
     let rough = g.look.rough.to_f32()
     let fine = chalk_ease(0.45, 1.3, size)
-    let mid = chalk_ease(0.45, 1.3, size * 2.7)
+    let mid = chalk_ease(0.45, 1.3, size * 2.6)
     let big = chalk_ease(0.45, 1.3, size * 9.0)
-    let lost = 0.30 * (1.0 - fine) + 0.22 * (1.0 - mid) + 0.10 * (1.0 - big)
-    let soft = std.f32.sqrt(0.0081 + 0.36 / (wide * wide) + lost * lost * 0.5)
+    let lost = rough * (0.18 * (1.0 - fine) + 0.17 * (1.0 - mid) + 0.08 * (1.0 - big))
+    let soft = std.f32.sqrt(0.036 + 0.30 / (wide * wide) + lost * lost * 0.35)
     let gain = 0.5 / soft
     let press = g.look.press.to_f32()
     let inv = (1.0 / g.cell)
@@ -274,17 +280,18 @@ fn chalk_grain_row(t: [f32], g: ChalkGrain, x0: u64, y: u64, mut near: [f32], al
         let u = ((k.a * px + k.b * py + k.c) / w * inv).to_f32()
         let v = ((k.d * px + k.e * py + k.f) / w * inv).to_f32()
         let gu = u + v * 0.06 + g.seed
-        let gv = v * 0.52 - u * 0.03
+        let gv = v * 0.30 - u * 0.02
         let f = if fine > 0.0 { chalk_noise(t, gu * 1.13, gv * 1.13) * fine } else { 0.0 }
         let d = if mid > 0.0 { chalk_noise(t, gu * 0.41 + 31.7, gv * 0.45 + 9.2) * mid } else { 0.0 }
         let s = side[i]
         // Streaks run along the stroke, from the grit in the stick.
         let r = if big > 0.0 { chalk_noise(t, along[i] * 0.16 + 7.0, s * 4.6 + 77.0) * big } else { 0.0 }
         let p = chalk_noise(t, gu * 0.06 + 91.0, gv * 0.07 + 3.0)
-        let body = 1.0 - (1.0 - n) * (1.0 - n)
-        let inner = if n > 0.0 { body * 0.78 * force[i] * press } else { n * 1.15 }
-        let e = inner - 0.24 / press + rough * (0.52 * f + 0.36 * d) + 0.20 * r + 0.10 * p
-        let c = chalk_unit(0.5 + e * gain)
+        // The grain eats into the edge and leaves it furry. Inside, the line is whole when the hand is firm, only thinner here and there.
+        let firm = force[i] * press
+        let e = n + rough * (0.21 * f + 0.20 * d) + 0.06 * r + 0.06 * p - 0.05 + (firm - 1.0) * 0.5
+        let bare = chalk_unit((0.0 - 0.55 * f - 0.65 * d - 0.75 * r - 0.35 * p) * 1.1 - 0.22 + (1.0 - firm) * 0.9) * rough
+        let c = chalk_unit(0.5 + e * gain) * (1.0 - 0.40 * chalk_unit(bare)) * (0.95 + 0.05 * f)
         if g.ghost && n < 0.35 {
             let out = 1.0 - n
             // Dust that fell or was dragged beside the line: thin, and only on the high grain.
@@ -335,6 +342,25 @@ fn ChalkMask.mix(m: ChalkMask, mut f: blotion.Frame, white: [u8], c: blotion.Ink
             let at = n + plane * n / 4 + y * m.w / 2
             let from = if flat { if plane == 0 { ru.view_of()[x0 / 2..x1 / 2] } else { rv.view_of()[x0 / 2..x1 / 2] } } else { white[at + x0 / 2..at + x1 / 2] }
             chalk_mix_half(mut f.px.items.slice_mut(at + x0 / 2, at + x1 / 2), from, m.a.view_of()[q + x0..q + x1], m.a.view_of()[q + m.w + x0..q + m.w + x1], m.b.view_of()[q + x0..q + x1], m.b.view_of()[q + m.w + x0..q + m.w + x1])
+        }
+    }
+    m.stain(mut f)
+}
+
+/// Pulls the wiper's pixels from chalk white towards wood.
+fn ChalkMask.stain(m: ChalkMask, mut f: blotion.Frame) {
+    let k = m.warmed
+    if k.x1 <= k.x0 { return }
+    let n = m.w * m.h
+    for y in k.y0 / 2..(k.y1 + 1) / 2 {
+        for x in k.x0 / 2..(k.x1 + 1) / 2 {
+            let q = y * 2 * m.w + x * 2
+            let w = (m.warm[q] + m.warm[q + 1] + m.warm[q + m.w] + m.warm[q + m.w + 1]) * 0.25
+            if w <= 0.0 { continue }
+            let lit = (f.px[q].to_f32() - 16.0) / 219.0 * w
+            let i = n + y * m.w / 2 + x
+            f.px[i] = (chalk_unit((f.px[i].to_f32() - 62.0 * lit) / 255.0) * 255.0 + 0.5).to_u8()
+            f.px[i + n / 4] = (chalk_unit((f.px[i + n / 4].to_f32() + 34.0 * lit) / 255.0) * 255.0 + 0.5).to_u8()
         }
     }
 }

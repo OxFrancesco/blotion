@@ -1,0 +1,167 @@
+namespace teaching
+
+fn chalk_word(s: str) -> ChalkLines { ChalkLines.written(ChalkHand.school(), s, 0.1, 0.5, 0.3, 1) }
+fn chalk_sum(m: ChalkMask) -> f64 { let s: f64 = 0.0; for x in m.a { s += x.to_f64() }; s }
+
+test "the hand knows letters, digits and common signs" {
+    let h = ChalkHand.school()
+    for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;!?'\"-–_()[]/+=×÷<>%&#*@$$€°√π∞→←↑↓".chars() { let q: u32 = c; assert h.knows(q) }
+    assert !h.knows(0x4E00)
+}
+
+test "text is as wide as it says, and fits a width" {
+    let h = ChalkHand.school()
+    let l = ChalkLines.new(0.2, 3)
+    let w = l.text(h, "next word", 0.0, 0.0, 0.2)
+    assert std.f64.abs(w - h.width("next word", 0.2)) < 0.000001
+    assert std.f64.abs(h.fit("next word", 0.2, 1.1).width("next word", 0.2) - 1.1) < 0.001
+    let b = l.bounds()
+    // The lean and the hand's sway go a little past it.
+    assert b[2] > w * 0.92 && b[2] < w * 1.12
+}
+
+test "the chalk only goes forward in time, and slows down in curves" {
+    let l = chalk_word("Once")
+    for i in 1..l.at.len() { assert l.at[i].t > l.at[i - 1].t }
+    let straight = ChalkLines.new(0.3, 1)
+    straight.line(0.0, 0.0, 1.0, 0.0)
+    let round = ChalkLines.new(0.3, 1)
+    round.circle(0.0, 0.0, 0.08)
+    assert round.seconds() / round.length(1.0e9) > straight.seconds() / straight.length(1.0e9)
+}
+
+test "beats put letters on their moments" {
+    let l = chalk_word("ab c")
+    l.paced([(0.0, 2.0), (1.0, 3.0), (3.0, 7.0), (4.0, 7.5)])
+    let starts: Vec<f64> = []
+    for p in l.at { if p.start { starts.push(p.t) } }
+    assert std.f64.abs(starts[0] - 2.0) < 0.000001 && std.f64.abs(starts[1] - 3.0) < 0.000001 && std.f64.abs(starts[2] - 7.0) < 0.000001
+    assert std.f64.abs(l.seconds() - 7.5) < 0.000001
+}
+
+test "the pen is on the line, and lifted between strokes" {
+    let l = ChalkLines.new(0.1, 1)
+    l.down(0.0, 0.0); l.to(1.0, 0.0); l.down(1.0, 1.0); l.to(0.0, 1.0)
+    let a = l.pen(l.at[1].t / 2.0)
+    assert std.f64.abs(a.u - 0.5) < 0.001 && a.up == 0.0
+    let b = l.pen((l.at[1].t + l.at[2].t) / 2.0)
+    assert b.up > 0.0 && b.v > 0.2 && b.v < 0.8
+    assert l.pen(1.0e9).u == 0.0
+}
+
+test "dashes keep their length" {
+    let l = ChalkLines.new(0.1, 1)
+    l.down(0.0, 0.0); l.to(1.0, 0.0)
+    let d = l.dashed(0.1, 0.1)
+    assert std.f64.abs(d.length(1.0e9) - 0.5) < 0.0001
+    let n: u64 = 0
+    for p in d.at { if p.start { n += 1 } }
+    assert n == 5
+}
+
+test "a tally has a stroke for each" {
+    let l = ChalkLines.new(0.1, 1)
+    let w = l.tally(13, 0.0, 0.0, 0.1, 0.1)
+    let n: u64 = 0
+    for p in l.at { if p.start { n += 1 } }
+    assert n == 13 && w > 0.2 && w < 0.3
+}
+
+test "a camera and a plain zoom agree" {
+    // Straight in front of the board, 4 metres away, 1000 pixels of focal length.
+    let p: [f64; 12] = [1000.0, 960.0, 0.0, 3840.0, 0.0, 540.0, -1000.0, 3810.0, 0.0, 1.0, 0.0, 4.0]
+    let c = ChalkView.board(p)
+    let f = ChalkView.flat(435.0, 365.0, 250.0, 4.0)
+    for q in [(0.0f64, 0.0f64), (4.2, 0.0), (2.1, 0.7), (1.0, 1.4)] {
+        let (a, b) = (c.at(q.0, q.1, 0.0), f.at(q.0, q.1, 0.0))
+        assert std.f64.abs(a.0 - b.0) < 0.001 && std.f64.abs(a.1 - b.1) < 0.001
+    }
+    // What sticks out of the board is nearer and larger.
+    assert c.at(4.2, 0.0, 0.5).0 > c.at(4.2, 0.0, 0.0).0 && f.at(4.2, 0.0, 0.5).0 > f.at(4.2, 0.0, 0.0).0
+    assert std.f64.abs(c.scale(1.0, 1.0) - 250.0) < 0.001
+}
+
+test "chalk lands on its line, grows with time and is the same every time" {
+    let l = ChalkLines.new(0.2, 1)
+    l.line(0.2, 0.5, 1.4, 0.5)
+    let c = ChalkView.flat(0.0, 0.0, 200.0, 5.0)
+    let k = ChalkLook { width: 0.04, dust: 0.0, double: 0.0 }
+    let m = ChalkMask.new(320, 200)
+    m.draw(l, k, c, 1.0e9)
+    let all = chalk_sum(m)
+    assert m.at(160, 100) > 0.4 && m.at(160, 60) == 0.0 && m.at(20, 100) == 0.0
+    m.clear()
+    assert chalk_sum(m) == 0.0
+    m.draw(l, k, c, l.seconds() / 2.0)
+    let half = chalk_sum(m)
+    assert half > all * 0.3 && half < all * 0.7
+    let o = ChalkMask.new(320, 200)
+    o.draw(l, k, c, l.seconds() / 2.0)
+    for i in 0..o.a.len() { assert o.a[i] == m.a[i] }
+}
+
+test "a line keeps its weight when it's seen from further away" {
+    let l = chalk_word("water")
+    let k = ChalkLook { width: 0.015, dust: 0.0, double: 0.0 }
+    let near = ChalkMask.new(640, 400)
+    near.draw(l, k, ChalkView.flat(0.0, 0.0, 400.0, 5.0), 1.0e9)
+    let far = ChalkMask.new(640, 400)
+    far.draw(l, k, ChalkView.flat(0.0, 0.0, 100.0, 5.0), 1.0e9)
+    let q = chalk_sum(near) / chalk_sum(far) / 16.0
+    assert q > 0.75 && q < 1.33
+}
+
+test "wiping leaves little, and only where the wiper went" {
+    let l = ChalkLines.new(0.2, 1)
+    l.scribble(0.1, 0.2, 1.4, 0.6, 0.05)
+    let c = ChalkView.flat(0.0, 0.0, 200.0, 5.0)
+    let m = ChalkMask.new(320, 200)
+    m.draw(l, ChalkLook { width: 0.03 }, c, 1.0e9)
+    let before = m.a.clone()
+    let w = ChalkLines.new(0.2, 2)
+    w.line(0.0, 0.35, 1.6, 0.35)
+    m.wipe(w, ChalkWipe { width: 0.2, smear: 0.1 }, c, 1.0e9)
+    let (a, b) = (0.0f64, 0.0f64)
+    for y in 56..84u64 { for x in 40..260u64 { a += before[y * 320 + x].to_f64(); b += m.a[y * 320 + x].to_f64() } }
+    assert b < a * 0.35 && b > 0.0
+    for x in 0..320u64 { assert m.a[130 * 320 + x] == before[130 * 320 + x] }
+}
+
+test "fallen writing is gone in the end" {
+    let l = chalk_word("gone")
+    let c = ChalkView.flat(0.0, 0.0, 200.0, 5.0)
+    let m = ChalkMask.new(320, 400)
+    m.draw(l, ChalkLook { width: 0.02 }, c, 1.0e9)
+    let k = ChalkFall { column: 0.05, fall: 3.0 }
+    let all = chalk_sum(m)
+    m.fall(k, c, 0.0)
+    assert chalk_sum(m) == all
+    m.fall(k, c, k.spread + k.life + 0.2)
+    assert chalk_sum(m) < all * 0.001
+}
+
+test "the mask shows the white plate where there's chalk and the plate elsewhere" {
+    let f = blotion.Frame.new(320, 200)
+    f.clear(blotion.Ink { y: 50, u: 120, v: 124 })
+    let l = ChalkLines.new(0.2, 1)
+    l.line(0.2, 0.5, 1.4, 0.5)
+    let m = ChalkMask.new(320, 200)
+    m.draw(l, ChalkLook { width: 0.1, rough: 0.0, dust: 0.0, double: 0.0 }, ChalkView.flat(0.0, 0.0, 200.0, 5.0), 1.0e9)
+    let white = f.open_solid()
+    white.clear(blotion.Ink { y: 220, u: 110, v: 140 })
+    m.show(mut f, move white)
+    assert f.px[100 * 320 + 160] > 180 && f.px[20 * 320 + 160] == 50
+    assert f.px[320 * 200 + 50 * 160 + 80] < 115 && f.px[320 * 200 + 10 * 160 + 80] == 120
+}
+
+test "a script is read, and says what it can't read" {
+    let s = try { ChalkScript.parse("{\"shots\": [{\"name\": \"a\", \"view\": [[0, 0, 0, 100], [2, 0, 0, 400]], \"stick\": {}, \"items\": [{\"text\": \"Hi\", \"u\": 0.2, \"v\": 0.5, \"size\": 0.3, \"from\": 1, \"to\": 2}, {\"tally\": 7, \"u\": 0.2, \"v\": 0.7, \"size\": 0.1, \"from\": 3, \"to\": 4}]}]}")? } catch { blotion.Refused { .. } => ChalkScript { shots: [] } }
+    assert s.shots.len() == 1 && s.find("a") is .Some(_) && s.find("b") is .None
+    assert std.f64.abs(s.shots[0].view(1.0).scale(0.0, 0.0) - 200.0) < 0.001
+    let .Some(p) = s.shots[0].pen(2.5) else { assert false; return }
+    assert p.u > 0.1
+    let m = ChalkMask.new(320, 200)
+    s.shots[0].draw(mut m, s.shots[0].view(0.5), 0.5, 1.0)
+    let bad = try { let _ = ChalkScript.parse("{}")?; "" } catch { blotion.Refused { why } => why }
+    assert bad == "this script has no shots"
+}
