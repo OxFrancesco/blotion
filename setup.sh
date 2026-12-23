@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); blood=0.0.19; export DEBIAN_FRONTEND=noninteractive
 sudo apt-get update -qq
-sudo apt-get install -y -qq git curl ffmpeg time clang-19 lld-19 fonts-dejavu-core libavcodec-dev libavformat-dev libavfilter-dev libswscale-dev libswresample-dev libfreetype-dev libharfbuzz-dev >/dev/null
+sudo apt-get install -y -qq git curl ffmpeg time clang-19 lld-19 fonts-dejavu-core libavcodec-dev libavformat-dev libavfilter-dev libswscale-dev libswresample-dev libfreetype-dev libharfbuzz-dev libwebpdemux2 >/dev/null
 if [ "$(cat "$here/pkg/.version" 2>/dev/null)" != "$blood" ] || ! [ -d "$here/pkg/svg" ] || ! [ -x "$HOME/.blood/toolchains/v$blood/blood" ]; then
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   git -c advice.detachedHead=false clone -q --depth 1 --branch "v$blood" https://github.com/anomalyco/blood "$tmp/blood"

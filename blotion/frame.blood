@@ -373,12 +373,13 @@ fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e
         let at = y * dw + b.x
         let full = e.at(mid, y)
         if full == 0 { continue }
+        let rim = e.rim_at(b, y)
         let (row, g) = if unit { ((y.to_f64() + m.y).to_u64(), 0u32) } else { split(y.to_f64() * m.ky + m.y, sh) }
         let from = if unit { row * sw + (b.x.to_f64() + m.x).to_u64() } else { 0 }
         if sa.len == 0 {
             // Opaque samples go straight to the frame. Only the rim, or all of it when faint, needs what was there.
             let a = full * p.a / 255
-            let edge = if a < 255 { b.w } else { b.rim }
+            let edge = if a < 255 { b.w } else { rim }
             if a < 255 { copy(mut s.keep.items.slice_mut(0, b.w), dst[at..at + b.w]) }
             else if edge > 0 {
                 copy(mut s.keep.items.slice_mut(0, edge), dst[at..at + edge])
@@ -387,9 +388,9 @@ fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e
             if unit { copy(mut dst[at..at + b.w], src[from..from + b.w]) }
             else { rows.get(src, sw, row, g, s.cols, mut s.a, mut s.b, mut dst[at..at + b.w]) }
             if a < 255 {
-                if b.w > 2 * b.rim { run_fade(mut dst[at + b.rim..at + b.w - b.rim], s.keep.view_of()[b.rim..b.w - b.rim], 255 - a) }
+                if b.w > 2 * rim { run_fade(mut dst[at + rim..at + b.w - rim], s.keep.view_of()[rim..b.w - rim], 255 - a) }
             }
-            for i in 0..b.rim {
+            for i in 0..rim {
                 let l = e.at(b.x + i, y) * p.a / 255
                 dst[at + i] = mix(s.keep[i], dst[at + i], l)
                 let q = b.w - 1 - i
@@ -406,7 +407,6 @@ fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e
         }
         if unit { copy(mut s.row.items.slice_mut(0, b.w), src[from..from + b.w]) }
         else { rows.get(src, sw, row, g, s.cols, mut s.a, mut s.b, mut s.row.items.slice_mut(0, b.w)) }
-        let rim = b.rim
         if b.w > 2 * rim { run_over(mut dst[at + rim..at + b.w - rim], s.row.view_of()[rim..b.w - rim], s.cov.view_of()[rim..b.w - rim], p.base, (full * p.a / 255).to_i32()) }
         for i in 0..rim {
             let l = (e.at(b.x + i, y) * p.a / 255).to_i32()
@@ -419,8 +419,9 @@ fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e
 
 /// Cuts a row of a mask to the box and makes it as faint as asked.
 fn shade(mut m: Vec<u8>, e: Edge, b: Span, y: u64, mid: u32, a: u32) {
-    if b.w > 2 * b.rim { run_dim(mut m.items.slice_mut(b.rim, b.w - b.rim), mid) }
-    for i in 0..b.rim {
+    let rim = e.rim_at(b, y)
+    if b.w > 2 * rim { run_dim(mut m.items.slice_mut(rim, b.w - rim), mid) }
+    for i in 0..rim {
         m[i] = (m[i].to_u32() * (e.at(b.x + i, y) * a / 255) / 255).to_u8()
         let q = b.w - 1 - i
         if q > i { m[q] = (m[q].to_u32() * (e.at(b.x + q, y) * a / 255) / 255).to_u8() }
@@ -450,13 +451,17 @@ fn Frame.lay_picture(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8],
 }
 
 /// One colour inside a box.
+/// How many columns at each side can be less than whole on row `y`: the corners reach in only near the top and bottom.
+fn Edge.rim_at(e: Edge, b: Span, y: u64) -> u64 { let v = y.to_f64(); if v > e.y0 + e.r + 1.0 && v + 2.0 < e.y1 - e.r { std.num.min(b.rim, 2) } else { b.rim } }
+
 fn slab(mut d: [u8], dw: u64, dh: u64, e: Edge, c: u8, a: u32) {
     let b = e.span(dw, dh)
     for j in 0..b.h {
         let y = b.y + j
         let at = y * dw + b.x
-        if b.w > 2 * b.rim { run_flat(mut d[at + b.rim..at + b.w - b.rim], c, e.at(b.x + b.w / 2, y) * a / 255) }
-        for i in 0..b.rim {
+        let rim = e.rim_at(b, y)
+        if b.w > 2 * rim { run_flat(mut d[at + rim..at + b.w - rim], c, e.at(b.x + b.w / 2, y) * a / 255) }
+        for i in 0..rim {
             d[at + i] = mix(d[at + i], c, e.at(b.x + i, y) * a / 255)
             let q = b.w - 1 - i
             if q > i { d[at + q] = mix(d[at + q], c, e.at(b.x + q, y) * a / 255) }

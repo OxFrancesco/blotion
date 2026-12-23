@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run.sh CASE [RUNS]: renders one case (mix or titles) with Blotion and with Remotion on this machine, by turns, and compares time, size and picture.
+# run.sh CASE [RUNS]: renders one case (mix, titles or page) with Blotion and with Remotion on this machine, by turns, and compares time, size and picture.
 # Both write H.264 at CRF 14 with the veryfast preset. Building the program and Remotion's bundle isn't counted.
 # First: ./setup.sh, bench/clips.sh out/clips, and in bench/remotion: npm install, cp ../../out/clips/* public/, npx remotion bundle src/index.jsx --out-dir bundle
 set -euo pipefail

@@ -88,20 +88,38 @@ pub fn Frame.mask(mut f: Frame, s: Stamp, x: f64, y: f64) {
     f.keep_under(full.alpha.view_of())
 }
 
-@overflow(wrap)
 fn Frame.keep_under(mut f: Frame, m: [u8]) requires m.len == f.w * f.h {
-    let n = f.w * f.h
-    for i in 0..n {
-        let a = m[i].to_i32()
-        f.px[i] = (16 + ((f.px[i].to_i32() - 16) * a) / 255).to_u8()
-        f.alpha[i] = ((f.alpha[i].to_i32() * a + 127) / 255).to_u8()
+    // Nothing changes where nothing was drawn.
+    let .Some(b) = f.drawn() else { return }
+    let w = f.w
+    let n = w * f.h
+    let x0 = b.x.to_u64() / 2 * 2
+    let y0 = b.y.to_u64() / 2 * 2
+    let x1 = std.num.min(w, (b.x + b.w).to_u64() / 2 * 2 + 2)
+    let y1 = std.num.min(f.h, (b.y + b.h).to_u64() / 2 * 2 + 2)
+    for y in y0..y1 {
+        let a = m[y * w + x0..y * w + x1]
+        dim_row(mut f.px.items.slice_mut(y * w + x0, y * w + x1), a, 16)
+        dim_row(mut f.alpha.items.slice_mut(y * w + x0, y * w + x1), a, 0)
     }
-    let half = halve_side(m, f.w, f.h)
-    for i in 0..n / 4 {
-        let a = half[i].to_i32()
-        f.px[n + i] = (128 + ((f.px[n + i].to_i32() - 128) * a) / 255).to_u8()
-        f.px[n * 5 / 4 + i] = (128 + ((f.px[n * 5 / 4 + i].to_i32() - 128) * a) / 255).to_u8()
+    // The mask at half size, with two columns to spare on the left so its edge counts right.
+    let xl = if x0 >= 2 { x0 - 2 } else { 0 }
+    let span = x1 - xl
+    let part: Vec<u8> = Vec.filled<u8>(span * (y1 - y0), 0u8)
+    for y in y0..y1 { copy(mut part.items.slice_mut((y - y0) * span, (y - y0 + 1) * span), m[y * w + xl..y * w + x1]) }
+    let half = halve_side(part.view_of(), span, y1 - y0)
+    for y in 0..(y1 - y0) / 2 {
+        let a = half.view_of()[y * span / 2 + (x0 - xl) / 2..(y + 1) * span / 2]
+        for p in 0..2u64 {
+            let at = n + p * n / 4 + (y0 / 2 + y) * w / 2
+            dim_row(mut f.px.items.slice_mut(at + x0 / 2, at + x1 / 2), a, 128)
+        }
     }
+}
+/// Fades a row towards `base` where the mask is thin.
+@overflow(wrap)
+fn dim_row(mut d: [u8], m: [u8], base: u32) requires m.len == d.len {
+    for i in 0..d.len { let a = m[i].to_u32(); d[i] = (((d[i].to_u32() * a + base * (255 - a) + 127) * 32897) >> 23).to_u8() }
 }
 
 /// Writes a file while rendering, once for the frame that asks for it: subtitles, a list of cuts, anything. Remotion's `<Artifact>`.

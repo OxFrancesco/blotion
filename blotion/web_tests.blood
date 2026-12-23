@@ -16,6 +16,7 @@ test "css reads lengths, colours and shorthands" {
     assert css_len("12px", k).px == 12.0
     assert css_len("1.5em", k).px == 30.0
     assert css_len("50%", k).of(300.0) == 150.0
+    assert css_len("1.5e-3px", k).px == 0.0015 && css_len("2em", k).px == 40.0
     assert css_len("10vw", k).px == 64.0
     assert css_len("calc(100% - 20px)", k).of(300.0) == 280.0
     let f = css_four("1px 2px 3px", k)

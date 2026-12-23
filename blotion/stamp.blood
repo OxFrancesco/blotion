@@ -18,19 +18,22 @@ pub fn Stamp.of(w: u64, h: u64, move mask: Vec<u8>) -> Stamp requires mask.len()
 }
 
 /// A plane at half size, its samples level with every other column and between two rows, as video stores colour.
-@overflow(wrap)
 fn halve_side(p: [u8], w: u64, h: u64) -> Vec<u8> {
-    let o: Vec<u8> = Vec.with_capacity<u8>(w * h / 4)
+    let o: Vec<u8> = Vec.filled<u8>(w * h / 4, 0u8)
+    let sum: Vec<u16> = Vec.filled<u16>(w, 0u16)
+    let k = w / 2
     for j in 0..h / 2 {
-        let a = p[j * 2 * w..j * 2 * w + w]
-        let b = p[(j * 2 + 1) * w..(j * 2 + 1) * w + w]
-        for i in 0..w / 2 {
-            let l = if i == 0 { 0 } else { i * 2 - 1 }
-            let t = a[l].to_u32() + b[l].to_u32() + 2 * (a[i * 2].to_u32() + b[i * 2].to_u32()) + a[i * 2 + 1].to_u32() + b[i * 2 + 1].to_u32()
-            o.push(((t + 4) >> 3).to_u8())
-        }
+        add_two(p[j * 2 * w..j * 2 * w + w], p[(j * 2 + 1) * w..(j * 2 + 1) * w + w], mut sum.items.slice_mut(0, w))
+        halve_row(sum.view_of(), mut o.items.slice_mut(j * k, j * k + k))
     }
     o
+}
+@overflow(wrap)
+fn add_two(a: [u8], b: [u8], mut s: [u16]) requires a.len == s.len && b.len == s.len { for i in 0..s.len { s[i] = a[i].to_u16() + b[i].to_u16() } }
+@overflow(wrap)
+fn halve_row(s: [u16], mut o: [u8]) requires s.len == o.len * 2 && o.len > 0 {
+    o[0] = ((s[0] * 3 + s[1] + 4) >> 3).to_u8()
+    for i in 1..o.len { o[i] = ((s[i * 2 - 1] + 2 * s[i * 2] + s[i * 2 + 1] + 4) >> 3).to_u8() }
 }
 
 /// Stamps `s` in colour `c` at (`x`, `y`), which can sit between pixels.

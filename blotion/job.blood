@@ -144,7 +144,10 @@ fn Job.launch(mut j: Job, mut f: Frame) -> bool needs { Native, std.sys.Stdio, s
     j.dir = std.text.from_utf8_lossy(buf.view_of()[0..k.to_u64()])
     if j.cli.verb == "sequence" { std.sys.Fs.create_dir(j.cli.out) catch { _ => () } }
     let cores = Native.cores().to_u64()
-    let jobs = if j.cli.jobs > 0 { j.cli.jobs } else { (cores * 5 + 7) / 8 }
+    // Decoding and encoding footage share the cores with drawing. Graphics alone keep every core busy by themselves.
+    let footage = false
+    for c in j.cues { if c.len() > 0 { footage = true; break } }
+    let jobs = if j.cli.jobs > 0 { j.cli.jobs } else if footage { (cores * 5 + 7) / 8 } else { cores }
     jobs = std.num.min(jobs, j.plan.len())
     if j.cli.threads == 0 { j.cli.threads = std.num.max(2, (cores + jobs - 1) / jobs) }
     if j.cli.space == "bt601" { let _ = Native.space(1) } else if j.cli.space == "bt2020-ncl" { let _ = Native.space(2) }

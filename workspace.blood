@@ -5,7 +5,7 @@ Workspace {
         "examples/footage",
         "examples/gallery",
         "examples/overlay",
-        "bench/mix",
+        "bench/mix", "bench/page",
         "bench/match",
         "bench/lottie",
         "pkg/svg",

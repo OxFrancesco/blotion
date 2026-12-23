@@ -35,6 +35,14 @@ fn meet(a: Option<Place>, ra: f64, b: Place, rb: f64) -> (Option<Place>, f64) {
     (.Some(o), if o.w == b.w && o.h == b.h { rb } else if o.w == p.w && o.h == p.h { ra } else { 0.0 })
 }
 
+/// Whether two clips with round corners come down to one that `meet` can give: one inside the other, with corners at least as round.
+fn meets_well(a: Option<Place>, ra: f64, b: Place, rb: f64) -> bool {
+    let .Some(p) = a else { return true }
+    if ra <= 0.0 && rb <= 0.0 { return true }
+    holds(p, b) && rb >= ra - 0.01 || holds(b, p) && ra >= rb - 0.01
+}
+fn holds(a: Place, b: Place) -> bool { b.x >= a.x - 0.01 && b.y >= a.y - 0.01 && b.x + b.w <= a.x + a.w + 0.01 && b.y + b.h <= a.y + a.h + 0.01 }
+
 fn px_ink(c: Px) -> Ink { ink(px_rgb(c)) }
 fn byte_of(x: f32) -> u32 { (sat(x) * 255.0 + 0.5).to_u32() }
 fn px_rgb(c: Px) -> u32 { let q = c.whole(); byte_of(q.r) << 16 | byte_of(q.g) << 8 | byte_of(q.b) }
@@ -207,11 +215,7 @@ fn Tree.paint(t: Tree, mut w: Web, mut f: Frame, i: u64, x0: f64, y0: f64, brush
     let inner = shrink(c, bd)
     let cut = s.hidden && !t.nodes[i].is_media()
     let easy = b.is_flat() && same_round(inner) >= 0.0
-    if easy && cut && b.clip is .Some(p) && (b.round > 0.0 || same_round(inner) > 0.0) {
-        let (q, _) = b.lay(hole, 1.0)
-        let o = meet(b.clip, 0.0, q, 0.0).0 ?? q
-        easy = o.w == q.w && o.h == q.h || o.w == p.w && o.h == p.h
-    }
+    if easy && cut { let (q, _) = b.lay(hole, 1.0); easy = meets_well(b.clip, b.round, q, same_round(inner) * b.zoom()) }
     let group = s.filter != "" || s.clip != "" || s.mask != "" || s.back_text || cut && !easy || !(s.blend is .Normal) || s.opacity < 1.0 && !t.is_thin(i)
     if !group {
         b.opacity = b.opacity * s.opacity
@@ -317,6 +321,12 @@ fn Web.lay_box(mut w: Web, mut f: Frame, at: Place, c: [(f64, f64); 4], color: P
     let r = same_round(c)
     // A box under a clip with round corners has to be a stamp, unless it stays clear of them.
     let clear = b.round <= 0.0
+    if !clear && r >= 0.0 && b.is_flat() && b.clip is .Some(p) {
+        // Inside the clip and at least as round: the clip changes nothing.
+        let (q, k) = b.lay(at, color.a.to_f64())
+        let z = b.zoom()
+        if holds(p, q) && r * z >= b.round - 0.01 { f.rect(q, px_ink(color), Look { opacity: k.opacity, radius: r * z }); return }
+    }
     if !clear && b.clip is .Some(p) { let (q, _) = b.lay(at, 1.0); let n = b.round * 0.3; clear = q.x >= p.x + n && q.y >= p.y + n && q.x + q.w <= p.x + p.w - n && q.y + q.h <= p.y + p.h - n }
     if !clear && b.clip is .Some(p) && r == 0.0 {
         // One that fills the clip is the clip.
@@ -537,7 +547,7 @@ fn Tree.paint_back(t: Tree, mut w: Web, mut f: Frame, layer: Back, i: u64, at: P
     let r = same_round(c)
     let many = !t.nodes[i].style.back_once && (tw < at.w - 0.5 || th < at.h - 0.5)
     // A box with odd corners, or one turned on its side, keeps the layer in shape with a mask.
-    let odd = r < 0.0 || r > 0.0 && b.round > 0.0 || !b.is_flat() && (many || tw > at.w + 0.5 || th > at.h + 0.5 || x0 != 0.0 || y0 != 0.0)
+    let odd = r < 0.0 || r > 0.0 && b.round > 0.0 && !(b.is_flat() && meets_well(b.clip, b.round, b.lay(at, 1.0).0, r * z)) || !b.is_flat() && (many || tw > at.w + 0.5 || th > at.h + 0.5 || x0 != 0.0 || y0 != 0.0)
     let part = b
     if !odd && b.is_flat() {
         let (q, _) = b.lay(at, 1.0)
@@ -929,7 +939,7 @@ fn Tree.paint_media(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b
     let (nw, nh) = t.natural(mut w, mut f, i)?
     let to = if n.tag == "svg" { box } else { fitted(box, nw, nh, s.fit, s.fit_pos, k) }
     let spills = to.x < box.x - 0.01 || to.y < box.y - 0.01 || to.x + to.w > box.x + box.w + 0.01 || to.y + to.h > box.y + box.h + 0.01
-    let odd = r < 0.0 || r > 0.0 && b.round > 0.0 || !b.is_flat() && (spills || r > 0.0 && to.w != box.w)
+    let odd = r < 0.0 || r > 0.0 && b.round > 0.0 && !(b.is_flat() && meets_well(b.clip, b.round, b.lay(box, 1.0).0, r * b.zoom())) || !b.is_flat() && (spills || r > 0.0 && to.w != box.w)
     let part = b
     if odd { part = Brush { m: b.m } }
     else if b.is_flat() && (spills || r > 0.0) { let (q, _) = b.lay(box, 1.0); let m = meet(b.clip, b.round, q, r * b.zoom()); part.clip = m.0; part.round = m.1 }

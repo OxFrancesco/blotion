@@ -1,0 +1,6 @@
+/// A page of HTML with cards, bars, a chart and a list, all moving. `page render OUT.mp4 -- FONT.ttf`.
+Package {
+    name: "page"
+    entry: "page.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

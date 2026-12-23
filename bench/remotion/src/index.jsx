@@ -71,9 +71,51 @@ const Titles = () => {
   );
 };
 
+// The same page as ../page/main.blood.
+const Card = ({n, i, name, value, part}) => {
+  const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'};
+  const s = spring({frame: n, fps: 30, config: {damping: 14}, delay: i * 6});
+  const p = interpolate(n, [20, 80], [0, 1], {...clamp, easing: Easing.out(Easing.cubic)});
+  return (
+    <div style={{flex: 1, background: '#fff', borderRadius: 28, padding: 36, boxShadow: '0 10px 30px rgba(20,30,60,.12)', opacity: interpolate(n, [i * 6, i * 6 + 12], [0, 1], clamp), transform: `translateY(${(1 - s) * 80}px)`}}>
+      <div style={{fontSize: 26, color: '#7a8296', textTransform: 'uppercase', letterSpacing: 2}}>{name}</div>
+      <div style={{fontSize: 76, marginTop: 10}}>{Math.round(value * p)}</div>
+      <div style={{height: 14, borderRadius: 7, background: '#e9ecf4', marginTop: 24, overflow: 'hidden'}}><div style={{width: `${part * p * 100}%`, height: '100%', borderRadius: 7, background: 'linear-gradient(90deg,#3f7cff,#8a5bff)'}} /></div>
+    </div>
+  );
+};
+const card = '0 10px 30px rgba(20,30,60,.12)';
+const Page = () => {
+  const n = useCurrentFrame();
+  const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'};
+  return (
+    <div style={{position: 'absolute', inset: 0, background: 'linear-gradient(135deg,#eef2ff,#fdf1f7)', fontFamily: 'Bold', color: '#1a2133', padding: 70, display: 'flex', flexDirection: 'column', gap: 44}}>
+      <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end'}}>
+        <div style={{fontSize: 64, letterSpacing: -2}}>This week</div>
+        <div style={{background: '#1a2133', color: '#fff', fontSize: 26, padding: '14px 30px', borderRadius: 99, transform: `rotate(${Math.sin(n / 20) * 3}deg)`}}>Live</div>
+      </div>
+      <div style={{display: 'flex', gap: 36}}><Card n={n} i={0} name="Views" value={128400} part={0.82} /><Card n={n} i={1} name="Likes" value={9830} part={0.55} /><Card n={n} i={2} name="Shares" value={1247} part={0.31} /></div>
+      <div style={{display: 'flex', gap: 36, flex: 1}}>
+        <div style={{flex: 2, background: '#fff', borderRadius: 28, padding: 30, boxShadow: card}}>
+          <svg width="1040" height="400" viewBox="0 0 1040 400">
+            <g stroke="#e3e7f2" strokeWidth="2"><line x1="0" x2="1040" y1="100" y2="100" /><line x1="0" x2="1040" y1="200" y2="200" /><line x1="0" x2="1040" y1="300" y2="300" /></g>
+            <path d="M0 340 C120 320 180 180 300 210 S480 330 600 240 S820 60 1040 40" fill="none" stroke="#8a5bff" strokeWidth="10" strokeLinecap="round" pathLength="1" strokeDasharray="1" strokeDashoffset={interpolate(n, [40, 160], [1, 0], {...clamp, easing: Easing.inOut(Easing.quad)})} />
+          </svg>
+        </div>
+        <div style={{flex: 1, display: 'flex', flexDirection: 'column', gap: 18, fontSize: 30}}>
+          {['Opening shot', 'Second scene', 'Interview', 'End card'].map((t, i) => (
+            <div key={t} style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '20px 28px', borderRadius: 18, background: '#f3f5fb', opacity: interpolate(n, [60 + i * 8, 74 + i * 8], [0, 1], clamp), transform: `translateX(${interpolate(n, [60 + i * 8, 84 + i * 8], [120, 0], {...clamp, easing: Easing.bezier(0.22, 1, 0.36, 1)})}px)`}}><span>{t}</span><span style={{color: '#3f7cff'}}>{(i + 2) * 7} s</span></div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 registerRoot(() => (
   <>
     <Composition id="mix" component={Mix} width={1080} height={1920} fps={30} durationInFrames={600} />
-    <Composition id="titles" component={Titles} width={1920} height={1080} fps={60} durationInFrames={360} />
+    <Composition id="page" component={Page} width={1920} height={1080} fps={30} durationInFrames={300} />
+  <Composition id="titles" component={Titles} width={1920} height={1080} fps={60} durationInFrames={360} />
   </>
 ));

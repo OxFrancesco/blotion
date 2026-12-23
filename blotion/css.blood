@@ -122,6 +122,12 @@ fn css_unit(s: str) -> Option<(f64, str)> {
     let n: u64 = 0
     while n < b.len() && (b[n] >= '0' && b[n] <= '9' || b[n] == '.' || (b[n] == '-' || b[n] == '+') && n == 0) { n += 1 }
     if n == 0 { return .None }
+    // Tiny numbers print as 1.2e-9. An `e` that starts a unit, as in 2em, has no digit after it.
+    if n < b.len() && (b[n] == 'e' || b[n] == 'E') {
+        let q = n + 1
+        if q < b.len() && (b[q] == '-' || b[q] == '+') { q += 1 }
+        if q < b.len() && b[q] >= '0' && b[q] <= '9' { while q < b.len() && b[q] >= '0' && b[q] <= '9' { q += 1 }; n = q }
+    }
     let head = if b[0] == '+' { "${s[1..n]}" } else { "${s[0..n]}" }
     let v = std.num.parse_f64(if head.starts_with(".") { "0$head" } else if head.starts_with("-.") { "-0${head[1..head.len()]}" } else { head }) catch { _ => return .None }
     .Some((v, "${s[n..s.len()].trim()}"))
@@ -362,7 +368,11 @@ fn Style.set(mut s: Style, n: str, v: str, k: Units) {
     else if n == "font-weight" { s.weight = if v == "bold" { 700.0 } else if v == "normal" { 400.0 } else { css_num(v, s.weight) } }
     else if n == "font-style" { s.slant = v == "italic" || v == "oblique" }
     else if n == "font" {
+        // The short form puts everything it doesn't name back to normal.
         let p = css_split(v, ' ')
+        s.weight = 400.0
+        s.slant = false
+        s.line = 0.0
         for i in 0..p.len() {
             if p[i] == "bold" { s.weight = 700.0 } else if p[i] == "italic" { s.slant = true }
             else if css_unit(p[i]) is .Some(u) {

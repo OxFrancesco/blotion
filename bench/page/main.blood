@@ -1,0 +1,36 @@
+namespace page
+
+// A dashboard written as HTML and CSS, the way a Remotion component would return it. The same page is in ../remotion/src/index.jsx.
+
+fn card(n: f64, i: u64, name: str, value: f64, part: f64) -> str {
+    let s = blotion.Spring { damping: 14.0, delay: i.to_f64() * 6.0 }.at(n, 30.0)
+    let p = blotion.track(n, [20.0, 80.0], [0.0, 1.0], blotion.ease(.Cubic).out())
+    "<div style='flex:1;background:#fff;border-radius:28px;padding:36px;box-shadow:0 10px 30px rgba(20,30,60,.12);opacity:${blotion.track(n, [i.to_f64() * 6.0, i.to_f64() * 6.0 + 12.0], [0.0, 1.0], blotion.linear())};transform:translateY(${(1.0 - s) * 80.0}px)'><div style='font-size:26px;color:#7a8296;text-transform:uppercase;letter-spacing:2px'>$name</div><div style='font-size:76px;margin-top:10px'>${blotion.round(value * p)}</div><div style='height:14px;border-radius:7px;background:#e9ecf4;margin-top:24px;overflow:hidden'><div style='width:${part * p * 100.0}%;height:100%;border-radius:7px;background:linear-gradient(90deg,#3f7cff,#8a5bff)'></div></div></div>"
+}
+
+fn page(n: f64) -> str {
+    let rows = ""
+    let names: [str; 4] = ["Opening shot", "Second scene", "Interview", "End card"]
+    for i in 0..4u64 {
+        let x = blotion.track(n, [60.0 + i.to_f64() * 8.0, 84.0 + i.to_f64() * 8.0], [120.0, 0.0], blotion.bezier(0.22, 1.0, 0.36, 1.0))
+        let o = blotion.track(n, [60.0 + i.to_f64() * 8.0, 74.0 + i.to_f64() * 8.0], [0.0, 1.0], blotion.linear())
+        rows = "$rows<div style='display:flex;justify-content:space-between;align-items:center;padding:20px 28px;border-radius:18px;background:#f3f5fb;opacity:$o;transform:translateX(${x}px)'><span>${names[i]}</span><span style='color:#3f7cff'>${(i + 2) * 7} s</span></div>"
+    }
+    let line = blotion.track(n, [40.0, 160.0], [1.0, 0.0], blotion.ease(.Quad).in_out())
+    "<div style='position:absolute;inset:0;background:linear-gradient(135deg,#eef2ff,#fdf1f7);font-family:Bold;color:#1a2133;padding:70px;display:flex;flex-direction:column;gap:44px'><div style='display:flex;justify-content:space-between;align-items:flex-end'><div style='font-size:64px;letter-spacing:-2px'>This week</div><div style='background:#1a2133;color:#fff;font-size:26px;padding:14px 30px;border-radius:99px;transform:rotate(${std.f64.sin(n / 20.0) * 3.0}deg)'>Live</div></div><div style='display:flex;gap:36px'>${card(n, 0, "Views", 128400.0, 0.82)}${card(n, 1, "Likes", 9830.0, 0.55)}${card(n, 2, "Shares", 1247.0, 0.31)}</div><div style='display:flex;gap:36px;flex:1'><div style='flex:2;background:#fff;border-radius:28px;padding:30px;box-shadow:0 10px 30px rgba(20,30,60,.12)'><svg width='1040' height='400' viewBox='0 0 1040 400'><g stroke='#e3e7f2' stroke-width='2'><line x1='0' x2='1040' y1='100' y2='100'/><line x1='0' x2='1040' y1='200' y2='200'/><line x1='0' x2='1040' y1='300' y2='300'/></g><path d='M0 340 C120 320 180 180 300 210 S480 330 600 240 S820 60 1040 40' fill='none' stroke='#8a5bff' stroke-width='10' stroke-linecap='round' pathLength='1' stroke-dasharray='1' stroke-dashoffset='$line'/></svg></div><div style='flex:1;display:flex;flex-direction:column;gap:18px;font-size:30px'>$rows</div></div></div>"
+}
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    if c.args.len() == 0 { fail blotion.Refused { why: "usage: page render OUT.mp4 -- FONT.ttf" } }
+    let font = c.args[0].clone()
+    let j = c.start(blotion.Video { w: 1920, h: 1080, fps: 30, frames: 300 })?
+    let f = j.frame()
+    let w = blotion.Web.new()
+    w.font("Bold", font, 400.0)?
+    while j.next(mut f)? is .Some(n) { f.html(mut w, page(n.to_f64()))? }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } { try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } } }
+}
