@@ -1,0 +1,310 @@
+namespace blotion
+
+/// A drawing made of lines and curves, as SVG's `d` describes them. Remotion's `@remotion/paths`.
+pub struct Path { pub d: svg.PathBuf }
+
+pub fn Path.new() -> Path { Path { d: svg.path_buf_new(16) } }
+
+/// Reads an SVG `d` attribute. Remotion's `parsePath`.
+pub fn Path.parse(d: str) -> Path {
+    let p = Path.new()
+    let b = std.bytes.of_str(d)
+    svg.parse_path_d(b.view_of(), svg.Span { start: 0, end: b.len() }, mut p.d)
+    p
+}
+
+fn num(x: f64) -> str { let r = std.f64.round(x * 1000000.0) / 1000000.0; if r == std.f64.floor(r) && std.f64.abs(r) < 1.0e15 { "${r.to_i64()}" } else { "$r" } }
+
+/// The `d` attribute again, in absolute steps. `serializeInstructions`.
+pub fn Path.to_d(p: Path) -> str {
+    let o = ""
+    for c in p.d.cmds {
+        if o != "" { o.push(" ") }
+        match c {
+            .Move { x, y } => o.push("M ${num(x)} ${num(y)}")
+            .Line { x, y } => o.push("L ${num(x)} ${num(y)}")
+            .Quad { cx, cy, x, y } => o.push("Q ${num(cx)} ${num(cy)} ${num(x)} ${num(y)}")
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => o.push("C ${num(c1x)} ${num(c1y)} ${num(c2x)} ${num(c2y)} ${num(x)} ${num(y)}")
+            .Close => o.push("Z")
+        }
+    }
+    o
+}
+
+/// Moves every point. `f` gets a point and returns where it goes.
+pub fn Path.each(p: Path, f: (f64, f64) -> (f64, f64)) -> Path {
+    let o = Path.new()
+    for c in p.d.cmds {
+        match c {
+            .Move { x, y } => { let q = f(x, y); o.d.move_to(q.0, q.1) }
+            .Line { x, y } => { let q = f(x, y); o.d.line_to(q.0, q.1) }
+            .Quad { cx, cy, x, y } => { let a = f(cx, cy); let q = f(x, y); o.d.quad_to(a.0, a.1, q.0, q.1) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { let a = f(c1x, c1y); let b = f(c2x, c2y); let q = f(x, y); o.d.cubic_to(a.0, a.1, b.0, b.1, q.0, q.1) }
+            .Close => o.d.close()
+        }
+    }
+    o
+}
+
+/// `translatePath`.
+pub fn Path.move_by(p: Path, dx: f64, dy: f64) -> Path { p.each { x, y => (x + dx, y + dy) } }
+
+/// `scalePath`: larger or smaller, its top left staying put.
+pub fn Path.scale(p: Path, sx: f64, sy: f64) -> Path { let b = p.bounds(); p.each { x, y => (b.x + (x - b.x) * sx, b.y + (y - b.y) * sy) } }
+
+/// `resetPath`: moved so it starts at the top left.
+pub fn Path.reset(p: Path) -> Path { let b = p.bounds(); p.move_by(0.0 - b.x, 0.0 - b.y) }
+
+/// `centerPath`: centred on (`x`, `y`).
+pub fn Path.center(p: Path, x: f64, y: f64) -> Path { let b = p.bounds(); p.move_by(x - b.x - b.w / 2.0, y - b.y - b.h / 2.0) }
+
+/// `warpPath`: splits long lines and curves first, then moves every point, so straight lines can bend.
+pub fn Path.warp(p: Path, f: (f64, f64) -> (f64, f64)) -> Path { p.flat(4.0).each(f) }
+
+/// Straight pieces no longer than `most` pixels.
+fn Path.flat(p: Path, most: f64) -> Path {
+    let o = Path.new()
+    let w = p.walk()
+    for i in 0..w.pts.len() {
+        let q = w.pts[i]
+        if w.start[i] { o.d.move_to(q.0, q.1); continue }
+        let l = w.pts[i - 1]
+        let n = std.num.max(1, std.f64.ceil(std.f64.hypot(q.0 - l.0, q.1 - l.1) / most).to_u64())
+        for k in 1..n + 1 { let t = k.to_f64() / n.to_f64(); o.d.line_to(l.0 + (q.0 - l.0) * t, l.1 + (q.1 - l.1) * t) }
+    }
+    o
+}
+
+/// The box it fills. `getBoundingBox`.
+pub fn Path.bounds(p: Path) -> Place {
+    let (x0, y0, x1, y1) = (1.0e18f64, 1.0e18f64, -1.0e18f64, -1.0e18f64)
+    for q in p.walk().pts { x0 = std.num.min(x0, q.0); y0 = std.num.min(y0, q.1); x1 = std.num.max(x1, q.0); y1 = std.num.max(y1, q.1) }
+    if x1 < x0 { Place { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } else { Place { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } }
+}
+
+/// The path as points, close enough together to measure, with the distance walked at each.
+struct Walk { pts: Vec<(f64, f64)>, at: Vec<f64>, start: Vec<bool> }
+
+fn Walk.to(mut w: Walk, x: f64, y: f64) {
+    let n = w.pts.len()
+    let l = w.pts[n - 1]
+    w.at.push(w.at[n - 1] + std.f64.hypot(x - l.0, y - l.1))
+    w.pts.push((x, y))
+    w.start.push(false)
+}
+
+const STEPS: u64 = 64
+
+fn Path.walk(p: Path) -> Walk {
+    let w = Walk { pts: [], at: [], start: [] }
+    let (cx, cy, sx, sy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for c in p.d.cmds {
+        match c {
+            .Move { x, y } => {
+                let far = if w.at.len() > 0 { w.at[w.at.len() - 1] } else { 0.0 }
+                w.pts.push((x, y)); w.at.push(far); w.start.push(true)
+                cx = x; cy = y; sx = x; sy = y
+            }
+            .Line { x, y } => { w.to(x, y); cx = x; cy = y }
+            .Quad { cx: ax, cy: ay, x, y } => {
+                for i in 1..STEPS + 1 { let t = i.to_f64() / STEPS.to_f64(); let u = 1.0 - t; w.to(u * u * cx + 2.0 * u * t * ax + t * t * x, u * u * cy + 2.0 * u * t * ay + t * t * y) }
+                cx = x; cy = y
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                for i in 1..STEPS + 1 {
+                    let t = i.to_f64() / STEPS.to_f64()
+                    let u = 1.0 - t
+                    w.to(u * u * u * cx + 3.0 * u * u * t * c1x + 3.0 * u * t * t * c2x + t * t * t * x, u * u * u * cy + 3.0 * u * u * t * c1y + 3.0 * u * t * t * c2y + t * t * t * y)
+                }
+                cx = x; cy = y
+            }
+            .Close => { if w.pts.len() > 0 && (cx != sx || cy != sy) { w.to(sx, sy) }; cx = sx; cy = sy }
+        }
+    }
+    w
+}
+
+/// `getLength`.
+pub fn Path.length(p: Path) -> f64 { let w = p.walk(); if w.at.len() == 0 { 0.0 } else { w.at[w.at.len() - 1] } }
+
+/// A point along the path, and the direction there. `getPointAtLength` and `getTangentAtLength`.
+@derive(Copy)
+pub struct Along { pub x: f64, pub y: f64, pub dx: f64, pub dy: f64 }
+
+pub fn Path.along(p: Path, far: f64) -> Along {
+    let w = p.walk()
+    let n = w.pts.len()
+    if n == 0 { return Along { x: 0.0, y: 0.0, dx: 1.0, dy: 0.0 } }
+    if n == 1 { return Along { x: w.pts[0].0, y: w.pts[0].1, dx: 1.0, dy: 0.0 } }
+    let i: u64 = 1
+    while i + 1 < n && (w.at[i] < far || w.start[i] || w.at[i] == w.at[i - 1]) { i += 1 }
+    let a = w.pts[i - 1]
+    let b = w.pts[i]
+    let l = w.at[i] - w.at[i - 1]
+    if l <= 0.0 { return Along { x: b.0, y: b.1, dx: 1.0, dy: 0.0 } }
+    let t = unit((far - w.at[i - 1]) / l)
+    Along { x: a.0 + (b.0 - a.0) * t, y: a.1 + (b.1 - a.1) * t, dx: (b.0 - a.0) / l, dy: (b.1 - a.1) / l }
+}
+
+/// The stretch between two distances along it. `cutPath` is `part(0, length)`.
+pub fn Path.part(p: Path, from: f64, to: f64) -> Path {
+    let o = Path.new()
+    let w = p.walk()
+    let pen = false
+    for i in 1..w.pts.len() {
+        if w.start[i] { pen = false; continue }
+        let a = w.at[i - 1]
+        let b = w.at[i]
+        if b <= from || a >= to || b <= a { continue }
+        let p0 = w.pts[i - 1]
+        let p1 = w.pts[i]
+        let s = std.num.max(0.0, (from - a) / (b - a))
+        let e = std.num.min(1.0, (to - a) / (b - a))
+        if !pen { o.d.move_to(p0.0 + (p1.0 - p0.0) * s, p0.1 + (p1.1 - p0.1) * s); pen = true }
+        o.d.line_to(p0.0 + (p1.0 - p0.0) * e, p0.1 + (p1.1 - p0.1) * e)
+    }
+    o
+}
+
+/// The first `part` of the path, from 0 to 1, to draw a line on. `evolvePath`.
+pub fn Path.evolve(p: Path, part: f64) -> Path { if part >= 1.0 { Path { d: svg.PathBuf { cmds: p.d.cmds.clone() } } } else { p.part(0.0, p.length() * unit(part)) } }
+
+/// Dashes of `on` with gaps of `off`, moved along by `shift`. SVG's `stroke-dasharray` and `stroke-dashoffset`.
+pub fn Path.dash(p: Path, on: f64, off: f64, shift: f64) -> Path requires on > 0.0 && off >= 0.0 {
+    let o = Path.new()
+    let all = p.length()
+    let at = 0.0 - (shift - std.f64.floor(shift / (on + off)) * (on + off))
+    while at < all {
+        if at + on > 0.0 { let q = p.part(std.num.max(at, 0.0), at + on); for c in q.d.cmds { o.d.cmds.push(c) } }
+        at += on + off
+    }
+    o
+}
+
+/// Each piece that starts with a move. `getSubpaths`.
+pub fn Path.pieces(p: Path) -> Vec<Path> {
+    let o: Vec<Path> = []
+    for c in p.d.cmds {
+        if c is .Move { .. } || o.len() == 0 { o.push(Path.new()) }
+        let last = o.len() - 1
+        o[last].d.cmds.push(c)
+    }
+    o
+}
+
+/// The same line drawn from its other end. `reversePath`.
+pub fn Path.reverse(p: Path) -> Path {
+    let o = Path.new()
+    for q in p.pieces() {
+        let ends: Vec<(f64, f64)> = []
+        let closed = false
+        for c in q.d.cmds {
+            match c {
+                .Move { x, y } => ends.push((x, y))
+                .Line { x, y } => ends.push((x, y))
+                .Quad { x, y, .. } => ends.push((x, y))
+                .Cubic { x, y, .. } => ends.push((x, y))
+                .Close => { closed = true }
+            }
+        }
+        if ends.len() == 0 { continue }
+        let i = ends.len() - 1
+        o.d.move_to(ends[i].0, ends[i].1)
+        while i > 0 {
+            let to = ends[i - 1]
+            match q.d.cmds[i] {
+                .Quad { cx, cy, .. } => o.d.quad_to(cx, cy, to.0, to.1)
+                .Cubic { c1x, c1y, c2x, c2y, .. } => o.d.cubic_to(c2x, c2y, c1x, c1y, to.0, to.1)
+                _ => o.d.line_to(to.0, to.1)
+            }
+            i -= 1
+        }
+        if closed { o.d.close() }
+    }
+    o
+}
+
+/// Part way from one shape to another. `interpolatePath`. Shapes built differently are matched by distance along them.
+pub fn Path.blend(a: Path, b: Path, p: f64) -> Path {
+    let o = Path.new()
+    let same = a.d.cmds.len() == b.d.cmds.len()
+    if same { for i in 0..a.d.cmds.len() { if kind_of(a.d.cmds[i]) != kind_of(b.d.cmds[i]) { same = false } } }
+    if same {
+        for i in 0..a.d.cmds.len() {
+            let u = points_of(a.d.cmds[i])
+            let v = points_of(b.d.cmds[i])
+            let t: [f64; 6] = [0.0; 6]
+            for k in 0..6u64 { t[k] = u[k] + (v[k] - u[k]) * p }
+            match a.d.cmds[i] {
+                .Move { .. } => o.d.move_to(t[0], t[1])
+                .Line { .. } => o.d.line_to(t[0], t[1])
+                .Quad { .. } => o.d.quad_to(t[0], t[1], t[2], t[3])
+                .Cubic { .. } => o.d.cubic_to(t[0], t[1], t[2], t[3], t[4], t[5])
+                .Close => o.d.close()
+            }
+        }
+        return o
+    }
+    let la = a.length()
+    let lb = b.length()
+    for i in 0..201u64 {
+        let t = i.to_f64() / 200.0
+        let u = a.along(la * t)
+        let v = b.along(lb * t)
+        let x = u.x + (v.x - u.x) * p
+        let y = u.y + (v.y - u.y) * p
+        if i == 0 { o.d.move_to(x, y) } else { o.d.line_to(x, y) }
+    }
+    o
+}
+
+fn kind_of(c: svg.PathCmd) -> u64 { match c { .Move { .. } => 0, .Line { .. } => 1, .Quad { .. } => 2, .Cubic { .. } => 3, .Close => 4 } }
+fn points_of(c: svg.PathCmd) -> [f64; 6] {
+    match c {
+        .Move { x, y } => [x, y, 0.0, 0.0, 0.0, 0.0],
+        .Line { x, y } => [x, y, 0.0, 0.0, 0.0, 0.0],
+        .Quad { cx, cy, x, y } => [cx, cy, x, y, 0.0, 0.0],
+        .Cubic { c1x, c1y, c2x, c2y, x, y } => [c1x, c1y, c2x, c2y, x, y],
+        .Close => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+}
+
+/// How a line is drawn along a path.
+@derive(Copy)
+pub struct Pen { pub width: f64, pub round: bool = true }
+
+/// The coverage of a filled path on a `w` by `h` sheet whose corner is at (`x`, `y`).
+fn cover(d: svg.PathBuf, even_odd: bool, x: f64, y: f64, w: u64, h: u64) -> Stamp {
+    let c = svg.canvas_try_new(w, h) catch { _ => return Stamp.of(4, 4, Vec.filled<u8>(16, 0u8)) }
+    let s = svg.raster_scratch_new(w, h)
+    svg.raster_fill_solid(mut c, d, svg.tf_translate(0.0 - x, 0.0 - y), if even_odd { .EvenOdd } else { .NonZero }, 0xFFFFFFFF, mut s)
+    let m: Vec<u8> = Vec.with_capacity<u8>(w * h)
+    for i in 0..w * h { m.push(c.pixels[i * 4 + 3]) }
+    let o = Stamp.of(w, h, move m)
+    o.x = x
+    o.y = y
+    o
+}
+
+fn raster(d: svg.PathBuf, even_odd: bool) -> Stamp {
+    let b = svg.path_bbox(d)
+    if !b.valid { return Stamp.of(4, 4, Vec.filled<u8>(16, 0u8)) }
+    let x = std.f64.floor(b.min_x) - 2.0
+    let y = std.f64.floor(b.min_y) - 2.0
+    let w = std.num.max((std.f64.ceil(b.max_x) - x + 3.0).to_u64() / 2 * 2, 4)
+    let h = std.num.max((std.f64.ceil(b.max_y) - y + 3.0).to_u64() / 2 * 2, 4)
+    cover(d, even_odd, x, y, w, h)
+}
+
+/// The inside of the path as a stamp, in the path's own place.
+pub fn Path.fill(p: Path) -> Stamp { raster(p.d, false) }
+/// The same, with overlaps left empty. SVG's `fill-rule: evenodd`.
+pub fn Path.fill_even_odd(p: Path) -> Stamp { raster(p.d, true) }
+
+/// The line along the path as a stamp.
+pub fn Path.stroke(p: Path, pen: Pen) -> Stamp {
+    let s = svg.stroke_scratch_new()
+    let o = svg.path_buf_new(64)
+    svg.expand_stroke(p.d, svg.StrokeStyle { width: pen.width, cap: if pen.round { .Round } else { .Butt }, join: if pen.round { .Round } else { .Miter }, miter_limit: 4.0 }, 0.1, mut s, mut o)
+    raster(o, false)
+}

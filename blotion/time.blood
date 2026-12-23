@@ -3,16 +3,175 @@ namespace blotion
 /// Rounds half up, like JavaScript's `Math.round`.
 pub fn round(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
 
-/// Remotion's `interpolate`, clamped at both ends: `x` along rising `keys`, eased within each span.
-pub fn track(x: f64, keys: [f64], vals: [f64], e: motion.Ease) -> f64 {
-    let n = keys.len()
+/// The shape of a movement. Remotion's `Easing`.
+@derive(Copy)
+pub enum Curve { Linear, Quad, Cubic, Poly(f64), Sin, Circle, Exp, Elastic(f64), Back(f64), Bounce, Bezier { x1: f64, y1: f64, x2: f64, y2: f64 }, Step0, Step1 }
+
+@derive(Copy)
+enum Way { In, Out, InOut }
+
+/// A curve, and whether it's used forwards, backwards or both.
+@derive(Copy)
+pub struct Ease { curve: Curve, way: Way }
+
+pub fn ease(c: Curve) -> Ease { Ease { curve: c, way: .In } }
+pub fn linear() -> Ease { ease(.Linear) }
+/// CSS `cubic-bezier`.
+pub fn bezier(x1: f64, y1: f64, x2: f64, y2: f64) -> Ease { ease(.Bezier { x1, y1, x2, y2 }) }
+/// Fast first, slow at the end. `Easing.out`.
+pub fn Ease.out(e: Ease) -> Ease { Ease { curve: e.curve, way: .Out } }
+/// Slow at both ends. `Easing.inOut`.
+pub fn Ease.in_out(e: Ease) -> Ease { Ease { curve: e.curve, way: .InOut } }
+
+fn cube(a: f64, b: f64, t: f64) -> f64 { let u = 1.0 - t; 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t }
+
+fn Curve.at(c: Curve, t: f64) -> f64 {
+    match c {
+        .Linear => t,
+        .Quad => t * t,
+        .Cubic => t * t * t,
+        .Poly(n) => std.f64.pow(t, n),
+        .Sin => 1.0 - std.f64.cos(t * PI / 2.0),
+        .Circle => 1.0 - std.f64.sqrt(std.num.max(0.0, 1.0 - t * t)),
+        .Exp => std.f64.pow(2.0, 10.0 * (t - 1.0)),
+        .Elastic(b) => { let k = std.f64.cos(t * PI / 2.0); 1.0 - k * k * k * std.f64.cos(t * b * PI) }
+        .Back(s) => t * t * ((s + 1.0) * t - s),
+        .Bounce => {
+            if t < 1.0 / 2.75 { 7.5625 * t * t }
+            else if t < 2.0 / 2.75 { let u = t - 1.5 / 2.75; 7.5625 * u * u + 0.75 }
+            else if t < 2.5 / 2.75 { let u = t - 2.25 / 2.75; 7.5625 * u * u + 0.9375 }
+            else { let u = t - 2.625 / 2.75; 7.5625 * u * u + 0.984375 }
+        }
+        .Bezier { x1, y1, x2, y2 } => {
+            if t <= 0.0 { return 0.0 }
+            if t >= 1.0 { return 1.0 }
+            let lo = 0.0f64
+            let hi = 1.0f64
+            for _ in 0..40u64 { let m = (lo + hi) / 2.0; if cube(x1, x2, m) < t { lo = m } else { hi = m } }
+            cube(y1, y2, (lo + hi) / 2.0)
+        }
+        .Step0 => if t > 0.0 { 1.0 } else { 0.0 },
+        .Step1 => if t >= 1.0 { 1.0 } else { 0.0 },
+    }
+}
+
+pub fn Ease.at(e: Ease, t: f64) -> f64 {
+    match e.way {
+        .In => e.curve.at(t),
+        .Out => 1.0 - e.curve.at(1.0 - t),
+        .InOut => if t < 0.5 { e.curve.at(t * 2.0) / 2.0 } else { 1.0 - e.curve.at((1.0 - t) * 2.0) / 2.0 },
+    }
+}
+
+/// What happens outside the keys.
+@derive(Copy)
+pub enum Beyond { Extend, Clamp, Wrap, Identity }
+
+/// Remotion's `interpolate`: `x` along rising `keys`, eased within each span.
+pub fn interpolate(x: f64, keys: [f64], vals: [f64], e: Ease, left: Beyond, right: Beyond) -> f64 requires keys.len == vals.len {
+    let n = keys.len
     if n == 0 { return 0.0 }
-    if x <= keys[0] { return vals[0] }
-    for i in 1..n {
-        if x < keys[i] {
-            let u = (x - keys[i - 1]) / (keys[i] - keys[i - 1])
-            return vals[i - 1] + (vals[i] - vals[i - 1]) * motion.ease_at(e, u.to_f32()).to_f64()
+    if n == 1 { return vals[0] }
+    let p = x
+    let out: Option<Beyond> = if x < keys[0] { .Some(left) } else if x > keys[n - 1] { .Some(right) } else { .None }
+    if out is .Some(b) {
+        match b {
+            .Clamp => return if x < keys[0] { vals[0] } else { vals[n - 1] },
+            .Identity => return x,
+            .Wrap => { let w = keys[n - 1] - keys[0]; p = x - keys[0]; p = p - std.f64.floor(p / w) * w + keys[0] }
+            .Extend => {}
         }
     }
-    vals[n - 1]
+    let i: u64 = 1
+    while i + 1 < n && p >= keys[i] { i += 1 }
+    let u = (p - keys[i - 1]) / (keys[i] - keys[i - 1])
+    vals[i - 1] + (vals[i] - vals[i - 1]) * e.at(u)
 }
+
+/// `interpolate`, clamped at both ends. The one to reach for.
+pub fn track(x: f64, keys: [f64], vals: [f64], e: Ease) -> f64 requires keys.len == vals.len { interpolate(x, keys, vals, e, .Clamp, .Clamp) }
+
+/// Between two colours given as 0xRRGGBB.
+pub fn mix_rgb(a: u32, b: u32, p: f64) -> u32 {
+    let o: u32 = 0
+    for s in 0..3u32 {
+        let k = s * 8
+        let x = ((a >> k) & 255).to_f64()
+        let y = ((b >> k) & 255).to_f64()
+        o = o | (std.num.min((std.f64.floor(x + (y - x) * p + 0.5)).to_u32(), 255u32) << k)
+    }
+    o
+}
+
+/// Remotion's `interpolateColors`, clamped.
+pub fn track_rgb(x: f64, keys: [f64], colors: [u32]) -> u32 requires keys.len == colors.len && keys.len > 0 {
+    if x <= keys[0] { return colors[0] }
+    for i in 1..keys.len { if x < keys[i] { return mix_rgb(colors[i - 1], colors[i], (x - keys[i - 1]) / (keys[i] - keys[i - 1])) } }
+    colors[keys.len - 1]
+}
+
+/// A spring from 0 to 1. Remotion's `spring`, with the same defaults.
+@derive(Copy)
+pub struct Spring {
+    pub mass: f64 = 1.0
+    pub damping: f64 = 10.0
+    pub stiffness: f64 = 100.0
+    /// Never past 1.
+    pub clamp: bool = false
+    /// Stretched or squeezed to settle after this many frames. 0 leaves it alone.
+    pub frames: f64 = 0.0
+    /// Frames to wait first.
+    pub delay: f64 = 0.0
+    pub reverse: bool = false
+    /// How near 1 counts as settled, for `frames`.
+    pub rest: f64 = 0.005
+}
+
+/// Where the bare spring is after `s` seconds.
+fn Spring.raw(k: Spring, s: f64) -> f64 {
+    if s <= 0.0 { return 0.0 }
+    let w = std.f64.sqrt(k.stiffness / k.mass)
+    let z = k.damping / (2.0 * std.f64.sqrt(k.stiffness * k.mass))
+    // Past critical damping Remotion keeps the critical curve, so this does too.
+    let x = if z < 1.0 {
+        let d = w * std.f64.sqrt(1.0 - z * z)
+        1.0 - std.f64.exp(0.0 - z * w * s) * (z * w / d * std.f64.sin(d * s) + std.f64.cos(d * s))
+    } else { 1.0 - std.f64.exp(0.0 - w * s) * (1.0 + w * s) }
+    if k.clamp && x > 1.0 { 1.0 } else { x }
+}
+
+/// How many frames the spring takes to settle. Remotion's `measureSpring`.
+pub fn Spring.settles(k: Spring, fps: f64) -> f64 {
+    let last: u64 = 0
+    // It counts as settled once it stays that near for good.
+    let calm: u64 = 0
+    let n: u64 = 0
+    while calm < 60 && n < 100000 {
+        if std.f64.abs(k.raw(n.to_f64() / fps) - 1.0) >= k.rest { last = n + 1; calm = 0 } else { calm += 1 }
+        n += 1
+    }
+    last.to_f64()
+}
+
+/// The spring at `frame`.
+pub fn Spring.at(k: Spring, frame: f64, fps: f64) -> f64 {
+    let t = frame
+    let natural = if k.frames > 0.0 || k.reverse { k.settles(fps) } else { 0.0 }
+    let whole = if k.frames > 0.0 { k.frames } else { natural }
+    if k.reverse { t = whole - t + k.delay } else { t -= k.delay }
+    if k.frames > 0.0 {
+        if t > whole { return 1.0 }
+        t = t * natural / k.frames
+    }
+    k.raw(t / fps)
+}
+
+/// The same number from 0 to 1 for the same words, always. Remotion's `random`, with its own numbers.
+pub fn random(seed: str) -> f64 {
+    let b = std.bytes.of_str(seed)
+    let h = std.hash.wyhash(b.view_of(), 0x5EED)
+    (std.hash.wymix(h, 0x9E37_79B9_7F4A_7C15) >> 11).to_f64() / 9007199254740992.0
+}
+
+/// Smooth noise from -1 to 1. Remotion's `noise2D` and `noise3D`; leave `z` at 0 for two.
+pub fn wander(seed: u32, x: f64, y: f64, z: f64) -> f64 { noise.Noise { seed }.simplex3(x.to_f32(), y.to_f32(), z.to_f32()).value.to_f64() }

@@ -1,0 +1,54 @@
+namespace blotion
+
+fn five() -> Vec<Caption> { [caption("Using", 40.0, 300.0), caption(" Remotion's", 300.0, 900.0), caption(" TikTok", 900.0, 1260.0), caption(" template,", 1260.0, 1950.0), caption(" ok", 4000.0, 4200.0)] }
+
+// Expected values were recorded from Remotion 4.0.550's `captions` package.
+
+test "pages break where Remotion's do" {
+    let p = pages(five(), 1200.0)
+    assert p.len() == 2
+    assert p[0].text == "Using Remotion's TikTok" && p[0].start == 40.0 && p[0].len == 1220.0 && p[0].tokens.len() == 3 && p[0].tokens[1].text == " Remotion's"
+    assert p[1].text == "template, ok" && p[1].start == 1260.0 && p[1].len == 2940.0 && p[1].tokens[0].text == "template,"
+}
+
+test "SRT and VTT come out as Remotion writes them" {
+    let c = five()
+    assert write_srt([[c[0].clone(), c[1].clone()], [c[2].clone(), c[3].clone(), c[4].clone()]]) == "1\n00:00:00,040 --> 00:00:00,900\nUsing Remotion's\n\n2\n00:00:00,900 --> 00:00:04,200\n TikTok template, ok"
+    assert write_vtt([[c[0].clone(), c[1].clone()]]) == "WEBVTT\n\n00:00:00.040 --> 00:00:00.900\nUsing Remotion's\n"
+}
+
+test "SRT and VTT read back" {
+    let c = parse_srt("1\n00:00:00,000 --> 00:00:02,500\nWelcome\nto it\n\n2\n00:01:02,540 --> 00:01:05,340\nBye\n")?
+    assert c.len() == 2 && c[0].text == "Welcome\nto it" && c[0].endMs == 2500.0 && c[1].startMs == 62540.0 && c[1].endMs == 65340.0
+    let v = parse_srt("WEBVTT\n\n00:01.500 --> 00:02.000 align:start\nHi\n")?
+    assert v.len() == 1 && v[0].text == "Hi" && v[0].startMs == 1500.0 && v[0].endMs == 2000.0
+}
+
+test "caption JSON is Remotion's" {
+    let c = parse_captions("[{\"text\":\"Hi\",\"startMs\":10,\"endMs\":20,\"timestampMs\":null,\"confidence\":0.5}]")?
+    assert c[0].text == "Hi" && c[0].endMs == 20.0 && c[0].confidence == .Some(0.5)
+    let w = captions_from_words("{\"text\":\"Hi you\",\"words\":[{\"word\":\"Hi\",\"start\":0.5,\"end\":0.75},{\"word\":\"you\",\"start\":0.75,\"end\":1.0}]}")?
+    assert w.len() == 2 && w[1].text == " you" && w[1].startMs == 750.0
+}
+
+test "a pure tone lights one part of the spectrum" {
+    let s: Vec<f32> = []
+    for i in 0..48000u64 { let v = (std.f64.sin(2.0 * PI * 6000.0 * i.to_f64() / 48000.0)).to_f32(); s.push(v); s.push(v) }
+    let o = spectrum(s.view_of(), 15.0, 30.0, 16)
+    // 16 ranges of 1500 Hz each: 6000 Hz sits where the fourth ends and the fifth starts.
+    assert o[4] > 0.8 && o[0] < 0.01 && o[10] < 0.01
+}
+
+test "silence is found between two sounds" {
+    let s: Vec<f32> = []
+    for i in 0..96000u64 { let v: f32 = if i < 24000 || i >= 72000 { 0.5 } else { 0.0 }; s.push(v); s.push(v) }
+    let q = silences(s.view_of(), -40.0, 0.5)
+    assert q.len() == 1 && near(q[0].0, 0.5, 0.001) && near(q[0].1, 1.5, 0.001)
+}
+
+test "a sound that jumps becomes two takes, one that carries on stays whole" {
+    let h: Vec<Heard> = []
+    for n in 0..10u64 { h.push(Heard { n, path: "a", at: n.to_f64() / 30.0 + if n >= 6 { 3.0 } else { 0.0 }, volume: 1.0, rate: 1.0, filter: "" }) }
+    let t = takes(h, 1.0 / 30.0)
+    assert t.len() == 2 && t[0].volumes.len() == 6 && t[1].from == 6 && t[1].volumes.len() == 4
+}

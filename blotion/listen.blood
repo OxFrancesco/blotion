@@ -1,0 +1,117 @@
+namespace blotion
+
+/// A fast Fourier transform in place. The length is a power of two.
+fn fft(mut re: Vec<f64>, mut im: Vec<f64>) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n >> 1
+        while j & bit != 0 { j = j ^ bit; bit = bit >> 1 }
+        j = j | bit
+        if i < j { let a = re[i]; re[i] = re[j]; re[j] = a; let b = im[i]; im[i] = im[j]; im[j] = b }
+    }
+    let len: u64 = 2
+    while len <= n {
+        let (s, c) = std.f64.sin_cos(-2.0 * PI / len.to_f64())
+        let i: u64 = 0
+        while i < n {
+            let wr: f64 = 1.0
+            let wi: f64 = 0.0
+            for k in 0..len / 2 {
+                let a = i + k
+                let b = a + len / 2
+                let xr = re[b] * wr - im[b] * wi
+                let xi = re[b] * wi + im[b] * wr
+                re[b] = re[a] - xr; im[b] = im[a] - xi
+                re[a] += xr; im[a] += xi
+                let t = wr * c - wi * s
+                wi = wr * s + wi * c
+                wr = t
+            }
+            i += len
+        }
+        len = len * 2
+    }
+}
+
+/// How loud each of `n` pitch ranges is at a frame, low to high, averaged with the frames around it. `visualizeAudio`.
+/// `s` comes from `load_sound`. `n` is a power of two.
+pub fn spectrum(s: [f32], frame: f64, fps: f64, n: u64) -> Vec<f64> requires n > 1 && n & (n - 1) == 0 {
+    let o: Vec<f64> = Vec.filled<f64>(n, 0.0f64)
+    let size = std.num.max(n * 2, 2048)
+    for d in 0..3u64 {
+        let at = (frame + d.to_f64() - 1.0) * 48000.0 / fps - size.to_f64() / 2.0
+        let re: Vec<f64> = Vec.with_capacity<f64>(size)
+        let im: Vec<f64> = Vec.filled<f64>(size, 0.0f64)
+        for i in 0..size {
+            let p = at + i.to_f64()
+            let v: f64 = if p < 0.0 || p.to_u64() * 2 + 1 >= s.len { 0.0 } else { (s[p.to_u64() * 2] + s[p.to_u64() * 2 + 1]).to_f64() / 2.0 }
+            re.push(v * (0.5 - 0.5 * std.f64.cos(2.0 * PI * i.to_f64() / size.to_f64())))
+        }
+        fft(mut re, mut im)
+        let per = size / 2 / n
+        for k in 0..n {
+            let m: f64 = 0.0
+            for q in k * per..(k + 1) * per { m = std.num.max(m, std.f64.hypot(re[q], im[q])) }
+            o[k] += m * 4.0 / size.to_f64() / 3.0
+        }
+    }
+    for x in mut o { x = std.num.min(x, 1.0) }
+    o
+}
+
+/// The loudness of `n` equal stretches between two moments, the loudest being 1. `getWaveformPortion`.
+pub fn waveform(s: [f32], from: f64, seconds: f64, n: u64) -> Vec<f64> requires n > 0 {
+    let o: Vec<f64> = []
+    let most: f64 = 0.0
+    for i in 0..n {
+        let a = ((from + seconds * i.to_f64() / n.to_f64()) * 48000.0).to_u64()
+        let b = ((from + seconds * (i + 1).to_f64() / n.to_f64()) * 48000.0).to_u64()
+        let sum: f64 = 0.0
+        for k in a..std.num.max(b, a + 1) { if k * 2 < s.len { sum += std.f64.abs(s[k * 2].to_f64()) } }
+        let v = sum / std.num.max(b - a, 1).to_f64()
+        most = std.num.max(most, v)
+        o.push(v)
+    }
+    if most > 0.0 { for x in mut o { x = x / most } }
+    o
+}
+
+/// The wave itself around a frame, `n` points from -1 to 1. `visualizeAudioWaveform`.
+pub fn wave(s: [f32], frame: f64, fps: f64, window: f64, n: u64) -> Vec<f64> requires n > 0 {
+    let o: Vec<f64> = []
+    let at = (frame / fps - window / 2.0) * 48000.0
+    for i in 0..n { let p = at + window * 48000.0 * i.to_f64() / n.to_f64(); o.push(if p < 0.0 || p.to_u64() * 2 >= s.len { 0.0 } else { s[p.to_u64() * 2].to_f64() }) }
+    o
+}
+
+/// A smooth line through points. `createSmoothSvgPath`.
+pub fn smooth(p: Vec<(f64, f64)>) -> Path {
+    let o = Path.new()
+    let n = p.len()
+    if n == 0 { return o }
+    o.d.move_to(p[0].0, p[0].1)
+    for i in 1..n {
+        let a = p[if i > 1 { i - 2 } else { 0 }]
+        let b = p[i - 1]
+        let c = p[i]
+        let d = p[std.num.min(i + 1, n - 1)]
+        o.d.cubic_to(b.0 + (c.0 - a.0) / 6.0, b.1 + (c.1 - a.1) / 6.0, c.0 - (d.0 - b.0) / 6.0, c.1 - (d.1 - b.1) / 6.0, c.0, c.1)
+    }
+    o
+}
+
+/// Stretches quieter than `db` (such as -40) for at least `least` seconds, as from and to in seconds. `getSilentParts`.
+pub fn silences(s: [f32], db: f64, least: f64) -> Vec<(f64, f64)> {
+    let o: Vec<(f64, f64)> = []
+    let limit = std.f64.pow(10.0, db / 20.0)
+    let n = s.len / 2
+    let from: u64 = 0
+    for i in 0..n + 1 {
+        let quiet = i < n && std.f64.abs(s[i * 2].to_f64()) < limit && std.f64.abs(s[i * 2 + 1].to_f64()) < limit
+        if quiet { continue }
+        if (i - from).to_f64() / 48000.0 >= least { o.push((from.to_f64() / 48000.0, i.to_f64() / 48000.0)) }
+        from = i + 1
+    }
+    o
+}

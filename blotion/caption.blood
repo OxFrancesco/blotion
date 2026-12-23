@@ -1,0 +1,190 @@
+namespace blotion
+
+/// A word or phrase and when it's said, in milliseconds. Reads and writes the same JSON as Remotion's `Caption`.
+@derive(std.Json)
+pub struct Caption {
+    pub text: str
+    pub startMs: f64
+    pub endMs: f64
+    @std.Json(default: true) pub timestampMs: Option<f64>
+    @std.Json(default: true) pub confidence: Option<f64>
+}
+
+fn caption(text: str, a: f64, b: f64) -> Caption { Caption { text: text.clone(), startMs: a, endMs: b, timestampMs: .Some((a + b) / 2.0), confidence: .Some(1.0) } }
+
+/// A JSON list of captions.
+pub fn parse_captions(json: str) -> Vec<Caption> fails { Refused } { std.json.decode<Vec<Caption>>(json) catch { _ => fail Refused { why: "these captions don't have the shape Remotion's have" } } }
+
+@derive(std.Json)
+struct Said { @std.Json(default: true) word: Option<str>, @std.Json(default: true) text: Option<str>, start: f64, end: f64, @std.Json(default: true, rename: "type") kind: Option<str> }
+@derive(std.Json)
+struct Transcript { words: Vec<Said> }
+
+/// Word times from OpenAI's Whisper API (`verbose_json`, by word) or ElevenLabs, as captions. `openAiWhisperApiToCaptions` and `elevenLabsTranscriptToCaptions`.
+pub fn captions_from_words(json: str) -> Vec<Caption> fails { Refused } {
+    let t = std.json.decode<Transcript>(json) catch { _ => fail Refused { why: "this transcript has no word times" } }
+    let o: Vec<Caption> = []
+    for w in t.words {
+        if w.kind is .Some(k) { if k == "spacing" { continue } }
+        let s = ""
+        if w.word is .Some(x) { s = "${x.trim()}" } else if w.text is .Some(x) { s = "${x.trim()}" }
+        o.push(caption(if o.len() == 0 { s } else { " $s" }, w.start * 1000.0, w.end * 1000.0))
+    }
+    o
+}
+
+fn clock(ms: f64, dot: str) -> str {
+    let t = std.f64.floor(ms + 0.5).to_u64()
+    "${two(t / 3600000)}:${two(t / 60000 % 60)}:${two(t / 1000 % 60)}$dot${three(t % 1000)}"
+}
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn three(n: u64) -> str { if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" } }
+
+fn read_clock(s: str) -> f64 fails { Refused } {
+    let t: f64 = 0.0
+    for p in s.trim().replace(",", ".").split(":") { t = t * 60.0 + (std.num.parse_f64(p) catch { _ => fail Refused { why: "$s is not a time" } }) }
+    std.f64.round(t * 1000.0)
+}
+
+/// Subtitles in the SRT format, or VTT. `parseSrt` and `parseVtt`.
+pub fn parse_srt(text: str) -> Vec<Caption> fails { Refused } {
+    let o: Vec<Caption> = []
+    for block in text.replace("\r", "").split("\n\n") {
+        let said = ""
+        let when: Option<(f64, f64)> = .None
+        for l in block.split("\n") {
+            if when is .None {
+                if l.contains("-->") { let p = l.split("-->"); let end = p[1].trim().split(" "); when = .Some((read_clock(p[0])?, read_clock(end[0])?)) }
+            } else if l != "" { if said != "" { said.push("\n") }; said.push(l) }
+        }
+        if when is .Some(w) { o.push(caption(said, w.0, w.1)) }
+    }
+    o
+}
+
+fn joined(line: Vec<Caption>) -> str { let s = ""; for c in line { s.push(c.text) }; s }
+
+/// One subtitle for each group of captions. `serializeSrt`.
+pub fn write_srt(lines: Vec<Vec<Caption>>) -> str {
+    let o = ""
+    let n: u64 = 0
+    for l in lines {
+        if l.len() == 0 { continue }
+        n += 1
+        if n > 1 { o.push("\n\n") }
+        o.push("$n\n${clock(l[0].startMs, ",")} --> ${clock(l[l.len() - 1].endMs, ",")}\n${joined(l)}")
+    }
+    o
+}
+
+/// `serializeVtt`.
+pub fn write_vtt(lines: Vec<Vec<Caption>>) -> str {
+    let o = "WEBVTT\n"
+    for l in lines { if l.len() > 0 { o.push("\n${clock(l[0].startMs, ".")} --> ${clock(l[l.len() - 1].endMs, ".")}\n${joined(l)}\n") } }
+    o
+}
+
+@derive(std.Json)
+pub struct Token { pub text: str, pub from: f64, pub to: f64 }
+/// Words shown together, as on TikTok.
+@derive(std.Json)
+pub struct Page { pub text: str, pub start: f64, pub len: f64, pub tokens: Vec<Token> }
+
+/// `createTikTokStyleCaptions`: starts a new page at a word once the page has run for `within` milliseconds. Words need their space in front.
+pub fn pages(all: Vec<Caption>, within: f64) -> Vec<Page> {
+    let o: Vec<Page> = []
+    let end: f64 = 0.0
+    for c in all {
+        let last = o.len()
+        let fresh = last == 0 || c.text.starts_with(" ") && end - o[last - 1].start > within
+        if fresh {
+            if last > 0 { o[last - 1].len = c.startMs - o[last - 1].start }
+            let s = c.text.trim()
+            o.push(Page { text: s.clone(), start: c.startMs, len: c.endMs - c.startMs, tokens: [Token { text: s.clone(), from: c.startMs, to: c.endMs }] })
+        } else {
+            o[last - 1].text.push(c.text)
+            o[last - 1].tokens.push(Token { text: c.text.clone(), from: c.startMs, to: c.endMs })
+            o[last - 1].len = c.endMs - o[last - 1].start
+        }
+        end = c.endMs
+    }
+    o
+}
+
+/// How captions look. Sizes are in pixels.
+@derive(Copy)
+pub struct CaptionStyle {
+    pub font: Font
+    /// The middle of the captions, and how wide a line can be.
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    /// Line height as a multiple of the size.
+    pub line: f64 = 1.15
+    pub rgb: u32 = 0xffffff
+    /// The word being said.
+    pub active: u32 = 0xffffff
+    /// A box behind the word being said, unless it's 0.
+    pub plate: u32 = 0
+    pub outline: f64 = 0.0
+    pub outline_rgb: u32 = 0x000000
+    pub shadow: f64 = 0.0
+    /// How much a page grows as it appears, 0 for none.
+    pub pop: f64 = 0.0
+}
+
+struct SetWord { ink: Stamp, edge: Option<Stamp>, shade: Option<Stamp>, x: f64, y: f64, w: f64, from: f64, to: f64 }
+struct SetPage { from: f64, to: f64, words: Vec<SetWord>, h: f64 }
+
+/// Captions with every word already drawn.
+pub struct Captions { pages: Vec<SetPage>, style: CaptionStyle }
+
+/// Sets every page once. Words wrap to the width and lines are centred.
+pub fn Setter.captions(t: Setter, all: Vec<Page>, s: CaptionStyle) -> Captions needs { Native } fails { Refused } {
+    let o: Vec<SetPage> = []
+    let line = s.font.size * s.line
+    let gap = t.width(" ", s.font)?
+    for p in all {
+        let words: Vec<SetWord> = []
+        let x: f64 = 0.0
+        let y: f64 = 0.0
+        let row: u64 = 0
+        for k in p.tokens {
+            let text = k.text.trim()
+            if text == "" { continue }
+            let w = t.width(text, s.font)?
+            if x > 0.0 && x + gap + w > s.width { centre(mut words, row, x, s.x); row = words.len(); x = 0.0; y += line }
+            if x > 0.0 { x += gap }
+            // Whole pixels keep letters sharp, and nobody sees half a pixel of spacing.
+            let ink = t.set(text, s.font, line, 0.0)?
+            let edge: Option<Stamp> = if s.outline > 0.0 { .Some(t.letters(text, s.font, line)?.stroke(Pen { width: s.outline * 2.0 })) } else { .None }
+            let shade: Option<Stamp> = if s.shadow > 0.0 { .Some(if edge is .Some(e) { e.blur(s.shadow) } else { ink.blur(s.shadow) }) } else { .None }
+            words.push(SetWord { ink: move ink, edge: move edge, shade: move shade, x, y, w, from: k.from, to: k.to })
+            x += w
+        }
+        centre(mut words, row, x, s.x)
+        for w in mut words { w.y = std.f64.floor(w.y + s.y - (y + line) / 2.0 + 0.5) }
+        o.push(SetPage { from: p.start, to: p.start + p.len, words: move words, h: y + line })
+    }
+    Captions { pages: move o, style: s }
+}
+
+fn centre(mut words: Vec<SetWord>, from: u64, width: f64, x: f64) { for i in from..words.len() { words[i].x = std.f64.floor(words[i].x + x - width / 2.0 + 0.5) } }
+
+/// Shows the page that's being said at `ms`.
+pub fn Frame.captions(mut f: Frame, c: Captions, ms: f64) {
+    let s = c.style
+    for p in c.pages {
+        if ms < p.from || ms >= p.to { continue }
+        let k = if s.pop > 0.0 { 1.0 - s.pop * (1.0 - Spring { damping: 14.0, stiffness: 200.0 }.raw((ms - p.from) / 1000.0)) } else { 1.0 }
+        let look = if k > 0.999 && k < 1.001 { Look {} } else { Look { matrix: .Some(Matrix {}.scale(k, k).around(s.x, s.y)) } }
+        for w in p.words { if w.shade is .Some(d) { f.stamp(d, w.x, w.y + s.shadow * 0.5, ink(0), look) } }
+        for w in p.words {
+            if s.plate == 0 || ms < w.from || ms >= w.to { continue }
+            let pad = s.font.size * 0.16
+            f.rect(Place { x: w.x - pad, y: w.y, w: w.w + 2.0 * pad, h: s.font.size * s.line }, ink(s.plate), Look { radius: s.font.size * 0.18, matrix: look.matrix })
+        }
+        for w in p.words { if w.edge is .Some(e) { f.stamp(e, w.x, w.y, ink(s.outline_rgb), look) } }
+        for w in p.words { f.stamp(w.ink, w.x, w.y, ink(if ms >= w.from && ms < w.to { s.active } else { s.rgb }), look) }
+    }
+}

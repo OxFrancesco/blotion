@@ -1,49 +1,34 @@
 namespace titles
 
-const W: u64 = 1920
-const H: u64 = 1080
 const LINES: [str; 3] = ["Video from code", "Drawn in Blood", "On every core"]
 const BARS: [u32; 3] = [0xdc1f3a, 0x3a7bdc, 0xe8b840]
 
-fn out() -> motion.Ease { motion.Ease.Bezier { x1: 0.16, y1: 1.0, x2: 0.3, y2: 1.0 } }
-
-/// Three cards of two seconds each.
-fn reel() -> blotion.Reel { blotion.Reel { w: W, h: H, fps: 60, segments: [blotion.Segment { from: i * 120, to: i * 120 + 120, clip: .None } for i in 0..3u64] } }
+fn out() -> blotion.Ease { blotion.bezier(0.16, 1.0, 0.3, 1.0) }
 
 /// Frame `n`: a bar grows from the left, and the line rises out from behind it.
-fn draw(mut f: blotion.Frame, line: blotion.Stamp, n: u64) {
+fn draw(mut f: blotion.Frame, lines: Vec<blotion.Stamp>, n: u64) {
+    let card = n / 120
     let t = (n % 120).to_f64()
     let grow = blotion.track(t, [0.0, 40.0], [0.0, 1.0], out())
     let rise = blotion.track(t, [10.0, 50.0], [1.0, 0.0], out())
     f.clear(blotion.ink(0x111214))
-    f.rect(blotion.Box { x: 240, y: 640, w: (1440.0 * grow).to_u64(), h: 16 }, 8.0, blotion.ink(BARS[n / 120]), 1.0)
-    f.stamp(line, 240, 440, rise * line.h.to_f64(), blotion.ink(0xeeeff1))
+    f.rect(blotion.Place { x: 240.0, y: 640.0, w: 1440.0 * grow, h: 16.0 }, blotion.ink(BARS[card]), blotion.Look { radius: 8.0 })
+    f.stamp(lines[card], 240.0, 440.0 + rise * 200.0, blotion.ink(0xeeeff1), blotion.Look { inside: .Some(blotion.place(200, 440, 1600, 196)) })
 }
 
-struct Usage { why: str }
-
-fn run() needs { ui.WindowHost, std.sys.Env, std.sys.Stdio } fails { Usage, blotion.Refused, blotion.NoType, std.sys.IoError, std.Malformed, std.Overflow } {
-    let a = std.os.args()
-    let r = reel()
-    if a.len() == 2 && a[0] == "info" { std.sys.Stdio.write_out(r.describe())?; return }
-    if a.len() != 4 || a[0] != "draw" { fail Usage { why: "usage: titles info FONT | titles draw FROM TO FONT" } }
-    let from = std.num.parse_u64(a[1])?
-    let to = std.num.parse_u64(a[2])?
-    if from >= 360 { fail Usage { why: "there are 360 frames" } }
-    let type = blotion.Setter.open(1600, 240)?
-    type.font(0, a[3])?
-    let line = type.set(LINES[from / 120], 200, 0.0, blotion.Font { slot: 0, size: 150.0, tracking: -3.0 })?
-    type.close()
-    r.pump(from, to) { mut f, _, n, mut _s => draw(mut f, line, n) }?
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    if c.args.len() != 1 { fail blotion.Refused { why: "usage: titles render OUT.mp4 -- FONT.ttf" } }
+    let type = blotion.Setter.new()
+    let bold = type.font(c.args[0])?
+    let lines = [type.set(s, blotion.Font { slot: bold, size: 150.0, tracking: -3.0 }, 200.0, 0.0)? for s in LINES]
+    let j = c.start(blotion.Video { w: 1920, h: 1080, fps: 60, frames: 360 })?
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) { draw(mut f, lines, n) }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    provide { ui.WindowHost } {
-        try { run()?; 0 } catch {
-            Usage { why } => { std.sys.Stdio.eprintln(why); 2 }
-            blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 2 }
-            blotion.NoType { why } => { std.sys.Stdio.eprintln(why); 3 }
-            _ => { std.sys.Stdio.eprintln("input or output failed"); 4 }
-        }
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } }
     }
 }

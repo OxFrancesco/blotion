@@ -1,0 +1,74 @@
+namespace blotion
+
+/// The live preview: a page on this computer that asks for frames as you scrub or play. Remotion's Studio, without the editing.
+struct Desk { asked: Option<u64>, sound: Vec<u8>, ready: bool }
+
+const PAGE: str = r#"<!doctype html><meta charset=utf-8><title>Blotion</title><style>
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;background:#111214;color:#eeeff1;font:14px system-ui,sans-serif}
+main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:16px}canvas{max-width:100%;max-height:100%;background:repeating-conic-gradient(#222 0 25%,#2c2c2e 0 50%) 0 0/20px 20px}
+footer{display:flex;gap:14px;align-items:center;padding:12px 16px;background:#1a1b1e}button{background:#eeeff1;color:#111214;border:0;border-radius:6px;padding:7px 0;width:70px;font:inherit}input{flex:1;accent-color:#eeeff1}output{font-variant-numeric:tabular-nums;min-width:150px;text-align:right}</style>
+<main><canvas></canvas></main><footer><button>Play</button><input type=range min=0 value=0 aria-label=Frame><output></output></footer><script>
+const c=document.querySelector('canvas'),x=c.getContext('2d'),b=document.querySelector('button'),r=document.querySelector('input'),o=document.querySelector('output');
+let v,at=0,busy=0,next=null,play=0,t0=0,f0=0,a=null;
+const label=()=>{r.value=at;o.textContent=at+' / '+(v.frames-1)+'   '+(at/v.fps).toFixed(2)+' s';location.replace('#'+at)};
+async function show(n){n=Math.max(0,Math.min(v.frames-1,n));at=n;label();if(busy){next=n;return}busy=1;try{const p=await createImageBitmap(await(await fetch('/frame/'+n)).blob());c.width=p.width;c.height=p.height;x.drawImage(p,0,0)}catch{}busy=0;if(next!==null){const m=next;next=null;show(m)}}
+function stop(){play=0;b.textContent='Play';a&&a.pause()}
+function go(){play=1;b.textContent='Pause';if(at>=v.frames-1)at=0;t0=performance.now();f0=at;if(a){a.currentTime=at/v.fps;a.play()}tick()}
+function tick(){if(!play)return;const n=a&&!a.ended?Math.floor(a.currentTime*v.fps):f0+Math.floor((performance.now()-t0)/1000*v.fps);if(n>=v.frames-1){show(v.frames-1);return stop()}if(n!==at&&!busy)show(n);requestAnimationFrame(tick)}
+b.onclick=()=>play?stop():go();r.oninput=()=>{stop();show(+r.value)};
+onkeydown=e=>{if(e.code==='Space'){e.preventDefault();play?stop():go()}const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d){e.preventDefault();stop();show(at+d*(e.shiftKey?v.fps:1))}if(e.key==='Home')show(0);if(e.key==='End')show(v.frames-1)};
+async function look(){try{const n=await(await fetch('/info')).json();if(v&&n.born!==v.born)location.reload();return n}catch{}}
+(async()=>{v=await look();r.max=v.frames-1;document.title=v.name;show(+location.hash.slice(1)||0);if(v.sound)a=new Audio(URL.createObjectURL(await(await fetch('/sound.wav')).blob()));setInterval(look,1000)})();
+</script>"#
+
+fn Job.serve(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio } fails { Refused } {
+    if !j.desk.ready {
+        // The dry run first: it finds the sound.
+        if j.going { j.take_notes(mut f); j.n += 1 }
+        j.going = true
+        if j.n < j.last { f.mark = 0; return .Some(j.n) }
+        j.desk.sound = if j.cli.muted { [] } else { wav(mix_sounds(j.sounds, j.cli.audio, j.count(), 1, j.video.fps.to_f64())?) }
+        j.desk.ready = true
+        f.plan = false
+        if Native.serve(j.cli.port.to_u32()) < 0 { fail refused() }
+        std.sys.Stdio.write_out("Preview at http://localhost:${j.cli.port}\n") catch { _ => () }
+    }
+    if j.desk.asked is .Some(_) {
+        let mem: Vec<u8> = Vec.filled<u8>(f.w * f.h * 3 + 65536, 0u8)
+        let none: Vec<u8> = []
+        let kind: str = if f.alpha.len() > 0 { "png" } else { "jpeg" }
+        let k = std.bytes.of_str(kind)
+        let px: Vec<u8> = if f.alpha.len() > 0 { f.whole() } else { [] }
+        let cap = mem.len()
+        let n = Native.still(none.view_of(), k.view_of(), if px.len() > 0 { px.view_of() } else { f.px.view_of() }, f.alpha.view_of(), f.w.to_i32(), f.h.to_i32(), j.cli.quality.to_i32(), mut mem.items.slice_mut(0, cap))
+        if n < 0 { say("", refused().why) } else { let m = std.bytes.of_str("image/$kind"); Native.reply(m.view_of(), mem.view_of()[0..n.to_u64()]) }
+        j.desk.asked = .None
+    }
+    loop {
+        let b: Vec<u8> = Vec.filled<u8>(512, 0u8)
+        let n = Native.request(mut b.items.slice_mut(0, 512))
+        if n < 0 { fail refused() }
+        let path = std.text.from_utf8_lossy(b.view_of()[0..n.to_u64()])
+        if path == "/" { say("text/html", PAGE); continue }
+        if path == "/info" { say("application/json", "{\"name\":\"${j.video.name}\",\"frames\":${j.video.frames},\"fps\":${j.video.fps},\"sound\":${j.desk.sound.len() > 0},\"born\":${Native.me()}}"); continue }
+        if path == "/sound.wav" { let m = std.bytes.of_str("audio/wav"); Native.reply(m.view_of(), j.desk.sound.view_of()); continue }
+        if path.starts_with("/frame/") {
+            let q = std.num.parse_u64(path[7..path.len()]) catch { _ => j.video.frames }
+            if q < j.video.frames { j.desk.asked = .Some(q); f.start_over(); return .Some(q) }
+        }
+        say("", "nothing here")
+    }
+}
+
+fn say(kind: str, body: str) needs { Native } { let k = std.bytes.of_str(kind); let b = std.bytes.of_str(body); Native.reply(k.view_of(), b.view_of()) }
+
+/// Samples as a 16-bit WAV file.
+fn wav(s: Vec<f32>) -> Vec<u8> {
+    if s.len() == 0 { return [] }
+    let o = std.bytes.Bytes.with_capacity(s.len() * 2 + 44)
+    let n = (s.len() * 2).to_u32()
+    o.push_str("RIFF"); o.push_u32_le(n + 36); o.push_str("WAVEfmt "); o.push_u32_le(16); o.push_u16_le(1); o.push_u16_le(2)
+    o.push_u32_le(48000); o.push_u32_le(192000); o.push_u16_le(4); o.push_u16_le(16); o.push_str("data"); o.push_u32_le(n)
+    for x in s { let v: f32 = if x > 1.0 { 1.0 } else if x < -1.0 { -1.0 } else { x }; o.push_u16_le((v * 32767.0).to_i32().to_u16()) }
+    std.bytes.Bytes.into_vec(move o)
+}

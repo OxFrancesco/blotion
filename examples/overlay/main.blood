@@ -1,0 +1,38 @@
+namespace overlay
+
+/// What `--props` can change.
+@derive(std.Json)
+struct Props { @std.Json(default: true) name: Option<str>, @std.Json(default: true) job: Option<str>, @std.Json(default: true) seconds: Option<f64> }
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused, std.json.Bad } {
+    let c = blotion.cli()?
+    if c.args.len() != 1 { fail blotion.Refused { why: "usage: overlay render OUT.webm --transparent -- FONT.ttf" } }
+    let p = std.json.decode<Props>(c.props)?
+    let type = blotion.Setter.new()
+    let bold = type.font(c.args[0])?
+    let name = type.set(p.name ?? "Ada Lovelace", blotion.Font { slot: bold, size: 54.0 }, 70.0, 0.0)?
+    let job = type.set(p.job ?? "Wrote the first program", blotion.Font { slot: bold, size: 30.0 }, 44.0, 0.0)?
+    let wide = std.num.max(name.w, job.w).to_f64() + 40.0
+    // The length can follow the props, as with Remotion's calculateMetadata.
+    let frames = ((p.seconds ?? 3.0) * 30.0).to_u64()
+    let j = c.start(blotion.Video { w: 1280, h: 720, fps: 30, frames, name: "overlay" })?
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) {
+        let t = n.to_f64()
+        let show = blotion.track(t, [0.0, 16.0, frames.to_f64() - 12.0, frames.to_f64()], [0.0, 1.0, 1.0, 0.0], blotion.ease(.Cubic).in_out())
+        let box = blotion.Place { x: 60.0, y: 540.0, w: wide * show, h: 130.0 }
+        f.rect(box, blotion.ink(0x111214), blotion.Look { opacity: 0.85, radius: 14.0 })
+        f.rect(blotion.Place { x: 60.0, y: 540.0, w: 8.0 * show, h: 130.0 }, blotion.ink(0xe8b840), blotion.Look {})
+        f.stamp(name, 92.0, 548.0, blotion.ink(0xffffff), blotion.Look { inside: .Some(box) })
+        f.stamp(job, 92.0, 612.0, blotion.ink(0x9a9ca3), blotion.Look { inside: .Some(box) })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch {
+            blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 }
+            _ => { std.sys.Stdio.eprintln("the props are not what this video expects"); 1 }
+        }
+    }
+}

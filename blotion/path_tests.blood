@@ -1,0 +1,75 @@
+namespace blotion
+
+// Expected values were recorded from Remotion 4.0.550's `paths` and `shapes` packages.
+
+const D: str = "M 0 0 L 100 0 L 100 100 C 100 200 50 200 0 100 Q -50 50 0 0 Z"
+
+test "lengths, points and directions along a path" {
+    let p = Path.parse(D)
+    assert near(p.length(), 508.769843, 0.05)
+    assert near(Path.parse("M 10 10 h 40 a 20 20 0 0 1 20 20 v 30 z").length(), 179.518387, 0.05)
+    let a = p.along(300.0)
+    assert near(a.x, 57.574626, 0.1) && near(a.y, 172.358555, 0.1)
+    assert near(a.dx, -0.912096, 0.02) && near(a.dy, -0.409977, 0.03)
+    let b = p.along(150.0)
+    assert near(b.x, 100.0, 1.0e-6) && near(b.y, 50.0, 1.0e-6) && near(b.dy, 1.0, 1.0e-6)
+}
+
+test "the box around curves is tight" {
+    let b = Path.parse(D).bounds()
+    assert near(b.x, -25.0, 0.01) && near(b.y, 0.0, 0.01) && near(b.w, 125.0, 0.02) && near(b.h, 175.0, 0.05)
+}
+
+test "moving, scaling, cutting and turning paths round" {
+    assert Path.parse("M 10 10 L 20 30").reset().to_d() == "M 0 0 L 10 20"
+    assert Path.parse("M 10 10 L 20 30").scale(2.0, 3.0).to_d() == "M 10 10 L 30 70"
+    assert Path.parse("M 10 10 L 20 30").move_by(5.0, -5.0).to_d() == "M 15 5 L 25 25"
+    assert Path.parse("M 0 0 L 100 0 L 100 50").reverse().to_d() == "M 100 50 L 100 0 L 0 0"
+    assert Path.parse("M 0 0 L 100 0 L 100 50").part(0.0, 120.0).to_d() == "M 0 0 L 100 0 L 100 20"
+    assert Path.parse("M 0 0 L 100 0").evolve(0.4).to_d() == "M 0 0 L 40 0"
+    assert Path.parse("M 0 0 L 100 0").blend(Path.parse("M 0 100 L 100 200"), 0.5).to_d() == "M 0 50 L 100 100"
+    let s = Path.parse("M 0 0 L 10 0 M 20 20 L 30 30").pieces()
+    assert s.len() == 2 && s[1].to_d() == "M 20 20 L 30 30"
+    assert Path.parse("M 0 0 L 10 0").dash(3.0, 2.0, 0.0).to_d() == "M 0 0 L 3 0 M 5 0 L 8 0"
+}
+
+fn size(p: Path, w: f64, h: f64) -> bool { let b = p.bounds(); near(b.w, w, 0.05) && near(b.h, h, 0.05) && near(b.x, 0.0, 0.05) && near(b.y, 0.0, 0.05) }
+
+test "shapes are as large as Remotion's" {
+    assert size(rect_path(100.0, 50.0, 10.0), 100.0, 50.0)
+    assert size(circle(50.0), 100.0, 100.0)
+    assert size(ellipse(50.0, 30.0), 100.0, 60.0)
+    assert size(triangle(100.0, .Right, 0.0), 86.602540, 100.0)
+    assert size(star(5, 50.0, 100.0), 190.211303, 180.901699)
+    assert size(polygon(6, 50.0), 86.602540, 100.0)
+    assert size(heart(100.0), 110.0, 100.0)
+    assert size(arrow(200.0, 100.0, 60.0, 40.0, .Right), 200.0, 100.0)
+    assert size(callout(200.0, 100.0, 30.0, 40.0, 0.0, .Down), 200.0, 130.0)
+    assert size(spark(100.0, 100.0), 100.0, 100.0)
+    assert triangle(100.0, .Right, 0.0).to_d() == "M 0 0 L 0 100 L 86.60254 50 Z"
+    assert arrow(200.0, 100.0, 60.0, 40.0, .Right).to_d() == "M 0 30 L 140 30 L 140 0 L 200 50 L 140 100 L 140 70 L 0 70 Z"
+}
+
+test "a pie ends where Remotion's does" {
+    let a = pie(50.0, 0.3, 0.0, false, false)
+    let e = a.along(a.length())
+    assert near(e.x, 97.55283, 0.05) && near(e.y, 65.45085, 0.05)
+    let b = pie(50.0, 0.7, 0.0, false, true)
+    let g = b.along(b.length())
+    assert near(g.x, 97.55283, 0.05) && near(g.y, 65.45085, 0.05)
+}
+
+fn area(s: Stamp) -> f64 { let t: u64 = 0; for m in s.mask { t += m.to_u64() }; t.to_f64() / 255.0 }
+
+test "a filled circle and a stroked line cover what they should" {
+    assert near(area(circle(50.0).fill()), 7853.98, 40.0)
+    assert near(area(Path.parse("M 10 10 L 110 10").stroke(Pen { width: 8.0, round: false })), 800.0, 8.0)
+    assert near(area(Path.parse("M 10 10 L 110 10").stroke(Pen { width: 8.0 })), 850.3, 8.0)
+}
+
+test "a box around text hugs each line" {
+    let b = text_box([100.0, 200.0], 40.0, 10.0, 8.0, 0.5)
+    assert size(b, 220.0, 80.0)
+    let near_same = text_box([196.0, 200.0], 40.0, 10.0, 8.0, 0.5)
+    assert near(area(near_same.fill()), 220.0 * 80.0 - (4.0 - PI) * 64.0, 12.0)
+}

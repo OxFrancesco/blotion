@@ -1,0 +1,191 @@
+namespace blotion
+
+fn plain(w: u64, h: u64, rgb: u32) -> Frame { let f = Frame.new(w, h); f.clear(ink(rgb)); f }
+fn close_to(f: Frame, x: u64, y: u64, rgb: u32, by: i32) -> bool {
+    let c = ink(rgb)
+    let a = f.px[y * f.w + x].to_i32() - c.y.to_i32()
+    let q = f.w * f.h + y / 2 * f.w / 2 + x / 2
+    let b = f.px[q].to_i32() - c.u.to_i32()
+    let d = f.px[q + f.w * f.h / 4].to_i32() - c.v.to_i32()
+    std.i32.abs(a) <= by && std.i32.abs(b) <= by && std.i32.abs(d) <= by
+}
+
+test "a group fades as one, without showing where its parts overlap" {
+    let f = plain(32, 32, 0x000000)
+    let g = f.open()
+    g.rect(place(0, 0, 20, 32), ink(0xffffff), Look {})
+    g.rect(place(10, 0, 22, 32), ink(0xffffff), Look {})
+    f.close(move g, Look { opacity: 0.5 })
+    assert f.px[16 * 32 + 4] == f.px[16 * 32 + 15] && f.px[16 * 32 + 4] > 120 && f.px[16 * 32 + 4] < 130
+}
+
+test "blur keeps a flat colour and spreads an edge evenly" {
+    let f = plain(64, 64, 0x3a7bdc)
+    f.blur(5.0)
+    assert close_to(f, 0, 0, 0x3a7bdc, 1) && close_to(f, 33, 40, 0x3a7bdc, 1)
+    let g = plain(128, 64, 0x000000)
+    g.rect(place(64, 0, 64, 64), ink(0xffffff), Look {})
+    g.blur(4.0)
+    // A Gaussian edge is half way at the edge and 16 % one sigma before it.
+    let at = 32u64 * 128
+    let mid = (g.px[at + 63].to_i32() + g.px[at + 64].to_i32()) / 2
+    assert std.i32.abs(mid - 125) <= 3
+    assert std.i32.abs(g.px[at + 60].to_i32() - (16 + 42)) <= 9
+    assert g.px[at + 40] == 16 && g.px[at + 90] == 235
+}
+
+test "wide blurs, done small, match the slow way" {
+    let a = plain(256, 256, 0x000000)
+    a.rect(place(64, 64, 128, 128), ink(0xffffff), Look {})
+    let slow: Vec<u8> = a.px.view_of()[0..65536].to_vec()
+    soften(mut slow.items.slice_mut(0, 65536), 256, 256, 20.0, .Same)
+    a.blur(20.0)
+    let worst: i32 = 0
+    for i in 0..65536u64 { worst = std.num.max(worst, std.i32.abs(a.px[i].to_i32() - slow[i].to_i32())) }
+    assert worst <= 5
+}
+
+test "frost blurs its box and nothing else" {
+    let f = plain(128, 128, 0x000000)
+    for i in 0..16u64 { f.rect(place(i * 8, 0, 4, 128), ink(0xffffff), Look {}) }
+    let before: Vec<u8> = f.px.clone()
+    f.frost(place(32, 32, 64, 64), 8.0, 0.0)
+    assert f.px[10 * 128 + 10] == before[10 * 128 + 10] && f.px[100 * 128 + 64] == before[100 * 128 + 64]
+    assert std.i32.abs(f.px[64 * 128 + 64].to_i32() - 125) < 12
+}
+
+test "filters give the colours a browser gives" {
+    let f = plain(16, 16, 0x3a7bdc)
+    f.tone(Tone {}.brightness(0.5), .None)
+    assert close_to(f, 4, 4, 0x1d3e6e, 2)
+    let g = plain(16, 16, 0x3a7bdc)
+    g.tone(Tone {}.grayscale(1.0), .None)
+    assert close_to(g, 4, 4, 0x747474, 2)
+    let h = plain(16, 16, 0x3a7bdc)
+    h.tone(Tone {}.invert(1.0), .None)
+    assert close_to(h, 4, 4, 0xc58423, 2)
+    let i = plain(16, 16, 0x3a7bdc)
+    i.tone(Tone {}.contrast(0.5), .Some(place(0, 0, 8, 16)))
+    assert close_to(i, 2, 4, 0x5d7dae, 2) && close_to(i, 12, 4, 0x3a7bdc, 1)
+}
+
+fn blended(b: Blend) -> Frame { let f = plain(16, 16, 0x3a7bdc); f.rect(place(0, 0, 16, 16), ink(0xe8b840), Look { blend: b }); f }
+
+test "blend modes give the colours a browser gives" {
+    assert close_to(blended(.Multiply), 5, 5, 0x355937, 3)
+    assert close_to(blended(.Screen), 5, 5, 0xeddae5, 3)
+    assert close_to(blended(.Overlay), 5, 5, 0x6ab1cb, 4)
+    assert close_to(blended(.Difference), 5, 5, 0xae3d9c, 3)
+    assert close_to(blended(.PlusLighter), 5, 5, 0xffffff, 3)
+}
+
+test "a mask keeps only what it covers" {
+    let f = plain(32, 32, 0x000000)
+    let g = f.open()
+    g.rect(place(0, 0, 32, 32), ink(0xffffff), Look {})
+    g.mask(circle(8.0).fill(), 8.0, 8.0)
+    f.close(move g, Look {})
+    assert f.px[16 * 32 + 16] == 235 && f.px[2 * 32 + 2] == 16 && f.px[9 * 32 + 9] == 16
+}
+
+test "gradients run from their first colour to their last" {
+    let f = plain(64, 64, 0x000000)
+    f.picture(linear_gradient(64, 64, 90.0, [Stop { at: 0.0, rgb: 0xff0000 }, Stop { at: 1.0, rgb: 0x0000ff }]), place(0, 0, 64, 64), Look {})
+    assert close_to(f, 0, 32, 0xfd0002, 4) && close_to(f, 63, 32, 0x0200fd, 4) && close_to(f, 32, 10, 0x7f0080, 4)
+    let g = plain(64, 64, 0x00ff00)
+    g.picture(linear_gradient(64, 64, 180.0, [Stop { at: 0.0, rgb: 0, alpha: 0.0 }, Stop { at: 1.0, rgb: 0 }]), place(0, 0, 64, 64), Look {})
+    assert g.px[32] > 170 && g.px[63 * 64 + 32] < 20
+}
+
+test "transitions start with the old scene and end with the new one" {
+    let all: Vec<Transition> = [.Fade, .Slide(.Left), .Wipe(.Right), .Wipe(.TopLeft), .Flip(.Left), .ClockWipe, .Iris, .Cube(.Left), .Dissolve, .Crosswarp, .Ripple, .LinearBlur, .ZoomBlur, .ZoomInOut, .PushCut, .BlurSlide(.Top), .Swap, .CrossZoom, .DreamyZoom, .BookFlip, .FilmBurn]
+    let wrong: Vec<f64> = []
+    for t in all {
+        for end in 0..2u64 {
+            let f = plain(64, 64, 0xdc1f3a)
+            let g = f.open_solid()
+            g.clear(ink(0x3a7bdc))
+            f.transition(move g, t, end.to_f64())
+            let want: u32 = if end == 0 { 0xdc1f3a } else { 0x3a7bdc }
+            if !close_to(f, 32, 32, want, 3) || !close_to(f, 6, 40, want, 3) { wrong.push(t.tag().0 + end.to_f64() / 10.0) }
+        }
+    }
+    assert std.text.show(wrong) == "[]"
+}
+
+test "halfway through, a wipe and a slide show both scenes" {
+    let f = plain(64, 64, 0xdc1f3a)
+    let g = f.open_solid()
+    g.clear(ink(0x3a7bdc))
+    f.transition(move g, .Wipe(.Left), 0.5)
+    assert close_to(f, 10, 32, 0x3a7bdc, 1) && close_to(f, 50, 32, 0xdc1f3a, 1)
+    let h = plain(64, 64, 0xdc1f3a)
+    let i = h.open_solid()
+    i.clear(ink(0x3a7bdc))
+    h.transition(move i, .Slide(.Bottom), 0.25)
+    assert close_to(h, 32, 60, 0x3a7bdc, 1) && close_to(h, 32, 20, 0xdc1f3a, 1)
+}
+
+test "bending by nothing changes nothing, and a mirror repeats the left half" {
+    let f = plain(64, 64, 0x000000)
+    f.rect(place(8, 8, 16, 48), ink(0xe8b840), Look {})
+    let before = f.px.clone()
+    f.bend([0.0]) { x, y => (x, y) }
+    for i in 0..before.len() { assert f.px[i] == before[i] }
+    f.mirror(false)
+    assert close_to(f, 47, 30, 0xe8b840, 2) && close_to(f, 16, 30, 0xe8b840, 2) && close_to(f, 32, 30, 0x000000, 2)
+}
+
+test "a green screen goes and what stands before it stays" {
+    let f = plain(64, 64, 0x3a7bdc)
+    let g = f.open()
+    g.rect(place(0, 0, 64, 64), ink(0x00c040), Look {})
+    g.rect(place(16, 16, 32, 32), ink(0xdc1f3a), Look {})
+    g.key(0x00c040, 0.1, 0.3)
+    f.close(move g, Look {})
+    assert close_to(f, 4, 4, 0x3a7bdc, 3) && close_to(f, 32, 32, 0xdc1f3a, 12)
+}
+
+test "colour tables and curves" {
+    let l = Lut.parse("TITLE \"swap\"\nLUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n")?
+    let f = plain(16, 16, 0xdc1f3a)
+    f.lut(l, 1.0)
+    assert close_to(f, 4, 4, 0x3a1fdc, 3)
+    let g = plain(16, 16, 0x404040)
+    g.lut(curve { x => 1.0 - x }, 1.0)
+    assert close_to(g, 4, 4, 0xbfbfbf, 2)
+    let h = plain(16, 16, 0xffffff)
+    h.duotone(0x111214, 0xe8b840)
+    assert close_to(h, 4, 4, 0xe8b840, 2)
+}
+
+test "pixelate and vignette" {
+    let f = plain(64, 64, 0x000000)
+    f.rect(place(0, 0, 4, 64), ink(0xffffff), Look {})
+    f.pixelate(8)
+    assert std.i32.abs(f.px[30 * 64 + 1].to_i32() - 125) <= 1 && f.px[30 * 64 + 6] == f.px[30 * 64 + 1] && f.px[30 * 64 + 9] == 16
+    let g = plain(64, 64, 0xffffff)
+    g.vignette(0.8, 0.4)
+    assert g.px[32 * 64 + 32] == 235 && g.px[0] < 90
+}
+
+test "motion blur averages the moments it saw" {
+    let f = plain(16, 16, 0x000000)
+    let e = f.expose()
+    e.add(f)
+    f.clear(ink(0xffffff))
+    e.add(f)
+    e.develop(mut f)
+    assert std.i32.abs(f.px[0].to_i32() - 126) <= 1
+}
+
+test "a tilted card is larger on the near side" {
+    let m = Matrix {}.tilt(0.0, 40.0, 500.0)
+    let (_, near_side) = m.at(-100.0, 50.0)
+    let (_, far_side) = m.at(100.0, 50.0)
+    assert near_side != far_side
+    let b = m.back() ?? Matrix {}
+    let (x, y) = m.at(30.0, -20.0)
+    let (u, v) = b.at(x, y)
+    assert near(u, 30.0, 1.0e-6) && near(v, -20.0, 1.0e-6)
+}

@@ -1,0 +1,324 @@
+namespace blotion
+
+// Effects on everything drawn so far. To treat one element only, draw it on a frame from `open`, apply the effect there and `close` it.
+
+/// Moves pixels: `f` gets a place on the frame, from 0 to 1 both ways, and says where to read it from.
+/// `depends` holds the numbers `f` uses, so repeated frames can be recognised.
+pub fn Frame.bend(mut f: Frame, depends: [f64], how: (f64, f64) -> (f64, f64)) {
+    if f.noted(20, depends) { return }
+    let from = f.px.clone()
+    let al = f.alpha.clone()
+    let w = f.w
+    let h = f.h
+    let n = w * h
+    for row in 0..h / 2 {
+        for col in 0..w / 2 {
+            let (u, v) = how((col.to_f64() * 2.0 + 1.0) / w.to_f64(), (row.to_f64() * 2.0 + 1.0) / h.to_f64())
+            let sx = (u * w.to_f64() - 1.0).to_f32()
+            let sy = (v * h.to_f64() - 1.0).to_f32()
+            for q in 0..2u64 {
+                let o = n + q * n / 4
+                f.px[o + row * w / 2 + col] = byte(peek(from.view_of()[o..o + n / 4], w / 2, h / 2, sx / 2.0, sy / 2.0))
+            }
+            for q in 0..4u64 {
+                let i = (row * 2 + (q >> 1)) * w + col * 2 + (q & 1)
+                let x = sx + (q & 1).to_f32()
+                let y = sy + (q >> 1).to_f32()
+                f.px[i] = byte(peek(from.view_of()[0..n], w, h, x, y))
+                if al.len() > 0 { f.alpha[i] = byte(peek(al.view_of(), w, h, x, y)) }
+            }
+        }
+    }
+}
+
+/// `wave`: rows sway by `far` parts of the width, `count` waves down the frame, moved on by `shift` turns.
+pub fn Frame.sway(mut f: Frame, far: f64, count: f64, shift: f64) { f.bend([1.0, far, count, shift]) { x, y => (x + far * std.f64.sin((y * count + shift) * 2.0 * PI), y) } }
+/// `barrel-distortion` above 0, a pinch below.
+pub fn Frame.barrel(mut f: Frame, k: f64) { f.bend([2.0, k]) { x, y => { let dx = x - 0.5; let dy = y - 0.5; let r = (1.0 + k * (dx * dx + dy * dy) * 4.0) / (1.0 + k); (0.5 + dx * r, 0.5 + dy * r) } } }
+/// `mirror`: the left half again on the right, or the top half below.
+pub fn Frame.mirror(mut f: Frame, down: bool) { f.bend([3.0, if down { 1.0 } else { 0.0 }]) { x, y => if down { (x, if y > 0.5 { 1.0 - y } else { y }) } else { (if x > 0.5 { 1.0 - x } else { x }, y) } } }
+/// `tile`: the frame `across` times beside and `down` times below itself.
+pub fn Frame.tile(mut f: Frame, across: f64, down: f64) { f.bend([4.0, across, down]) { x, y => { let u = x * across; let v = y * down; (u - std.f64.floor(u), v - std.f64.floor(v)) } } }
+/// `turbulent-displace`: pushes pixels about by smooth noise, up to `far` parts of the frame.
+pub fn Frame.churn(mut f: Frame, far: f64, size: f64, time: f64, seed: u32) { f.bend([5.0, far, size, time, seed.to_f64()]) { x, y => (x + far * wander(seed, x / size, y / size, time), y + far * wander(seed + 7, x / size, y / size, time)) } }
+
+/// `pixelate`: squares of `size` pixels, an even number.
+pub fn Frame.pixelate(mut f: Frame, size: u64) {
+    if f.noted(21, [size.to_f64()]) || size < 2 { return }
+    let s = size / 2 * 2
+    let n = f.w * f.h
+    let w = f.w
+    let h = f.h
+    blocks(mut f.px.items.slice_mut(0, n), w, h, s)
+    blocks(mut f.px.items.slice_mut(n, n * 5 / 4), w / 2, h / 2, s / 2)
+    blocks(mut f.px.items.slice_mut(n * 5 / 4, n * 3 / 2), w / 2, h / 2, s / 2)
+    if f.alpha.len() > 0 { blocks(mut f.alpha.items.slice_mut(0, n), w, h, s) }
+}
+fn blocks(mut p: [u8], w: u64, h: u64, s: u64) {
+    let y: u64 = 0
+    while y < h {
+        let y1 = std.num.min(y + s, h)
+        let x: u64 = 0
+        while x < w {
+            let x1 = std.num.min(x + s, w)
+            let sum: u64 = 0
+            for j in y..y1 { for i in x..x1 { sum += p[j * w + i].to_u64() } }
+            let v = (sum / ((y1 - y) * (x1 - x))).to_u8()
+            for j in y..y1 { fill(mut p[j * w + x..j * w + x1], v) }
+            x = x1
+        }
+        y = y1
+    }
+}
+
+/// Changes every pixel's red, green and blue, two by two. `how` gets the colour and the place, from 0 to 1.
+fn Frame.recolour(mut f: Frame, how: (Rgb, f64, f64) -> Rgb) {
+    let w = f.w
+    let n = w * f.h
+    for row in 0..f.h / 2 {
+        for col in 0..w / 2 {
+            let c = n + row * w / 2 + col
+            let u = f.px[c].to_f32()
+            let v = f.px[c + n / 4].to_f32()
+            let tu: f32 = 0.0
+            let tv: f32 = 0.0
+            for q in 0..4u64 {
+                let x = col * 2 + (q & 1)
+                let y = row * 2 + (q >> 1)
+                let i = y * w + x
+                let a: f32 = if f.alpha.len() > 0 { f.alpha[i].to_f32() / 255.0 } else { 1.0 }
+                if a <= 0.0 { tu += 128.0; tv += 128.0; continue }
+                let s = rgb_of(16.0 + (f.px[i].to_f32() - 16.0) / a, 128.0 + (u - 128.0) / a, 128.0 + (v - 128.0) / a)
+                let o = how(s, (x.to_f64() + 0.5) / w.to_f64(), (y.to_f64() + 0.5) / f.h.to_f64())
+                f.px[i] = byte(16.0 + (o.y() - 16.0) * a)
+                tu += 128.0 + (o.u() - 128.0) * a
+                tv += 128.0 + (o.v() - 128.0) * a
+            }
+            f.px[c] = byte(tu / 4.0)
+            f.px[c + n / 4] = byte(tv / 4.0)
+        }
+    }
+}
+
+fn parts(rgb: u32) -> Rgb { Rgb { r: ((rgb >> 16) & 255).to_f32() / 255.0, g: ((rgb >> 8) & 255).to_f32() / 255.0, b: (rgb & 255).to_f32() / 255.0 } }
+fn between(a: Rgb, b: Rgb, k: f32) -> Rgb { Rgb { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k } }
+
+/// `duotone`: dark parts in one colour, light ones in the other.
+pub fn Frame.duotone(mut f: Frame, dark: u32, light: u32) {
+    if f.noted(22, [dark.to_f64(), light.to_f64()]) { return }
+    let a = parts(dark)
+    let b = parts(light)
+    f.recolour { c, _, _ => between(a, b, 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) }
+}
+
+/// `vignette`: darkens towards the corners. `amount` is how much at the very corner, `from` how far out it starts, both 0 to 1.
+pub fn Frame.vignette(mut f: Frame, amount: f64, from: f64) {
+    if f.noted(23, [amount, from]) { return }
+    let w = f.w
+    let h = f.h
+    let n = w * h
+    for q in 0..3u64 {
+        let pw = if q == 0 { w } else { w / 2 }
+        let ph = if q == 0 { h } else { h / 2 }
+        let o = if q == 0 { 0 } else { n + (q - 1) * n / 4 }
+        let base: f32 = if q == 0 { 16.0 } else { 128.0 }
+        for y in 0..ph {
+            let dy = (y.to_f64() + 0.5) / ph.to_f64() * 2.0 - 1.0
+            for x in 0..pw {
+                let dx = (x.to_f64() + 0.5) / pw.to_f64() * 2.0 - 1.0
+                let t = unit((std.f64.sqrt((dx * dx + dy * dy) / 2.0) - from) / (1.0 - from))
+                let k = (1.0 - amount * t * t * (3.0 - 2.0 * t)).to_f32()
+                f.px[o + y * pw + x] = byte(base + (f.px[o + y * pw + x].to_f32() - base) * k)
+            }
+        }
+    }
+}
+
+/// `noise`: film grain, different on every `turn`. `amount` around 0.05 is subtle.
+@overflow(wrap)
+pub fn Frame.grain(mut f: Frame, amount: f64, turn: u64) {
+    if f.noted(24, [amount, turn.to_f64()]) { return }
+    let k = (amount * 219.0 * 256.0).to_i32()
+    let r = std.hash.wymix(turn ^ 0x9E37_79B9_7F4A_7C15, 0xD6E8_FEB8_6659_FD93)
+    for i in 0..f.w * f.h {
+        // A quick generator is plenty: nobody reads the numbers.
+        r = r * 6364136223846793005 + 1442695040888963407
+        f.px[i] = clamp8(f.px[i].to_i32() + ((((r >> 40) & 255).to_i32() - 128) * k >> 15))
+    }
+}
+
+/// `scanlines`: every other `size` rows darker by `amount`.
+pub fn Frame.scanlines(mut f: Frame, size: u64, amount: f64) requires size > 0 {
+    if f.noted(25, [size.to_f64(), amount]) { return }
+    let k = ((1.0 - amount) * 256.0).to_i32()
+    let w = f.w
+    for y in 0..f.h { if y / size % 2 == 1 { for i in y * w..y * w + w { f.px[i] = (16 + ((f.px[i].to_i32() - 16) * k) / 256).to_u8() } } }
+}
+
+/// `halftone`: dots of `size` pixels in `dark`, on `light`, larger where the picture is darker.
+pub fn Frame.halftone(mut f: Frame, size: f64, dark: u32, light: u32) requires size >= 2.0 {
+    if f.noted(26, [size, dark.to_f64(), light.to_f64()]) { return }
+    let from: Vec<u8> = f.px.view_of()[0..f.w * f.h].to_vec()
+    let a = parts(dark)
+    let b = parts(light)
+    let w = f.w.to_f64()
+    let h = f.h.to_f64()
+    let (fw, fh) = (f.w, f.h)
+    let c = std.f64.sqrt(0.5)
+    f.recolour { _, u, v => {
+        // The grid is turned by 45 degrees, as in print.
+        let x = (u * w + v * h) * c / size
+        let y = (v * h - u * w) * c / size
+        let gx = std.f64.floor(x) + 0.5
+        let gy = std.f64.floor(y) + 0.5
+        let l = peek(from.view_of(), fw, fh, ((gx - gy) * c * size).to_f32(), ((gx + gy) * c * size).to_f32())
+        let r = std.f64.sqrt(unit(1.0 - (l.to_f64() - 16.0) / 219.0)) * 0.72
+        between(b, a, unit((r - std.f64.hypot(x - gx, y - gy)) * size + 0.5).to_f32())
+    } }
+}
+
+/// `chromatic-aberration`: red and blue pulled `far` pixels apart sideways.
+pub fn Frame.aberration(mut f: Frame, far: f64) {
+    if f.noted(27, [far]) { return }
+    let from = f.px.clone()
+    let w = f.w
+    let h = f.h
+    let n = w * h
+    f.recolour { c, u, v => {
+        let x = u * w.to_f64() - 0.5
+        let y = (v * h.to_f64() - 0.5).to_f32()
+        let l = pixel(from.view_of(), n, w, h, (x - far).to_f32(), y)
+        let r = pixel(from.view_of(), n, w, h, (x + far).to_f32(), y)
+        Rgb { r: l.r, g: c.g, b: r.b }
+    } }
+}
+fn pixel(p: [u8], n: u64, w: u64, h: u64, x: f32, y: f32) -> Rgb { rgb_of(peek(p[0..n], w, h, x, y), peek(p[n..n * 5 / 4], w / 2, h / 2, x / 2.0, y / 2.0), peek(p[n * 5 / 4..n * 3 / 2], w / 2, h / 2, x / 2.0, y / 2.0)) }
+
+/// `glow`: light parts bleed over their surroundings.
+pub fn Frame.glow(mut f: Frame, sigma: f64, amount: f64) {
+    let g = f.open_solid()
+    if !f.plan { let n = f.px.len(); copy(mut g.px.items.slice_mut(0, n), f.px.view_of()) }
+    g.tone(Tone {}.contrast(1.6).brightness(0.8), .None)
+    g.blur(sigma)
+    f.close(move g, Look { blend: .Screen, opacity: amount })
+}
+
+/// `linear-progressive-blur`: sharp at `from` and out of focus at `to`, both as parts of the height.
+pub fn Frame.fade_focus(mut f: Frame, from: f64, to: f64, sigma: f64) {
+    if f.noted(28, [from, to, sigma]) || from == to { return }
+    let g = f.open_solid()
+    let n = f.px.len()
+    copy(mut g.px.items.slice_mut(0, n), f.px.view_of())
+    // Three depths of blur are enough to look continuous.
+    for i in 1..4u64 {
+        let a = from + (to - from) * (i - 1).to_f64() / 3.0
+        let b = from + (to - from) * i.to_f64() / 3.0
+        g.blur(if i == 1 { sigma / 3.0 } else { sigma * 0.58 })
+        f.rows_from(g, a, b)
+    }
+    f.drop_layer(move g)
+}
+fn Frame.rows_from(mut f: Frame, g: Frame, from: f64, to: f64) {
+    let n = f.w * f.h
+    for q in 0..3u64 {
+        let w = if q == 0 { f.w } else { f.w / 2 }
+        let h = if q == 0 { f.h } else { f.h / 2 }
+        let o = if q == 0 { 0 } else { n + (q - 1) * n / 4 }
+        for y in 0..h {
+            let a = (unit(((y.to_f64() + 0.5) / h.to_f64() - from) / (to - from)) * 255.0 + 0.5).to_u32()
+            if a > 0 { run_fade(mut f.px.items.slice_mut(o + y * w, o + y * w + w), g.px.view_of()[o + y * w..o + y * w + w], a) }
+        }
+    }
+}
+
+/// `color-key`: makes one colour see-through, on a frame from `open`. For green screens.
+/// Colours nearer than `near` vanish and those past `far` stay, on a scale where 0.1 is close and 0.4 is not. Spill of the key is taken out of the rest.
+@overflow(wrap)
+pub fn Frame.key(mut f: Frame, rgb: u32, near: f64, far: f64) {
+    if f.noted(29, [rgb.to_f64(), near, far]) || f.alpha.len() == 0 { return }
+    let k = ink(rgb)
+    let ku = (k.u.to_f64() - 128.0) / 224.0
+    let kv = (k.v.to_f64() - 128.0) / 224.0
+    let len = std.num.max(std.f64.hypot(ku, kv), 0.001)
+    let w = f.w
+    let n = w * f.h
+    let m: Vec<u8> = Vec.filled<u8>(n, 255u8)
+    for row in 0..f.h / 2 {
+        for col in 0..w / 2 {
+            let c = n + row * w / 2 + col
+            let u = (f.px[c].to_f64() - 128.0) / 224.0
+            let v = (f.px[c + n / 4].to_f64() - 128.0) / 224.0
+            let a = unit((std.f64.hypot(u - ku, v - kv) - near) / std.num.max(far - near, 0.001))
+            // What still leans towards the key colour is pulled back to grey.
+            let lean = std.num.max(0.0, (u * ku + v * kv) / len)
+            f.px[c] = byte((128.0 + (u - ku / len * lean) * 224.0).to_f32())
+            f.px[c + n / 4] = byte((128.0 + (v - kv / len * lean) * 224.0).to_f32())
+            let b = (a * 255.0 + 0.5).to_u8()
+            let i = row * 2 * w + col * 2
+            m[i] = b; m[i + 1] = b; m[i + w] = b; m[i + w + 1] = b
+        }
+    }
+    // The mask comes from half-size colour, so its steps are smoothed.
+    soften(mut m.items.slice_mut(0, n), w, n / w, 0.8, .Same)
+    f.keep_under(m.view_of())
+}
+
+/// A colour table read from a `.cube` file. `@remotion/luts`.
+pub struct Lut { size: u64, rgb: Vec<f32>, key: u64 }
+
+pub fn Lut.parse(text: str) -> Lut fails { Refused } {
+    let size: u64 = 0
+    let rgb: Vec<f32> = []
+    for line in text.replace("\r", "").split("\n") {
+        let l = line.trim()
+        if l == "" || l.starts_with("#") || l.starts_with("TITLE") || l.starts_with("DOMAIN") { continue }
+        let p: Vec<str> = []
+        for q in l.replace("\t", " ").split(" ") { if q != "" { p.push(q.clone()) } }
+        if p[0] == "LUT_3D_SIZE" { size = number(p[1], "LUT_3D_SIZE")?; continue }
+        if p.len() != 3 { fail Refused { why: "only 3D .cube files are supported" } }
+        for q in p { rgb.push((std.num.parse_f64(q) catch { _ => fail Refused { why: "$q is not a number in this .cube file" } }).to_f32()) }
+    }
+    if size < 2 || rgb.len() != size * size * size * 3 { fail Refused { why: "this .cube file is incomplete" } }
+    let key: u64 = size
+    for x in rgb { key = std.hash.wymix(key ^ 0xA076_1D64_78BD_642F, x.to_bits().to_u64() + 0x9E37_79B9) }
+    Lut { size, rgb: move rgb, key }
+}
+
+/// The table's colour for one, mixed from the eight around it.
+fn Lut.at(l: Lut, c: Rgb) -> Rgb {
+    let m = (l.size - 1).to_f32()
+    let r = clip1(c.r) * m
+    let g = clip1(c.g) * m
+    let b = clip1(c.b) * m
+    let ir = std.num.min(r.to_u64(), l.size - 2)
+    let ig = std.num.min(g.to_u64(), l.size - 2)
+    let ib = std.num.min(b.to_u64(), l.size - 2)
+    let fr = r - ir.to_f32()
+    let fg = g - ig.to_f32()
+    let fb = b - ib.to_f32()
+    let o: [f32; 3] = [0.0, 0.0, 0.0]
+    for q in 0..8u64 {
+        let w = (if q & 1 == 1 { fr } else { 1.0 - fr }) * (if q & 2 == 2 { fg } else { 1.0 - fg }) * (if q & 4 == 4 { fb } else { 1.0 - fb })
+        let i = (((ib + (q >> 2)) * l.size + ig + ((q >> 1) & 1)) * l.size + ir + (q & 1)) * 3
+        for k in 0..3u64 { o[k] += l.rgb[i + k] * w }
+    }
+    Rgb { r: o[0], g: o[1], b: o[2] }
+}
+
+/// Grades the frame with a table, `amount` of the way.
+pub fn Frame.lut(mut f: Frame, l: Lut, amount: f64) {
+    if f.noted(l.key, [30.0, amount]) { return }
+    let k = amount.to_f32()
+    f.recolour { c, _, _ => between(c, l.at(c), k) }
+}
+
+/// `curves` and `posterize`: a table made from a function of each channel, from 0 to 1.
+pub fn curve(how: f64 -> f64) -> Lut {
+    let n: u64 = 33
+    let v: Vec<f32> = [clip1(how(i.to_f64() / 32.0).to_f32()) for i in 0..n]
+    let rgb: Vec<f32> = []
+    let key: u64 = 33
+    for x in v { key = std.hash.wymix(key ^ 0xA076_1D64_78BD_642F, x.to_bits().to_u64() + 0x9E37_79B9) }
+    for b in 0..n { for g in 0..n { for r in 0..n { rgb.push(v[r]); rgb.push(v[g]); rgb.push(v[b]) } } }
+    Lut { size: n, rgb: move rgb, key }
+}

@@ -1,6 +1,6 @@
-/// A slow zoom into a clip, in a rounded frame. `footage info CLIP` or `footage draw FROM TO CLIP`.
+/// A slow zoom into a clip, in a rounded frame, with its sound. `footage render OUT.mp4 -- CLIP`.
 Package {
     name: "footage"
     entry: "footage.main"
-    deps: [Dep { name: "blotion" }, Dep { name: "motion" }]
+    deps: [Dep { name: "blotion", allow_ffi: true }]
 }

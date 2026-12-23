@@ -1,33 +1,24 @@
 namespace footage
 
-/// Five seconds of a 1280 by 720 clip on a 1080 by 1920 canvas.
-fn reel(clip: str) -> blotion.Reel {
-    blotion.Reel { w: 1080, h: 1920, fps: 30, segments: [blotion.Segment { from: 0, to: 150, clip: .Some(blotion.Source { path: clip.clone(), start: 0.0, w: 1280, h: 720 }) }] }
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    if c.args.len() != 1 { fail blotion.Refused { why: "usage: footage render OUT.mp4 -- CLIP" } }
+    let clip = c.args[0].clone()
+    let j = c.start(blotion.Video { w: 1080, h: 1920, fps: 30, frames: 150 })?
+    let f = j.frame()
+    let info = f.video_info(clip)?
+    let window = blotion.place(60, 480, 960, 960)
+    while j.next(mut f)? is .Some(n) {
+        let z = blotion.track(n.to_f64(), [0.0, 149.0], [1.0, 1.25], blotion.bezier(0.65, 0.0, 0.35, 1.0))
+        let at = n.to_f64() / 30.0
+        f.clear(blotion.ink(0x111214))
+        f.video(clip, at, window.fit(info.w, info.h, true).zoom(z, 0.5, 0.5), blotion.Look { inside: .Some(window), radius: 48.0 })?
+        if info.has_sound { f.sound(clip, at, blotion.Sound {}) }
+    }
 }
 
-fn draw(mut f: blotion.Frame, src: [u8], n: u64, mut s: blotion.Scratch) {
-    let z = blotion.track(n.to_f64(), [0.0, 149.0], [1.0, 1.25], motion.Ease.Bezier { x1: 0.65, y1: 0.0, x2: 0.35, y2: 1.0 })
-    let w = 1706.7 * z
-    let h = 960.0 * z
-    f.clear(blotion.ink(0x111214))
-    f.clip(src, 1280, 720, blotion.Place { x: 540.0 - w / 2.0, y: 960.0 - h / 2.0, w, h }, blotion.Box { x: 60, y: 480, w: 960, h: 960 }, 48.0, mut s)
-}
-
-struct Usage { why: str }
-
-fn run() needs { std.sys.Env, std.sys.Stdio } fails { Usage, blotion.Refused, std.sys.IoError, std.Malformed, std.Overflow } {
-    let a = std.os.args()
-    if a.len() < 2 { fail Usage { why: "usage: footage info CLIP | footage draw FROM TO CLIP" } }
-    let r = reel(a[a.len() - 1])
-    if a[0] == "info" { std.sys.Stdio.write_out(r.describe())?; return }
-    if a.len() != 4 { fail Usage { why: "usage: footage draw FROM TO CLIP" } }
-    r.pump(std.num.parse_u64(a[1])?, std.num.parse_u64(a[2])?) { mut f, src, n, mut s => draw(mut f, src, n, mut s) }?
-}
-
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    try { run()?; 0 } catch {
-        Usage { why } => { std.sys.Stdio.eprintln(why); 2 }
-        blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 2 }
-        _ => { std.sys.Stdio.eprintln("input or output failed"); 4 }
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } }
     }
 }

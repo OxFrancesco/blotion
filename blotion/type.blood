@@ -1,83 +1,157 @@
 namespace blotion
 
-pub struct NoType { why: str }
+/// Sets words with HarfBuzz and FreeType, once each, and hands them back as stamps.
+pub struct Setter { faces: Vec<i64> }
 
-/// Sets words with Blood's own text engine, once each, and hands them back as stamps.
-pub struct Setter { host: u64, w: u64, h: u64, px: Vec<u8> }
-
+/// `slot` is a font opened with `Setter.font`. `weight` picks from fonts that hold a range of weights.
 @derive(Copy)
-pub struct Font { pub slot: u8, pub size: f32, pub tracking: f32 }
+pub struct Font { pub slot: u64 = 0, pub size: f64, pub tracking: f64 = 0.0, pub weight: f64 = 0.0 }
 
-pub fn Setter.open(w: u64, h: u64) -> Setter needs { ui.WindowHost } fails { NoType } {
-    let title = std.bytes.of_str("blotion")
-    let host = ui.WindowHost.open(w, h, title.view_of(), ui.WINDOW_HEADLESS_DAEMON | ui.WINDOW_SCALE_1X)
-    if host == 0 { fail NoType { why: "no offscreen surface (is a Vulkan driver installed?)" } }
-    Setter { host, w, h, px: std.Vec.filled<u8>(w * h * 4, 0u8) }
-}
+pub fn Setter.new() -> Setter { Setter { faces: [] } }
 
-/// Fills font slot `slot` from a file that holds one weight.
-pub fn Setter.font(t: Setter, slot: u8, path: str) needs { ui.WindowHost } fails { NoType } {
+/// Opens a font file and returns its slot.
+pub fn Setter.font(mut t: Setter, path: str) -> u64 needs { Native } fails { Refused } {
     let p = std.bytes.of_str(path)
-    if ui.WindowHost.font(t.host, (ui.FACE_USER + slot).to_u64(), p.view_of(), 0) != 1 { fail NoType { why: "cannot open font $path" } }
+    let h = Native.font_open(p.view_of())
+    if h < 0 { fail refused() }
+    t.faces.push(h)
+    t.faces.len() - 1
 }
 
-fn Setter.advance(t: Setter, s: str, f: Font) -> f32 needs { ui.WindowHost } {
-    if s.len() == 0 { return 0.0 }
+/// A shaped line: each glyph's number, place and first byte in the text, and the whole width.
+pub struct Line { glyphs: Vec<f64>, count: u64, pub width: f64 }
+
+pub fn Setter.shape(t: Setter, s: str, f: Font) -> Line needs { Native } fails { Refused } {
+    if f.slot >= t.faces.len() { fail Refused { why: "there is no font in slot ${f.slot}" } }
     let b = std.bytes.of_str(s)
-    let none: Vec<u8> = []
-    ui.WindowHost.measure_text(t.host, b.view_of(), f.size, (ui.FACE_USER + f.slot).to_u64(), none.view_of())
+    let cap = b.len() * 8 + 9
+    let g: Vec<f64> = Vec.filled<f64>(cap, 0.0f64)
+    let n = Native.shape(t.faces[f.slot], f.size, f.weight, f.tracking, b.view_of(), mut g.items.slice_mut(0, cap))
+    if n < 0 { fail refused() }
+    Line { width: g[cap - 1], count: n.to_u64(), glyphs: move g }
 }
 
-/// The width of `s` with tracking after every character, as CSS counts it.
-pub fn Setter.width(t: Setter, s: str, f: Font) -> f32 needs { ui.WindowHost } {
-    let n: u64 = 0
-    for _ in s.chars() { n += 1 }
-    t.advance(s, f) + n.to_f32() * f.tracking
+/// The width of `s`, with tracking after every letter, as CSS counts it. `measureText`.
+pub fn Setter.width(t: Setter, s: str, f: Font) -> f64 needs { Native } fails { Refused } { t.shape(s, f)?.width }
+
+/// How far a font reaches above and below its baseline, and the line height it asks for, in pixels.
+@derive(Copy)
+pub struct Reach { pub up: f64, pub down: f64, pub line: f64 }
+
+pub fn Setter.reach(t: Setter, f: Font) -> Reach needs { Native } {
+    let o: [f64; 3] = [0.0, 0.0, 0.0]
+    if f.slot < t.faces.len() { let _ = Native.font_box(t.faces[f.slot], f.size, f.weight, mut o) }
+    Reach { up: o[0], down: o[1], line: o[2] }
 }
 
-/// Light from the 0 to 255 the screen stores.
-fn linear(v: u8) -> f64 {
-    let s = v.to_f64() / 255.0
-    if s <= 0.04045 { s / 12.92 } else { std.f64.pow((s + 0.055) / 1.055, 2.4) }
-}
-
-/// One line of text as a stamp `h` tall. `at` is where in the stamp the line starts, 0 or up to 2 pixels.
-pub fn Setter.set(mut t: Setter, s: str, h: u64, at: f32, f: Font) -> Stamp needs { ui.WindowHost } fails { NoType } {
-    let runs: Vec<ui.engine.TextRun> = []
-    let text: Vec<u8> = []
-    let all = ui.Rect.new(0.0, 0.0, t.w.to_f32(), h.to_f32())
-    let from: u64 = 0
-    let n: u64 = 0
-    while from < s.len() {
-        let to = from + 1
-        while to < s.len() && !s.is_char_boundary(to) { to += 1 }
-        let head = s[0..to]
-        let glyph = s[from..to]
-        // Measured with everything before it, so kerning stays.
-        let gw = t.advance(glyph, f)
-        let x = at + t.advance(head, f) - gw + n.to_f32() * f.tracking
-        let off = text.len().to_u32()
-        text.append_copy(std.bytes.of_str(glyph))
-        runs.push(ui.engine.text_run(ui.Rect.new(x, 0.0, gw + 1.0, h.to_f32()), all, off, (to - from).to_u32(), f.size, ui.FACE_USER + f.slot, 0, 255, 255, 255, 255))
-        from = to
-        n += 1
+/// The size that makes `s` exactly `width` wide. `fitText`.
+pub fn Setter.fit(t: Setter, s: str, f: Font, width: f64) -> f64 needs { Native } fails { Refused } {
+    let g = f
+    // Fonts that change shape with size need a second look.
+    for _ in 0..3u64 {
+        let w = t.width(s, g)?
+        if w <= 0.0 { return f.size }
+        let k = width / w
+        g = Font { slot: f.slot, size: g.size * k, tracking: g.tracking * k, weight: f.weight }
     }
-    let quads: Vec<ui.engine.QuadInst> = [ui.engine.quad(ui.Rect.new(0.0, 0.0, t.w.to_f32(), t.h.to_f32()), ui.Rect.zero(), ui.engine.QUAD_RECT, 0, 0.0, 0.0, ui.Color.from_rgb(0, 1.0), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)]
-    let tris: Vec<ui.engine.TriInst> = []
-    let icons: Vec<ui.engine.IconRun> = []
-    let strokes: Vec<ui.engine.StrokeInst> = []
-    let images: Vec<ui.engine.ImageInst> = []
-    let clips: Vec<ui.engine.ClipRect> = []
-    let _ = ui.WindowHost.present_frame(t.host, quads.view_of(), tris.view_of(), icons.view_of(), runs.view_of(), text.view_of(), strokes.view_of(), images.view_of(), clips.view_of(), ui.PRESENT_OFFSCREEN | 2, 0)
-    let want = t.w * t.h * 4
-    let got = { let d = t.px.items.slice_mut(0, want); ui.WindowHost.read_pixels(t.host, mut d) }
-    if got != want { fail NoType { why: "the text could not be read back" } }
-    let need = std.f32.ceil(at + t.width(s, f) + 2.0).to_u64()
-    let w = if need > t.w { t.w } else { need }
-    let mask: Vec<u8> = Vec.with_capacity<u8>(w * h)
-    let lut: Vec<u8> = [(linear(i.to_u8()) * 255.0 + 0.5).to_u8() for i in 0..256u64]
-    for j in 0..h { for i in 0..w { mask.push(lut[t.px[(j * t.w + i) * 4 + 1].to_u64()]) } }
-    Stamp { w, h, mask }
+    g.size
 }
 
-pub fn Setter.close(t: Setter) needs { ui.WindowHost } { let _ = ui.WindowHost.close(t.host) }
+/// Breaks text into lines no wider than `width`, at spaces and at line breaks.
+pub fn Setter.wrap(t: Setter, s: str, f: Font, width: f64) -> Vec<str> needs { Native } fails { Refused } {
+    let o: Vec<str> = []
+    for para in s.split("\n") {
+        let line = ""
+        for w in para.split(" ") {
+            let longer = if line == "" { w.clone() } else { "$line $w" }
+            if line != "" && t.width(longer, f)? > width { o.push(line.clone()); line = w.clone() } else { line = longer.clone() }
+        }
+        o.push(line.clone())
+    }
+    o
+}
+
+/// The largest size up to `most` at which `s` takes at most `lines` lines of `width`, and those lines. `fitTextOnNLines`.
+pub fn Setter.fit_lines(t: Setter, s: str, f: Font, width: f64, lines: u64, most: f64) -> (f64, Vec<str>) needs { Native } fails { Refused } {
+    let lo: f64 = 1.0
+    let hi = most
+    for _ in 0..18u64 {
+        let m = (lo + hi) / 2.0
+        let g = Font { slot: f.slot, size: m, tracking: f.tracking * m / f.size, weight: f.weight }
+        let l = t.wrap(s, g, width)?
+        let ok = l.len() <= lines
+        for x in l { if t.width(x, g)? > width { ok = false } }
+        if ok { lo = m } else { hi = m }
+    }
+    let g = Font { slot: f.slot, size: lo, tracking: f.tracking * lo / f.size, weight: f.weight }
+    (lo, t.wrap(s, g, width)?)
+}
+
+const PAD: f64 = 2.0
+
+/// One line of text as a stamp in a line box `height` tall, placed by its left edge and the top of that box, as CSS does.
+/// `at` is where between two pixels the line starts, so letters that rest there stay sharp.
+pub fn Setter.set(t: Setter, s: str, f: Font, height: f64, at: f64) -> Stamp needs { Native } fails { Refused } { t.lay_lines([s.clone()], f, height, at, 0.0, 0.0)? }
+
+/// Lines under each other as one stamp, inside a column `width` wide. `align` is 0 for left, 0.5 for centred and 1 for right.
+pub fn Setter.block(t: Setter, lines: Vec<str>, f: Font, height: f64, width: f64, align: f64) -> Stamp needs { Native } fails { Refused } { t.lay_lines(lines, f, height, 0.0, width, align)? }
+
+fn Setter.lay_lines(t: Setter, lines: Vec<str>, f: Font, height: f64, at: f64, width: f64, align: f64) -> Stamp needs { Native } fails { Refused } {
+    let shaped: Vec<Line> = []
+    let most = width
+    for s in lines { let l = t.shape(s, f)?; most = std.num.max(most, l.width); shaped.push(move l) }
+    let r = t.reach(f)
+    let base = (height - r.up - r.down) / 2.0 + r.up
+    // Room for letters that lean out of their box.
+    let over = std.f64.ceil(f.size * 0.25) + PAD
+    let up = std.f64.ceil(std.num.max(0.0, r.up - base)) + PAD
+    let w = std.f64.ceil(most + at + 2.0 * over).to_u64()
+    let h = std.f64.ceil(height * (lines.len().to_f64() - 1.0) + std.num.max(height, base + r.down) + up + PAD).to_u64()
+    let m: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
+    for q in 0..shaped.len() {
+        let l = shaped[q]
+        let x = over + at + if width > 0.0 { (width - l.width) * align } else { 0.0 }
+        let y = std.f64.floor(base + up + height * q.to_f64() + 0.5)
+        for i in 0..l.count {
+            let _ = Native.glyph(t.faces[f.slot], f.size, f.weight, l.glyphs[i * 4].to_u32(), l.glyphs[i * 4 + 1] + x, l.glyphs[i * 4 + 2] + y, mut m.items.slice_mut(0, w * h), w.to_u32(), h.to_u32())
+        }
+    }
+    let o = Stamp.of(w, h, move m)
+    o.x = 0.0 - over
+    o.y = 0.0 - up
+    o
+}
+
+/// The outlines of a line of text, in the same place `set` would put it: stroke them, morph them or cut them out.
+pub fn Setter.letters(t: Setter, s: str, f: Font, height: f64) -> Path needs { Native } fails { Refused } {
+    let l = t.shape(s, f)?
+    let r = t.reach(f)
+    let y = std.f64.floor((height - r.up - r.down) / 2.0 + r.up + 0.5)
+    let o = Path.new()
+    let b: Vec<f64> = Vec.filled<f64>(7 * 4096, 0.0f64)
+    for i in 0..l.count {
+        let n = Native.outline(t.faces[f.slot], f.size, f.weight, l.glyphs[i * 4].to_u32(), l.glyphs[i * 4 + 1], l.glyphs[i * 4 + 2] + y, mut b.items.slice_mut(0, 7 * 4096))
+        if n < 0 { fail refused() }
+        for k in 0..n.to_u64() {
+            let c = k * 7
+            let what = b[c].to_u64()
+            if what == 0 { if k > 0 { o.d.close() }; o.d.move_to(b[c + 1], b[c + 2]) }
+            else if what == 1 { o.d.line_to(b[c + 1], b[c + 2]) }
+            else if what == 2 { o.d.quad_to(b[c + 1], b[c + 2], b[c + 3], b[c + 4]) }
+            else { o.d.cubic_to(b[c + 1], b[c + 2], b[c + 3], b[c + 4], b[c + 5], b[c + 6]) }
+        }
+        if n > 0 { o.d.close() }
+    }
+    o
+}
+
+/// A colour emoji from a font such as Noto Color Emoji, at the size the font holds. `@remotion/animated-emoji` without the animation.
+pub fn Setter.emoji(t: Setter, s: str, slot: u64) -> Pic needs { Native } fails { Refused } {
+    let l = t.shape(s, Font { slot, size: 100.0 })?
+    if l.count == 0 { fail Refused { why: "there is no emoji in $s" } }
+    let b: Vec<u8> = Vec.filled<u8>(1048576, 0u8)
+    let d: [i32; 5] = [0, 0, 0, 0, 0]
+    let n = Native.emoji(t.faces[slot], l.glyphs[0].to_u32(), mut b.items.slice_mut(0, 1048576), mut d)
+    if n < 0 { fail refused() }
+    Pic.of_rgba(d[0].to_u64(), d[1].to_u64(), b.view_of()[0..n.to_u64()])
+}

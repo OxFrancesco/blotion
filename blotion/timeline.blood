@@ -1,0 +1,83 @@
+namespace blotion
+
+/// The frame number inside a stretch that starts at `from` and lasts `len` frames, or `.None` outside it. Remotion's `<Sequence>`.
+pub fn sequence(n: u64, from: i64, len: u64) -> Option<u64> {
+    let t = n.to_i64() - from
+    if t < 0 || t.to_u64() >= len { .None } else { .Some(t.to_u64()) }
+}
+
+/// Which round of a loop it is, and the frame inside it. Remotion's `<Loop>`. `times` of 0 never ends.
+pub fn repeat(n: u64, len: u64, times: u64) -> Option<(u64, u64)> requires len > 0 { if times > 0 && n >= len * times { .None } else { .Some((n / len, n % len)) } }
+
+/// Stops the clock at frame `at` between `from` and `to`. Remotion's `<Freeze>`.
+pub fn freeze(n: u64, at: u64, from: u64, to: u64) -> u64 { if n >= from && n < to { at } else { n } }
+
+/// How long a transition takes and how it moves. `linearTiming` and `springTiming`.
+@derive(Copy)
+pub enum Timing { Even { frames: u64, ease: Ease }, Springy(Spring) }
+
+pub fn even_timing(frames: u64) -> Timing { .Even { frames, ease: linear() } }
+
+pub fn Timing.frames(t: Timing, fps: f64) -> u64 { match t { .Even { frames, .. } => frames, .Springy(s) => if s.frames > 0.0 { s.frames.to_u64() } else { s.settles(fps).to_u64() } } }
+
+pub fn Timing.at(t: Timing, frame: f64, fps: f64) -> f64 { match t { .Even { frames, ease } => ease.at(unit(frame / frames.to_f64())), .Springy(s) => s.at(frame, fps) } }
+
+@derive(Copy)
+struct Spot { from: u64, len: u64, into: Option<Join>, shift: i64 }
+@derive(Copy)
+struct Join { style: Transition, timing: Timing, frames: u64 }
+
+/// Scenes one after another, with or without transitions between them. Remotion's `<Series>` and `<TransitionSeries>`.
+pub struct Series { fps: f64, spots: Vec<Spot>, next: Option<Join>, extra: Vec<(u64, u64)> }
+
+pub fn Series.new(fps: u64) -> Series { Series { fps: fps.to_f64(), spots: [], next: .None, extra: [] } }
+
+/// Adds a scene of `len` frames. A transition added before it overlaps it with the last one.
+pub fn Series.scene(mut s: Series, len: u64) { s.scene_after(len, 0) }
+
+/// Adds a scene `shift` frames later than it would start, or earlier below zero.
+pub fn Series.scene_after(mut s: Series, len: u64, shift: i64) {
+    let at: i64 = if s.spots.len() == 0 { 0 } else { let p = s.spots[s.spots.len() - 1]; (p.from + p.len).to_i64() }
+    if s.next is .Some(j) { at -= j.frames.to_i64() }
+    at += shift
+    s.spots.push(Spot { from: (if at > 0 { at } else { 0 }).to_u64(), len, into: s.next, shift })
+    s.next = .None
+}
+
+/// The next scene comes in with this.
+pub fn Series.transition(mut s: Series, style: Transition, timing: Timing) { s.next = .Some(Join { style, timing, frames: timing.frames(s.fps) }) }
+
+/// Something over the last cut, `len` frames long and centred on it, without moving anything. `<TransitionSeries.Overlay>`.
+pub fn Series.overlay(mut s: Series, len: u64) {
+    if s.spots.len() == 0 { return }
+    let p = s.spots[s.spots.len() - 1]
+    let cut = p.from + p.len
+    s.extra.push((if cut > len / 2 { cut - len / 2 } else { 0 }, len))
+}
+
+/// The length of it all.
+pub fn Series.frames(s: Series) -> u64 { let m: u64 = 0; for p in s.spots { m = std.num.max(m, p.from + p.len) }; m }
+
+/// A scene on screen: its number in the series and the frame inside it. `progress` runs from 0 to 1 while it comes in.
+@derive(Copy)
+pub struct Scene { pub index: u64, pub frame: u64, pub into: Option<Transition>, pub progress: f64 }
+
+/// The scenes on screen at frame `n`, the oldest first.
+pub fn Series.at(s: Series, n: u64) -> Vec<Scene> {
+    let o: Vec<Scene> = []
+    for i in 0..s.spots.len() {
+        let p = s.spots[i]
+        if n < p.from || n >= p.from + p.len { continue }
+        let t = n - p.from
+        let c = Scene { index: i, frame: t, into: .None, progress: 1.0 }
+        if p.into is .Some(j) { if t < j.frames { c.into = .Some(j.style); c.progress = j.timing.at(t.to_f64(), s.fps) } }
+        o.push(c)
+    }
+    o
+}
+
+/// The overlay on screen at frame `n`: its number, frame and length.
+pub fn Series.overlay_at(s: Series, n: u64) -> Option<(u64, u64, u64)> {
+    for i in 0..s.extra.len() { let (a, l) = s.extra[i]; if n >= a && n < a + l { return .Some((i, n - a, l)) } }
+    .None
+}

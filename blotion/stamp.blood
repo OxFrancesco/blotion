@@ -1,44 +1,66 @@
 namespace blotion
 
-/// Something drawn once and used on many frames: a mask in one colour, such as a word.
-pub struct Stamp { pub w: u64, pub h: u64, pub mask: Vec<u8> }
+/// Something drawn once and used on many frames: a mask in one colour, such as a word or a shadow.
+/// `half` is the same mask for the colour planes. `x` and `y` are where its corner sits next to the point it's placed at.
+pub struct Stamp { pub w: u64, pub h: u64, pub mask: Vec<u8>, half: Vec<u8>, key: u64, pub x: f64, pub y: f64 }
 
-/// The mask `dy` pixels down, at row `y`, between pixels when `dy` is.
-fn Stamp.at(s: Stamp, x: u64, y: i64, part: u32) -> u32 {
-    let h = s.h.to_i64()
-    let a = if y >= 0 && y < h { s.mask[y.to_u64() * s.w + x].to_u32() } else { 0 }
-    if part == 0 { return a }
-    let b = if y >= 1 && y - 1 < h { s.mask[(y - 1).to_u64() * s.w + x].to_u32() } else { 0 }
-    (a * (256 - part) + b * part) >> 8
+/// A mask of any size, one byte a pixel.
+pub fn Stamp.of(w: u64, h: u64, move mask: Vec<u8>) -> Stamp requires mask.len() == w * h {
+    let (tw, th) = (std.num.max((w + 1) / 2 * 2, 4), std.num.max((h + 1) / 2 * 2, 4))
+    if tw != w || th != h {
+        let m: Vec<u8> = Vec.filled<u8>(tw * th, 0u8)
+        for j in 0..h { copy(mut m.items.slice_mut(j * tw, j * tw + w), mask.view_of()[j * w..(j + 1) * w]) }
+        mask = move m
+    }
+    let half = halve_side(mask.view_of(), tw, th)
+    let key = std.hash.wyhash(mask.view_of(), tw)
+    Stamp { w: tw, h: th, mask: move mask, half: move half, key, x: 0.0, y: 0.0 }
 }
 
-fn mix(d: u8, c: u8, a: u32) -> u8 { ((d.to_u32() * (255 - a) + c.to_u32() * a + 127) / 255).to_u8() }
-
-/// Stamps `s` in colour `c` with its corner at (`x`, `y`), moved down by `dy` but only shown inside its own box.
-pub fn Frame.stamp(mut f: Frame, s: Stamp, x: u64, y: u64, dy: f64, c: Ink) requires x % 2 == 0 && y % 2 == 0 {
-    if dy >= s.h.to_f64() || dy <= 0.0 - s.h.to_f64() { return }
-    let whole = std.f64.floor(dy)
-    let part = ((dy - whole) * 256.0).to_u32()
-    let lift = whole.to_i64()
-    let w = if x + s.w > f.w { if x >= f.w { return } else { f.w - x } } else { s.w }
-    let h = if y + s.h > f.h { if y >= f.h { return } else { f.h - y } } else { s.h }
-    let u0 = f.at_u()
-    let v0 = f.at_v()
-    for j in 0..h {
-        for i in 0..w {
-            let a = s.at(i, j.to_i64() - lift, part)
-            if a != 0 { let p = (y + j) * f.w + x + i; f.px[p] = mix(f.px[p], c.y, a) }
-        }
-    }
+/// A plane at half size, its samples level with every other column and between two rows, as video stores colour.
+@overflow(wrap)
+fn halve_side(p: [u8], w: u64, h: u64) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity<u8>(w * h / 4)
     for j in 0..h / 2 {
+        let a = p[j * 2 * w..j * 2 * w + w]
+        let b = p[(j * 2 + 1) * w..(j * 2 + 1) * w + w]
         for i in 0..w / 2 {
-            let r = j.to_i64() * 2 - lift
-            let a = (s.at(i * 2, r, part) + s.at(i * 2 + 1, r, part) + s.at(i * 2, r + 1, part) + s.at(i * 2 + 1, r + 1, part) + 2) / 4
-            if a != 0 {
-                let p = (y / 2 + j) * (f.w / 2) + x / 2 + i
-                f.px[u0 + p] = mix(f.px[u0 + p], c.u, a)
-                f.px[v0 + p] = mix(f.px[v0 + p], c.v, a)
-            }
+            let l = if i == 0 { 0 } else { i * 2 - 1 }
+            let t = a[l].to_u32() + b[l].to_u32() + 2 * (a[i * 2].to_u32() + b[i * 2].to_u32()) + a[i * 2 + 1].to_u32() + b[i * 2 + 1].to_u32()
+            o.push(((t + 4) >> 3).to_u8())
         }
     }
+    o
+}
+
+/// Stamps `s` in colour `c` at (`x`, `y`), which can sit between pixels.
+pub fn Frame.stamp(mut f: Frame, s: Stamp, x: f64, y: f64, c: Ink, look: Look) { f.stamp_in(s, Place { x: x + s.x, y: y + s.y, w: s.w.to_f64(), h: s.h.to_f64() }, c, look) }
+
+/// Stamps `s` stretched over a box.
+pub fn Frame.stamp_in(mut f: Frame, s: Stamp, to: Place, c: Ink, look: Look) {
+    if f.noted(s.key, [to.x, to.y, to.w, to.h, c.y.to_f64(), c.u.to_f64(), c.v.to_f64()]) { let _ = f.noted(4, look_notes(look)); return }
+    if to.w <= 0.0 || to.h <= 0.0 { return }
+    let a = faint(look.opacity)
+    if a == 0 { return }
+    let at = to
+    if look.matrix is .Some(m) {
+        if !m.is_plain() || !(look.blend is .Normal) { f.warp_stamp(s, to, c, look); return }
+        at = Place { x: to.x * m.a + m.c, y: to.y * m.e + m.f, w: to.w * m.a, h: to.h * m.e }
+    } else if !(look.blend is .Normal) { f.warp_stamp(s, to, c, look); return }
+    // A pixel of room lets soft edges that fall between pixels show.
+    let e = Edge { x0: std.f64.floor(at.x), y0: std.f64.floor(at.y), x1: std.f64.ceil(at.x + at.w), y1: std.f64.ceil(at.y + at.h), r: 0.0 }
+    if look.inside is .Some(p) { e = edge_of(p, look.radius).within(e) }
+    let m = map_of(at, s.w, s.h)
+    let u = f.at_u()
+    let v = f.at_v()
+    let n = f.px.len()
+    let w = f.w
+    let h = f.h
+    let none = s.mask.view_of()[0..0]
+    lay(none, s.mask.view_of(), s.w, s.h, mut f.px.items.slice_mut(0, u), w, h, e, m, Paint { flat: true, c: c.y, base: 16, a }, mut f.s)
+    let k = m.half()
+    let q = e.half()
+    lay(none, s.half.view_of(), s.w / 2, s.h / 2, mut f.px.items.slice_mut(u, v), w / 2, h / 2, q, k, Paint { flat: true, c: c.u, base: 128, a }, mut f.s)
+    lay(none, s.half.view_of(), s.w / 2, s.h / 2, mut f.px.items.slice_mut(v, n), w / 2, h / 2, q, k, Paint { flat: true, c: c.v, base: 128, a }, mut f.s)
+    if f.alpha.len() > 0 { lay(none, s.mask.view_of(), s.w, s.h, mut f.alpha.items.slice_mut(0, u), w, h, e, m, Paint { flat: true, c: 255, base: 0, a }, mut f.s) }
 }

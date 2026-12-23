@@ -1,0 +1,124 @@
+namespace blotion
+
+/// A still picture, kept the way frames are. `soft` is its transparency for the colour planes.
+pub struct Pic { pub w: u64, pub h: u64, px: Vec<u8>, al: Vec<u8>, soft: Vec<u8>, key: u64, smaller: Vec<Pic> }
+
+/// From straight RGBA, four bytes a pixel. Odd sides gain a clear pixel.
+@overflow(wrap)
+pub fn Pic.of_rgba(w: u64, h: u64, rgba: [u8]) -> Pic requires w > 0 && h > 0 && rgba.len == w * h * 4 {
+    let pw = std.num.max((w + 1) / 2 * 2, 4)
+    let ph = std.num.max((h + 1) / 2 * 2, 4)
+    let n = pw * ph
+    let px: Vec<u8> = Vec.filled<u8>(n * 3 / 2, 128u8)
+    let al: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let solid = pw == w && ph == h
+    // Colours times transparency, kept at full size until they're halved.
+    let cu: Vec<i32> = Vec.filled<i32>(n, 0i32)
+    let cv: Vec<i32> = Vec.filled<i32>(n, 0i32)
+    for i in 0..n { px[i] = 16 }
+    for j in 0..h {
+        for i in 0..w {
+            let q = (j * w + i) * 4
+            let a = rgba[q + 3].to_i32()
+            let r = rgba[q].to_i32()
+            let g = rgba[q + 1].to_i32()
+            let b = rgba[q + 2].to_i32()
+            let p = j * pw + i
+            if a < 255 { solid = false }
+            // BT.709, 16 fraction bits.
+            px[p] = (16 + ((11966 * r + 40254 * g + 4064 * b) / 255 * a + 32768) / 65536).to_u8()
+            cu[p] = (-6596 * r - 22189 * g + 28784 * b) / 255 * a
+            cv[p] = (28784 * r - 26145 * g - 2639 * b) / 255 * a
+            al[p] = a.to_u8()
+        }
+    }
+    for j in 0..ph / 2 {
+        for i in 0..pw / 2 {
+            let l = if i == 0 { 0 } else { i * 2 - 1 }
+            let p = j * 2 * pw
+            let q = p + pw
+            let m = i * 2
+            let s = cu[p + l] / 8 + cu[q + l] / 8 + cu[p + m] / 4 + cu[q + m] / 4 + cu[p + m + 1] / 8 + cu[q + m + 1] / 8
+            let t = cv[p + l] / 8 + cv[q + l] / 8 + cv[p + m] / 4 + cv[q + m] / 4 + cv[p + m + 1] / 8 + cv[q + m + 1] / 8
+            px[n + j * pw / 2 + i] = clamp8(128 + ((s + 32768) >> 16))
+            px[n * 5 / 4 + j * pw / 2 + i] = clamp8(128 + ((t + 32768) >> 16))
+        }
+    }
+    let key = std.hash.wyhash(rgba, w)
+    let soft: Vec<u8> = []
+    if solid { al = [] } else { soft = halve_side(al.view_of(), pw, ph) }
+    Pic { w: pw, h: ph, px: move px, al: move al, soft: move soft, key, smaller: [] }.steps()
+}
+
+/// Smaller copies for drawing it at less than half size without shimmer.
+fn Pic.steps(move p: Pic) -> Pic {
+    let w = p.w
+    let h = p.h
+    let last: Pic = Pic { w, h, px: p.px.clone(), al: p.al.clone(), soft: p.soft.clone(), key: p.key, smaller: [] }
+    while last.w >= 16 && last.h >= 16 {
+        w = std.num.max(last.w / 4 * 2, 4)
+        h = std.num.max(last.h / 4 * 2, 4)
+        let g = if last.al.len() > 0 { Frame.glass(w, h) } else { Frame.new(w, h) }
+        g.lay_picture(last.w, last.h, last.px.view_of(), last.al.view_of(), last.soft.view_of(), place(0, 0, w, h), edge_of(place(0, 0, w, h), 0.0), 255)
+        let soft: Vec<u8> = if g.alpha.len() > 0 { halve_side(g.alpha.view_of(), w, h) } else { [] }
+        let next = Pic { w, h, px: g.px.clone(), al: g.alpha.clone(), soft: move soft, key: p.key, smaller: [] }
+        p.smaller.push(Pic { w, h, px: next.px.clone(), al: next.al.clone(), soft: next.soft.clone(), key: p.key, smaller: [] })
+        last = move next
+    }
+    p
+}
+
+/// PNG, JPEG, WebP, GIF, BMP or QOI. For a GIF, its first picture.
+pub fn Pic.load(path: str) -> Pic needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Refused { why: "cannot read picture $path" } }
+    let i = image.decode(bytes.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "$path is not a picture Blotion can read" } }
+    Pic.of_rgba(i.w.to_u64(), i.h.to_u64(), i.pixels.view_of())
+}
+
+/// An SVG drawing at a size of your choice. 0 keeps the drawing's own width or height.
+pub fn Pic.svg(doc: str, w: u64, h: u64) -> Pic fails { Refused } {
+    let b = std.bytes.of_str(doc)
+    let s = svg.render(b.view_of(), w, h) catch { _ => fail Refused { why: "Blotion can't read this SVG" } }
+    Pic.of_rgba(s.width, s.height, s.pixels.view_of())
+}
+
+/// Its transparency as a mask, to use as a stamp or shadow.
+pub fn Pic.mask(p: Pic) -> Stamp {
+    if p.al.len() == 0 { return Stamp.of(p.w, p.h, Vec.filled<u8>(p.w * p.h, 255u8)) }
+    Stamp.of(p.w, p.h, p.al.clone())
+}
+
+/// Lays a picture over the box `to`.
+pub fn Frame.picture(mut f: Frame, p: Pic, to: Place, look: Look) {
+    if f.noted(p.key, [to.x, to.y, to.w, to.h]) { let _ = f.noted(5, look_notes(look)); return }
+    let a = faint(look.opacity)
+    if a == 0 || to.w <= 0.0 || to.h <= 0.0 { return }
+    let scale = match look.matrix { .Some(m) => std.num.max(std.f64.hypot(m.a, m.d), std.f64.hypot(m.b, m.e)), .None => 1.0 }
+    let at: u64 = 0
+    let w = p.w
+    while at < p.smaller.len() && to.w * scale * 2.0 <= w.to_f64() { w = p.smaller[at].w; at += 1 }
+    if at == 0 { f.lay_any(p.w, p.h, p.px.view_of(), p.al.view_of(), p.soft.view_of(), to, look) }
+    else { let q = p.smaller[at - 1]; f.lay_any(q.w, q.h, q.px.view_of(), q.al.view_of(), q.soft.view_of(), to, look) }
+}
+
+/// The straight way when the look allows it, pixel by pixel when it doesn't.
+fn Frame.lay_any(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8], to: Place, look: Look) { f.lay_part(w, h, px, al, ah, .None, to, look) }
+
+/// The same when only `part` of the picture holds anything.
+fn Frame.lay_part(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8], part: Option<Place>, to: Place, look: Look) {
+    let at = to
+    if look.matrix is .Some(m) {
+        if !m.is_plain() { f.warp(Tex { w, h, px, al, ah, c: ink(0), flat: false, part }, to, look); return }
+        at = Place { x: to.x * m.a + m.c, y: to.y * m.e + m.f, w: to.w * m.a, h: to.h * m.e }
+    }
+    if !(look.blend is .Normal) { f.warp(Tex { w, h, px, al, ah, c: ink(0), flat: false, part }, to, look); return }
+    let e = edge_of(at, if look.inside is .Some(_) { 0.0 } else { look.radius })
+    if look.inside is .Some(p) { e = edge_of(p, look.radius).within(e) }
+    if part is .Some(q) {
+        let kx = at.w / w.to_f64()
+        let ky = at.h / h.to_f64()
+        let p = Edge { x0: std.f64.floor(at.x + q.x * kx) - 1.0, y0: std.f64.floor(at.y + q.y * ky) - 1.0, x1: std.f64.ceil(at.x + (q.x + q.w) * kx) + 1.0, y1: std.f64.ceil(at.y + (q.y + q.h) * ky) + 1.0, r: 0.0 }
+        if e.r <= 0.25 { e = e.within(p) }
+    }
+    f.lay_picture(w, h, px, al, ah, at, e, faint(look.opacity))
+}

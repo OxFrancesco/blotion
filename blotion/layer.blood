@@ -1,0 +1,128 @@
+namespace blotion
+
+/// A clean, see-through frame to draw a group on, so it can fade, turn or blur as one. Hand it back with `close`.
+/// An element with children and `opacity`, `transform`, `filter` or `mask` in Remotion.
+pub fn Frame.open(mut f: Frame) -> Frame { f.open_as(true) }
+
+/// The same for a scene that fills the whole frame, which is quicker.
+pub fn Frame.open_solid(mut f: Frame) -> Frame { f.open_as(false) }
+
+fn Frame.open_as(mut f: Frame, glass: bool) -> Frame {
+    let g = Frame.new(2, 2)
+    let found = false
+    for i in 0..f.spare.len() { if !found && f.spare[i].w == f.w && f.spare[i].h == f.h && (f.spare[i].alpha.len() > 0) == glass { std.mem.swap(mut g, mut f.spare[i]); found = true } }
+    if !found { if f.plan { g.w = f.w; g.h = f.h; if glass { g.alpha = [0u8] } } else { g = if glass { Frame.glass(f.w, f.h) } else { Frame.new(f.w, f.h) } } }
+    g.plan = f.plan
+    g.lean = f.lean
+    g.turn = f.turn
+    g.mark = 0
+    // Decoders belong to whoever is drawing.
+    std.mem.swap(mut g.feeds, mut f.feeds)
+    std.mem.swap(mut g.spare, mut f.spare)
+    if !f.plan && glass { g.wipe() }
+    g
+}
+
+/// Lays a group from `open` over this frame.
+pub fn Frame.close(mut f: Frame, move g: Frame, look: Look) {
+    f.take_back(mut g)
+    if f.noted(7, [g.mark.to_f64()]) { let _ = f.noted(5, look_notes(look)) }
+    else { f.lay_frame(g, place(0, 0, f.w, f.h), look) }
+    if !f.plan { f.keep(move g) }
+}
+
+/// What a group borrowed or noted goes back to its parent.
+fn Frame.take_back(mut f: Frame, mut g: Frame) {
+    std.mem.swap(mut g.feeds, mut f.feeds)
+    std.mem.swap(mut g.spare, mut f.spare)
+    for c in g.cues { f.cues.push(c) }
+    for s in g.sounds { f.sounds.push(s.clone()) }
+    g.cues.clear()
+    g.sounds.clear()
+}
+
+fn Frame.keep(mut f: Frame, move g: Frame) {
+    for i in 0..f.spare.len() { if f.spare[i].w == 2 { std.mem.swap(mut g, mut f.spare[i]); return } }
+    f.spare.push(move g)
+}
+
+/// Lays another frame over a box of this one.
+pub fn Frame.lay_frame(mut f: Frame, g: Frame, to: Place, look: Look) {
+    if f.noted(8, [g.mark.to_f64(), to.x, to.y, to.w, to.h]) { let _ = f.noted(5, look_notes(look)); return }
+    if g.alpha.len() == 0 { f.lay_any(g.w, g.h, g.px.view_of(), g.alpha.view_of(), g.alpha.view_of(), to, look); return }
+    let .Some(part) = g.drawn() else { return }
+    let soft = halve_side(g.alpha.view_of(), g.w, g.h)
+    f.lay_part(g.w, g.h, g.px.view_of(), g.alpha.view_of(), soft.view_of(), .Some(part), to, look)
+}
+
+/// The box around everything on a see-through frame, or `.None` when it's empty.
+fn Frame.drawn(f: Frame) -> Option<Place> {
+    let w = f.w
+    let top = f.h
+    let end: u64 = 0
+    let seen: Vec<u8> = Vec.filled<u8>(w, 0u8)
+    for y in 0..f.h { if gather_row(mut seen.items.slice_mut(0, w), f.alpha.view_of()[y * w..y * w + w]) { if y < top { top = y }; end = y + 1 } }
+    if end == 0 { return .None }
+    let left: u64 = 0
+    while seen[left] == 0 { left += 1 }
+    let right = w
+    while seen[right - 1] == 0 { right -= 1 }
+    .Some(place(left, top, right - left, end - top))
+}
+/// Adds a row to what's been seen of every column. Whether the row holds anything.
+fn gather_row(mut seen: [u8], a: [u8]) -> bool requires a.len == seen.len {
+    let any: u8 = 0
+    for i in 0..a.len { seen[i] = seen[i] | a[i]; any = any | a[i] }
+    any != 0
+}
+
+/// Keeps only what lies under the mask, placed at (`x`, `y`). CSS `mask-image` and `clip-path`, for a frame from `open`.
+pub fn Frame.mask(mut f: Frame, s: Stamp, x: f64, y: f64) {
+    if f.noted(s.key, [9.0, x, y]) { return }
+    if f.alpha.len() == 0 { return }
+    let full = Frame.glass(f.w, f.h)
+    full.stamp(s, x, y, ink(0xffffff), Look {})
+    f.keep_under(full.alpha.view_of())
+}
+
+@overflow(wrap)
+fn Frame.keep_under(mut f: Frame, m: [u8]) requires m.len == f.w * f.h {
+    let n = f.w * f.h
+    for i in 0..n {
+        let a = m[i].to_i32()
+        f.px[i] = (16 + ((f.px[i].to_i32() - 16) * a) / 255).to_u8()
+        f.alpha[i] = ((f.alpha[i].to_i32() * a + 127) / 255).to_u8()
+    }
+    let half = halve_side(m, f.w, f.h)
+    for i in 0..n / 4 {
+        let a = half[i].to_i32()
+        f.px[n + i] = (128 + ((f.px[n + i].to_i32() - 128) * a) / 255).to_u8()
+        f.px[n * 5 / 4 + i] = (128 + ((f.px[n * 5 / 4 + i].to_i32() - 128) * a) / 255).to_u8()
+    }
+}
+
+/// Adds up several drawings of one moment, for motion blur. Remotion's `<CameraMotionBlur>`.
+pub struct Exposure { sum: Vec<u32>, al: Vec<u32>, count: u32, mark: u64 }
+
+pub fn Frame.expose(f: Frame) -> Exposure { Exposure { sum: if f.plan { [] } else { std.Vec.filled<u32>(f.px.len(), 0u32) }, al: if f.plan { [] } else { std.Vec.filled<u32>(f.alpha.len(), 0u32) }, count: 0, mark: 0 } }
+
+/// Adds what's on `f` now. Draw the next moment over it and add again.
+@overflow(wrap)
+pub fn Exposure.add(mut e: Exposure, f: Frame) {
+    e.count += 1
+    if f.plan { e.mark = std.hash.wymix(e.mark ^ 0x51ED_270B_7A3C_9B1D, f.mark); return }
+    let n = e.sum.len()
+    let s = f.px.view_of()[0..n]
+    let i: u64 = 0
+    for x in mut e.sum { x += s[i].to_u32(); i += 1 }
+    for q in 0..e.al.len() { e.al[q] += f.alpha[q].to_u32() }
+}
+
+/// Puts the average back on the frame.
+@overflow(wrap)
+pub fn Exposure.develop(e: Exposure, mut f: Frame) requires e.count > 0 {
+    if f.plan { f.mark = e.mark; return }
+    let c = e.count
+    for i in 0..e.sum.len() { f.px[i] = ((e.sum[i] + c / 2) / c).to_u8() }
+    for i in 0..e.al.len() { f.alpha[i] = ((e.al[i] + c / 2) / c).to_u8() }
+}

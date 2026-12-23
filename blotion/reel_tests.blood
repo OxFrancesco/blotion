@@ -1,6 +1,0 @@
-namespace blotion
-
-test "a reel describes itself, footage and all" {
-    let r = Reel { w: 4, h: 2, fps: 30, segments: [Segment { from: 0, to: 3, clip: .None }, Segment { from: 3, to: 9, clip: .Some(Source { path: "a.mp4", start: 1.5, w: 4, h: 2 }) }] }
-    assert r.describe() == "size\t4\t2\t30\nsegment\t0\t3\nsegment\t3\t9\t1.5\ta.mp4\n"
-}
