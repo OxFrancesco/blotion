@@ -4,8 +4,9 @@ namespace blotion
 //
 // Remotion measures patterns from the middle of the picture with y going up, so the first stripe starts at the middle.
 
-/// The edge of a round dot, softened over a pixel and a half. `d` is how far inside it is.
+/// The edge of a round dot, softened over a pixel and a half, and of a square or line, over one. `d` is how far inside it is.
 fn dot_edge(d: f32) -> f32 { smoothstep(-0.75, 0.75, d) }
+fn side_edge(d: f32) -> f32 { smoothstep(-0.5, 0.5, d) }
 fn wrap(x: f32, n: f32) -> f32 { x - std.f32.floor(x / n) * n }
 /// How far `x` is from the nearest multiple of `n`.
 fn off_line(x: f32, n: f32) -> f32 { std.f32.abs(x - std.f32.floor(x / n + 0.5) * n) }
@@ -55,22 +56,25 @@ pub fn Sheet.halftone(mut s: Sheet, o: Halftone) {
     let ox = o.offsetX.to_f32()
     let oy = o.offsetY.to_f32()
     s.shade { from, x, y, _ => {
-        // The grid turns about the middle.
-        let dx = x - w / 2.0 - ox
-        let dy = y - h / 2.0 - oy
-        let gx = (dx * cs - dy * sn) / gap
-        let gy = (dy * cs + dx * sn) / gap
+        // The grid turns about the middle, and moves along its own axes: left for `offsetX`, down for `offsetY`.
+        let dx = x - w / 2.0
+        let dy = y - h / 2.0
+        let gx = (dx * cs - dy * sn + ox) / gap
+        let gy = (dy * cs + dx * sn - oy) / gap
         let cx = std.f32.floor(gx + 0.5)
         let cy = std.f32.floor(gy + 0.5)
-        let px = (cx * cs + cy * sn) * gap + w / 2.0 + ox
-        let py = (cy * cs - cx * sn) * gap + h / 2.0 + oy
+        let ux = cx * gap - ox
+        let uy = cy * gap + oy
+        let px = ux * cs + uy * sn + w / 2.0
+        let py = uy * cs - ux * sn + h / 2.0
         let c = if o.sampling == "nearest" { from.get(std.f32.floor(px).to_i64(), std.f32.floor(py).to_i64()) } else { from.at(px / w, py / h) }
         let l = c.whole().luma()
         let k = if o.invert { 1.0 - c.a + c.a * l } else { c.a * (1.0 - l) }
         let r = size / 2.0 * sat(k)
         let ax = std.f32.abs(gx - cx) * gap
         let ay = std.f32.abs(gy - cy) * gap
-        let hit = if o.shape == "circle" { dot_edge(r - std.f32.hypot(ax, ay)) } else if (if o.shape == "square" { std.f32.max(ax, ay) } else { ay }) <= r { 1.0 } else { 0.0 }
+        let hit = if o.shape == "circle" { dot_edge(r - std.f32.hypot(ax, ay)) } else { side_edge(r - (if o.shape == "square" { std.f32.max(ax, ay) } else { ay })) }
+        if r <= 0.0 { return Px {} }
         (if o.colorMode == "source" { c } else { ink }).scale(hit)
     } }
 }
@@ -176,20 +180,25 @@ pub fn Sheet.starburst(mut s: Sheet, o: Starburst) {
 pub struct LinearGradient { pub start: [f64; 2] = [0.0, 0.5], pub end: [f64; 2] = [1.0, 0.5], pub startColor: str = "#000000", pub endColor: str = "#ffffff" }
 pub fn Sheet.linear_gradient(mut s: Sheet, o: LinearGradient) {
     if s.noted("linear-gradient", "${o.start[0]} ${o.start[1]} ${o.end[0]} ${o.end[1]} ${o.startColor} ${o.endColor}") { return }
-    s.gradient_fill(o.start, o.end, css(o.startColor).whole(), css(o.endColor).whole(), false)
+    let from = css(o.startColor).whole()
+    let to = css(o.endColor).whole()
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { _, x, y, _ => from.mix(to, sat(along(o.start, o.end, x / w, y / h))).times_alpha() }
 }
 
 /// `repeatingLinearGradient`: the same gradient over and over.
 pub struct RepeatingLinearGradient { pub start: [f64; 2] = [0.5, 0.0], pub end: [f64; 2] = [0.5, 0.12], pub startColor: str = "#e49a35", pub endColor: str = "#361b0c" }
 pub fn Sheet.repeating_linear_gradient(mut s: Sheet, o: RepeatingLinearGradient) {
     if s.noted("repeating-linear-gradient", "${o.start[0]} ${o.start[1]} ${o.end[0]} ${o.end[1]} ${o.startColor} ${o.endColor}") { return }
-    s.gradient_fill(o.start, o.end, css(o.startColor).whole(), css(o.endColor).whole(), true)
-}
-
-fn Sheet.gradient_fill(mut s: Sheet, a: [f64; 2], b: [f64; 2], from: Px, to: Px, again: bool) {
-    let w = s.w.to_f32()
-    let h = s.h.to_f32()
-    s.shade { _, x, y, _ => { let t = along(a, b, x / w, y / h); from.mix(to, if again { fract(t) } else { sat(t) }).times_alpha() } }
+    // Unlike `linearGradient`, its bands cross the line at a right angle whatever the picture's shape.
+    let w = s.w.to_f64()
+    let h = s.h.to_f64()
+    let a = [o.start[0] * w, o.start[1] * h]
+    let b = [o.end[0] * w, o.end[1] * h]
+    let from = css(o.startColor).whole()
+    let to = css(o.endColor).whole()
+    s.shade { _, x, y, _ => from.mix(to, fract(along(a, b, x, y))).times_alpha() }
 }
 
 /// `dotGrid`: shows the picture through round dots, or with `invert` around them.
@@ -216,12 +225,14 @@ pub fn Sheet.halftone_linear_gradient(mut s: Sheet, o: HalftoneLinearGradient) {
     let ink = css(o.dotColor)
     let w = s.w.to_f32()
     let h = s.h.to_f32()
-    s.shade { from, x, y, p => {
+    s.shade { from, x, y, _ => {
         let cx = std.f32.floor((x - w / 2.0) / g + 0.5) * g + w / 2.0
         let cy = std.f32.floor((y - h / 2.0) / g + 0.5) * g + h / 2.0
         let r = a + (b - a) * sat(along(o.firstStopPosition, o.secondStopPosition, cx / w, cy / h))
         let k = if r <= 0.0 { 0.0 } else { dot_edge(r - std.f32.hypot(x - cx, y - cy)) }
-        if o.colorMode == "source" { from.at(cx / w, cy / h).scale(k) } else { p.under(ink.scale(if o.maskToSourceAlpha { k * p.a } else { k })) }
+        // The picture under the dots is one colour a cell too.
+        let c = from.at(cx / w, cy / h)
+        if o.colorMode == "source" { c.scale(k) } else { c.under(ink.scale(if o.maskToSourceAlpha { k * c.a } else { k })) }
     } }
 }
 
@@ -274,27 +285,24 @@ fn Tilted.of(z: f64, x: f64, y: f64, far: f64) -> Tilted {
     let (sz, cz) = std.f64.sin_cos(z * PI / 180.0)
     let (sx, cx) = std.f64.sin_cos(x * PI / 180.0)
     let (sy, cy) = std.f64.sin_cos(y * PI / 180.0)
-    // The plane turns in itself, then about x, then about y.
-    let across = [cy, 0.0f64, -sy]
-    let up = [sx * sy, cx, sx * cy]
-    let u: [f32; 3] = [0.0, 0.0, 0.0]
-    let v: [f32; 3] = [0.0, 0.0, 0.0]
-    for i in 0..3u64 { u[i] = (across[i] * cz - up[i] * sz).to_f32(); v[i] = (across[i] * sz + up[i] * cz).to_f32() }
+    // The plane turns about x, then y, then in the picture.
+    let u = [(cz * cy).to_f32(), (sz * cy).to_f32(), (0.0 - sy).to_f32()]
+    let v = [(cz * sy * sx - sz * cx).to_f32(), (sz * sy * sx + cz * cx).to_f32(), (cy * sx).to_f32()]
     Tilted { u, v, far: far.to_f32() }
 }
 /// Where on the plane a place in the picture is, and whether the plane can be seen there.
 fn Tilted.at(t: Tilted, x: f32, y: f32) -> (f32, f32, bool) {
-    let kx = if t.far > 0.0 { x / t.far } else { 0.0 }
-    let ky = if t.far > 0.0 { y / t.far } else { 0.0 }
-    let a = t.u[0] + kx * t.u[2]
-    let b = t.v[0] + kx * t.v[2]
-    let c = t.u[1] + ky * t.u[2]
-    let d = t.v[1] + ky * t.v[2]
+    // Without perspective Remotion turns the picture rather than the plane, so a plain rotation goes the other way.
+    if t.far <= 0.0 { return (x * t.u[0] + y * t.v[0], x * t.u[1] + y * t.v[1], true) }
+    let a = t.u[0] + x / t.far * t.u[2]
+    let b = t.v[0] + x / t.far * t.v[2]
+    let c = t.u[1] + y / t.far * t.u[2]
+    let d = t.v[1] + y / t.far * t.v[2]
     let q = a * d - b * c
     if std.f32.abs(q) < 0.000001 { return (0.0, 0.0, false) }
     let u = (x * d - b * y) / q
     let v = (a * y - c * x) / q
-    (u, v, t.far <= 0.0 || u * t.u[2] + v * t.v[2] < t.far)
+    (u, v, u * t.u[2] + v * t.v[2] < t.far)
 }
 
 /// `shine`: a band of light that sweeps across what isn't clear.
@@ -304,7 +312,7 @@ pub fn Sheet.shine(mut s: Sheet, o: Shine) {
     let (sn, cs) = std.f64.sin_cos(o.angle * PI / 180.0)
     let w = s.w.to_f64()
     let h = s.h.to_f64()
-    let far = std.f64.abs(w * cs) + std.f64.abs(h * sn) + 6.0 * std.f64.max(o.haloSigma, o.coreSigma)
+    let far = std.f64.abs(w * cs) + std.f64.abs(h * sn) + 6.0 * o.haloSigma
     let at = ((o.progress - 0.5) * far).to_f32()
     let n = sn.to_f32()
     let c = cs.to_f32()
@@ -342,6 +350,501 @@ fn test_card(u: f32, v: f32) -> Px {
     Px { r: c[0], g: c[1], b: c[2], a: 1.0 }
 }
 
+/// `emboss`: small raised dashes that lean one way and then the other, lit from the side.
+pub struct Emboss { pub amount: f64 = 0.7, pub size: f64 = 26.0, pub lineWidth: f64 = 7.0, pub depth: f64 = 0.75, pub angle: f64 = 0.0, pub lightAngle: f64 = 135.0, pub offset: f64 = 0.0 }
+pub fn Sheet.emboss(mut s: Sheet, o: Emboss) {
+    if s.noted("emboss", "${o.amount} ${o.size} ${o.lineWidth} ${o.depth} ${o.angle} ${o.lightAngle} ${o.offset}") { return }
+    let size = o.size.to_f32()
+    let r = std.f32.min(o.lineWidth.to_f32(), size) / 2.0
+    let k = o.amount.to_f32()
+    let depth = o.depth.to_f32()
+    let off = o.offset.to_f32()
+    let (sn, cs) = std.f64.sin_cos(o.angle * PI / 180.0)
+    let (ls, lc) = std.f64.sin_cos(o.lightAngle * PI / 180.0)
+    let n = sn.to_f32()
+    let c = cs.to_f32()
+    let lx = lc.to_f32() * 0.5846
+    let ly = ls.to_f32() * 0.5846
+    let mx = s.w.to_f32() / 2.0
+    let my = s.h.to_f32() / 2.0
+    s.shade { _, px, py, p => {
+        if p.a <= 0.0 { return Px {} }
+        let dx = px - mx
+        let up = my - py
+        let x = dx * c - up * n + off
+        let y = up * c + dx * n
+        let high = dash_height(x, y, size, r)
+        // The slope, measured a pixel and a half each way, turned back to how the picture lies.
+        let gu = dash_height(x + 1.59, y, size, r) - dash_height(x - 1.59, y, size, r)
+        let gv = dash_height(x, y + 1.59, size, r) - dash_height(x, y - 1.59, size, r)
+        let gx = (gu * c + gv * n) * 0.78 * depth
+        let gy = (gv * c - gu * n) * 0.78 * depth
+        let lit = (0.8113 - gx * lx - gy * ly) / std.f32.sqrt(1.0 + gx * gx + gy * gy)
+        let d = ((lit - 0.8113) * 1.2147 + depth * (high * 0.0784 - 0.0863)) * k
+        p.whole().each { v => sat(v + d) }.times_alpha()
+    } }
+}
+/// How high the relief is, from 0 to 1.
+fn dash_height(x: f32, y: f32, size: f32, r: f32) -> f32 {
+    let i = std.f32.floor(x / size)
+    let j = std.f32.floor(y / size)
+    let u = x - (i + 0.5) * size
+    let v = y - (j + 0.5) * size
+    let half = std.f32.max(size * 0.36 - r, 0.0)
+    let lean: f32 = if wrap(i + j, 2.0) < 1.0 { 1.0 } else { -1.0 }
+    let along = (u + v * lean) * 0.70710678
+    let across = (u - v * lean) * 0.70710678
+    let past = std.f32.max(std.f32.abs(along) - half, 0.0)
+    1.0 - smoothstep(-0.63, 0.65, std.f32.hypot(past, across) - r)
+}
+
+/// `flannel`: a plaid cloth, as light as the picture under it.
+pub struct Flannel { pub amount: f64 = 0.7, pub size: f64 = 96.0, pub softness: f64 = 0.18, pub baseColor: str = "#c92f3d", pub stripeColor: str = "#241015" }
+pub fn Sheet.flannel(mut s: Sheet, o: Flannel) {
+    if s.noted("flannel", "${o.amount} ${o.size} ${o.softness} ${o.baseColor} ${o.stripeColor}") { return }
+    let k = o.amount.to_f32()
+    let size = o.size.to_f32()
+    let soft = o.softness.to_f32()
+    let base = css(o.baseColor).whole()
+    let stripe = css(o.stripeColor).whole()
+    let h = s.h.to_f32()
+    s.shade { _, x, y, p => {
+        if p.a <= 0.0 { return Px {} }
+        let (wx, tx) = plaid(fract(x / size), soft)
+        let (wy, ty) = plaid(fract((h - y) / size), soft)
+        let cover = sat(std.f32.max(wx, tx * 0.72) + std.f32.max(wy, ty * 0.72)) * stripe.a
+        let dark = 1.0 - 0.28 * sat(wx * wy + tx * ty)
+        let q = p.whole()
+        let thread: f32 = if wrap(std.f32.floor(x) + std.f32.floor(h - y), 2.0) < 1.0 { 0.61 } else { 0.55 }
+        let l = (q.light() * 0.6 + thread) * dark
+        let c = base.mix(stripe, cover)
+        q.mix(Px { r: sat(c.r * l), g: sat(c.g * l), b: sat(c.b * l), a: q.a }, k).times_alpha()
+    } }
+}
+/// The wide stripe in the middle of a repeat, and the thin ones beside it.
+fn plaid(t: f32, soft: f32) -> (f32, f32) {
+    let d = std.f32.abs(t - 0.5)
+    (1.0 - smoothstep(0.17, 0.17 + std.f32.max(0.08 * soft, 0.002), d), 1.0 - smoothstep(0.018, 0.018 + std.f32.max(0.02 * soft, 0.0005), std.f32.abs(d - 0.25)))
+}
+
+// ---- textures made of noise
+//
+// Remotion's own random numbers aren't documented, so these have its look, sizes, contrast and options, with other bumps.
+
+/// A number from 0 to 1 for a whole place and a seed.
+@overflow(wrap)
+fn dice(x: i64, y: i64, seed: u64) -> f32 {
+    let a = std.hash.wymix((x + 1099511627776).to_u64() ^ 0xA076_1D64_78BD_642F, (y + 1099511627776).to_u64() ^ (seed * 0x9E37_79B9_7F4A_7C15 + 0xE703_7ED1_A0B4_28DB))
+    (a >> 40).to_f32() / 16777216.0
+}
+fn seeded(seed: f64) -> u64 { std.f64.to_bits(seed + 0.0) }
+
+/// Smooth bumps from 0 to 1, one a unit.
+fn bumps(x: f32, y: f32, seed: u64) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let i = fx.to_i64()
+    let j = fy.to_i64()
+    let u = smoothstep(0.0, 1.0, x - fx)
+    let v = smoothstep(0.0, 1.0, y - fy)
+    let a = dice(i, j, seed)
+    let b = dice(i, j + 1, seed)
+    let c = a + (dice(i + 1, j, seed) - a) * u
+    let d = b + (dice(i + 1, j + 1, seed) - b) * u
+    c + (d - c) * v
+}
+/// Layers of bumps, each twice as fine as the last and `keep` as strong. Still from 0 to 1.
+fn layered(x: f32, y: f32, seed: u64, layers: u64, keep: f32) -> f32 {
+    let t: f32 = 0.0
+    let all: f32 = 0.0
+    let k: f32 = 1.0
+    let z: f32 = 1.0
+    for i in 0..layers {
+        t += bumps(x * z + 17.3 * i.to_f32(), y * z - 9.1 * i.to_f32(), seed + i) * k
+        all += k
+        k *= keep
+        z *= 2.0
+    }
+    t / all
+}
+
+/// `fractalNoise`: clouds, ridges and strands in grey.
+pub struct FractalNoise { pub fractalType: str = "basic", pub noiseType: str = "soft-linear", pub scale: f64 = 100.0, pub complexity: f64 = 6.0, pub evolution: f64 = 0.0, pub contrast: f64 = 1.0, pub brightness: f64 = 0.0, pub offsetX: f64 = 0.0, pub offsetY: f64 = 0.0, pub subInfluence: f64 = 0.7, pub subScaling: f64 = 0.56, pub cycleEvolution: bool = false, pub cycle: f64 = 1.0, pub seed: f64 = 0.0, pub invert: bool = false, pub amount: f64 = 1.0 }
+pub fn Sheet.fractal_noise(mut s: Sheet, o: FractalNoise) {
+    if s.noted("fractal-noise", "${o.fractalType} ${o.noiseType} ${o.scale} ${o.complexity} ${o.evolution} ${o.contrast} ${o.brightness} ${o.offsetX} ${o.offsetY} ${o.subInfluence} ${o.subScaling} ${o.cycleEvolution} ${o.cycle} ${o.seed} ${o.invert} ${o.amount}") { return }
+    let n = Clouds.of(o)
+    let scale = o.scale.to_f32()
+    let mx = s.w.to_f32() / 2.0 + o.offsetX.to_f32()
+    let my = s.h.to_f32() / 2.0 + o.offsetY.to_f32()
+    let contrast = o.contrast.to_f32()
+    let bright = o.brightness.to_f32()
+    let k = o.amount.to_f32()
+    s.shade { _, x, y, p => {
+        if p.a <= 0.0 { return Px {} }
+        let v = sat((n.at((x - mx) / scale, (y - my) / scale) - 0.5) * contrast + 0.5 + bright)
+        let g = (if o.invert { 1.0 - v } else { v }) * p.a
+        p.mix(Px { r: g, g: g, b: g, a: p.a }, k)
+    } }
+}
+
+/// What a fractal noise needs at every pixel. `kind` and `join` are the places of its options in Remotion's lists.
+struct Clouds { kind: u64, join: u64, layers: u64, last: f32, keep: f32, finer: f32, now: u64, next: u64, part: f32 }
+fn Clouds.of(o: FractalNoise) -> Clouds {
+    let kinds = ["basic", "turbulent-smooth", "turbulent-basic", "turbulent-sharp", "dynamic", "dynamic-twist", "dynamic-progressive", "max", "strings"]
+    let joins = ["block", "linear", "soft-linear", "spline"]
+    let kind: u64 = 0
+    let join: u64 = 2
+    for i in 0..kinds.len() { if kinds[i] == o.fractalType { kind = i } }
+    for i in 0..joins.len() { if joins[i] == o.noiseType { join = i } }
+    let count = std.f64.clamp(o.complexity, 1.0, 20.0)
+    let layers = std.f64.ceil(count)
+    // The noise changes from one pattern to the next over each full turn.
+    let turn = o.evolution / 360.0
+    let from = std.f64.floor(turn)
+    let t = turn - from
+    let loops = std.f64.max(std.f64.floor(o.cycle), 1.0)
+    let a = if o.cycleEvolution { from - std.f64.floor(from / loops) * loops } else { from }
+    let b = if o.cycleEvolution && a + 1.0 >= loops { 0.0 } else { a + 1.0 }
+    let salt = seeded(o.seed)
+    Clouds { kind, join, layers: layers.to_u64(), last: (1.0 - (layers - count)).to_f32(), keep: o.subInfluence.to_f32(), finer: (1.0 / std.f64.max(o.subScaling, 0.1)).to_f32(), now: std.hash.wymix(salt ^ 0x51ED, seeded(a) ^ 0x2545_F491_4F6C_DD1D), next: std.hash.wymix(salt ^ 0x51ED, seeded(b) ^ 0x2545_F491_4F6C_DD1D), part: (t * t * t * (t * (t * 6.0 - 15.0) + 10.0)).to_f32() }
+}
+
+fn Clouds.at(c: Clouds, x: f32, y: f32) -> f32 {
+    let t: f32 = 0.0
+    let all: f32 = 0.0
+    let k: f32 = 1.0
+    let z: f32 = 1.0
+    let px = x
+    let py = y
+    for i in 0..c.layers {
+        let w = if i + 1 == c.layers { k * c.last } else { k }
+        if w <= 0.0 { break }
+        if c.kind >= 4 && c.kind <= 6 { let (a, b) = c.moved(x, y, i); px = a; py = b }
+        let n = c.shaped(c.cell(px * z + 31.7 * i.to_f32(), py * z + 11.9 * i.to_f32(), i))
+        if c.kind == 7 { t = std.f32.max(t, n * w) } else { t += n * w; all += w }
+        k *= c.keep
+        z *= c.finer
+    }
+    if c.kind == 7 { t } else { t / all }
+}
+/// How each style bends one layer.
+fn Clouds.shaped(c: Clouds, n: f32) -> f32 {
+    let d = std.f32.abs(2.0 * n - 1.0)
+    if c.kind == 1 { 1.0 - d * d } else if c.kind == 2 { 1.0 - d } else if c.kind == 3 { (1.0 - d) * (1.0 - d) } else if c.kind == 8 { std.f32.max(1.0 - d * d * 66.7, 0.0) } else { n }
+}
+/// Where the moving styles look for layer `i`: pushed about, twisted, or pushed more the finer the layer.
+fn Clouds.moved(c: Clouds, x: f32, y: f32, i: u64) -> (f32, f32) {
+    let a = c.cell(x + 5.2, y + 1.3, 90) - 0.5
+    let b = c.cell(x + 8.3, y + 2.8, 91) - 0.5
+    if c.kind == 5 { let (sn, cs) = std.f32.sin_cos(a * 3.0); return (x * cs - y * sn, x * sn + y * cs) }
+    let far: f32 = if c.kind == 6 { 0.25 * i.to_f32() } else { 0.6 }
+    (x + a * far, y + b * far)
+}
+/// One layer at this moment.
+fn Clouds.cell(c: Clouds, x: f32, y: f32, i: u64) -> f32 {
+    let a = joined_cells(x, y, c.now + i, c.join)
+    if c.part <= 0.0 { a } else { a + (joined_cells(x, y, c.next + i, c.join) - a) * c.part }
+}
+fn joined_cells(x: f32, y: f32, seed: u64, join: u64) -> f32 {
+    if join == 2 { return bumps(x, y, seed) }
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let i = fx.to_i64()
+    let j = fy.to_i64()
+    if join == 0 { return dice(i, j, seed) }
+    let u = x - fx
+    let v = y - fy
+    if join == 1 {
+        let a = dice(i, j, seed) * (1.0 - u) + dice(i + 1, j, seed) * u
+        let b = dice(i, j + 1, seed) * (1.0 - u) + dice(i + 1, j + 1, seed) * u
+        return a + (b - a) * v
+    }
+    let r: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for q in 0..4u64 { let w = j + q.to_i64() - 1; r[q] = cubic(dice(i - 1, w, seed), dice(i, w, seed), dice(i + 1, w, seed), dice(i + 2, w, seed), u) }
+    sat(cubic(r[0], r[1], r[2], r[3], v))
+}
+/// A Catmull-Rom curve from `b` to `c`.
+fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 { b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a))) }
+
+/// A landscape for contours, in pixels of height, as steep on average whatever its `scale`.
+fn land(x: f32, y: f32, scale: f32, detail: f32, smooth: f32, seed: u64) -> f32 {
+    let u = x / scale
+    let v = y / scale
+    let rough = detail * (1.0 - 0.6 * smooth)
+    let t = bumps(u, v, seed) + bumps(u * 2.0 + 7.7, v * 2.0 - 3.1, seed + 1) * 0.25
+    let fine = if rough <= 0.0 { 0.0 } else { (layered(u * 4.0, v * 4.0, seed + 2, 3, 0.5) - 0.5) * 0.45 * rough }
+    (t + fine) * scale * 0.95
+}
+
+/// `contourLines`: the height lines of a map.
+pub struct ContourLines { pub lineColor: str = "#ffffff", pub lineWidth: f64 = 1.5, pub spacing: f64 = 36.0, pub scale: f64 = 220.0, pub complexity: f64 = 0.65, pub smoothness: f64 = 0.55, pub seed: f64 = 0.0, pub offsetX: f64 = 0.0, pub offsetY: f64 = 0.0, pub opacity: f64 = 1.0, pub maskToSourceAlpha: bool = false }
+pub fn Sheet.contour_lines(mut s: Sheet, o: ContourLines) {
+    if s.noted("contour-lines", "${o.lineColor} ${o.lineWidth} ${o.spacing} ${o.scale} ${o.complexity} ${o.smoothness} ${o.seed} ${o.offsetX} ${o.offsetY} ${o.opacity} ${o.maskToSourceAlpha}") { return }
+    let c = css(o.lineColor).scale(o.opacity.to_f32())
+    let half = o.lineWidth.to_f32() / 2.0
+    let gap = o.spacing.to_f32()
+    let scale = o.scale.to_f32()
+    let detail = o.complexity.to_f32()
+    let smooth = o.smoothness.to_f32()
+    let ox = o.offsetX.to_f32()
+    let oy = o.offsetY.to_f32()
+    let salt = seeded(o.seed)
+    s.pattern(0.0, o.maskToSourceAlpha) { x, y => {
+        let h = land(x + ox, y + oy, scale, detail, smooth, salt)
+        let gx = land(x + ox + 1.0, y + oy, scale, detail, smooth, salt) - h
+        let gy = land(x + ox, y + oy + 1.0, scale, detail, smooth, salt) - h
+        let d = off_line(h, gap) / std.f32.max(std.f32.hypot(gx, gy), 0.02)
+        c.scale(1.0 - smoothstep(std.f32.max(half - 0.5, 0.0), half + 0.75, d))
+    } }
+}
+
+/// `liquidContours`: two colours in turn along a landscape, like poured paint.
+pub struct LiquidContours { pub firstColor: str = "#ff1a0a", pub secondColor: str = "#050505", pub spacing: f64 = 62.0, pub scale: f64 = 300.0, pub complexity: f64 = 0.0, pub smoothness: f64 = 1.0, pub seed: f64 = 4.0, pub offsetX: f64 = 13.4, pub offsetY: f64 = 0.0, pub phase: f64 = 3.23 }
+pub fn Sheet.liquid_contours(mut s: Sheet, o: LiquidContours) {
+    if s.noted("liquid-contours", "${o.firstColor} ${o.secondColor} ${o.spacing} ${o.scale} ${o.complexity} ${o.smoothness} ${o.seed} ${o.offsetX} ${o.offsetY} ${o.phase}") { return }
+    let a = css(o.firstColor)
+    let b = css(o.secondColor)
+    let gap = o.spacing.to_f32()
+    let scale = o.scale.to_f32()
+    let detail = o.complexity.to_f32() * 2.0
+    let soft = 0.5 + o.smoothness.to_f32()
+    let ox = o.offsetX.to_f32()
+    let oy = o.offsetY.to_f32()
+    let phase = o.phase.to_f32()
+    let salt = seeded(o.seed)
+    s.pattern(0.0, false) { x, y => {
+        let h = land(x + ox, y + oy, scale, detail, 0.0, salt) * 1.5
+        let gx = land(x + ox + 1.0, y + oy, scale, detail, 0.0, salt) * 1.5 - h
+        let gy = land(x + ox, y + oy + 1.0, scale, detail, 0.0, salt) * 1.5 - h
+        // How far into the first colour's band this is, in pixels.
+        let d = (0.25 - std.f32.abs(fract(h / gap + phase) - 0.5)) * gap / std.f32.max(std.f32.hypot(gx, gy), 0.02)
+        b.mix(a, smoothstep(0.0 - soft, soft, d))
+    } }
+}
+
+/// `speckle`: small round holes here and there.
+pub struct Speckle { pub density: f64 = 0.08, pub size: f64 = 4.0, pub randomness: f64 = 1.0 }
+pub fn Sheet.speckle(mut s: Sheet, o: Speckle) {
+    if s.noted("speckle", "${o.density} ${o.size} ${o.randomness}") { return }
+    if o.size <= 0.0 { return }
+    let size = o.size.to_f32()
+    let cell = size * 2.5
+    let some = o.density.to_f32()
+    let wild = o.randomness.to_f32()
+    let h = s.h.to_f32()
+    s.shade { _, x, y, p => {
+        let up = h - y
+        let i = std.f32.floor(x / cell)
+        let j = std.f32.floor(up / cell)
+        let a = i.to_i64()
+        let b = j.to_i64()
+        if dice(a, b, 1) >= some { return p }
+        let r = size / 2.0 * (1.0 - 0.6 * wild * dice(a, b, 2))
+        // A hole moves only as far as it stays inside its own cell.
+        let room = (cell - size) / 2.0 * wild
+        let cx = (i + 0.5) * cell + (dice(a, b, 3) * 2.0 - 1.0) * room
+        let cy = (j + 0.5) * cell + (dice(a, b, 4) * 2.0 - 1.0) * room
+        p.scale(1.0 - smoothstep(-1.0, 1.0, r - std.f32.hypot(x - cx, up - cy)))
+    } }
+}
+
+/// `burlap`: a coarse weave with dark gaps between its strands.
+pub struct Burlap { pub amount: f64 = 0.55, pub size: f64 = 5.0, pub roughness: f64 = 0.7, pub seed: f64 = 0.0, pub color: str = "#000000" }
+pub fn Sheet.burlap(mut s: Sheet, o: Burlap) {
+    if s.noted("burlap", "${o.amount} ${o.size} ${o.roughness} ${o.seed} ${o.color}") { return }
+    let k = o.amount.to_f32()
+    let size = o.size.to_f32()
+    let rough = o.roughness.to_f32()
+    let c = css(o.color).whole()
+    let salt = seeded(o.seed)
+    let h = s.h.to_f32()
+    s.shade { _, px, py, p => {
+        if p.a <= 0.0 { return Px {} }
+        let x = px / size
+        let y = (h - py) / size
+        // Broken fibres shift the strands a little, and patches of the cloth are more open than others.
+        let patch = layered(x / 7.0, y / 7.0, salt, 3, 0.6) - 0.5
+        let near = bumps(x * 1.7, y * 1.7, salt + 9) - 0.5
+        let dx = off_line(x, 1.0)
+        let dy = off_line(y, 1.0)
+        let gx = 1.0 - smoothstep(0.0, 0.26, dx)
+        let gy = 1.0 - smoothstep(0.0, 0.22, dy)
+        let faint = std.f32.max(gx * dice(std.f32.floor(x + 0.5).to_i64(), std.f32.floor(y).to_i64(), salt + 20), gy * dice(std.f32.floor(x).to_i64(), std.f32.floor(y + 0.5).to_i64(), salt + 21))
+        let hole = sat(gx * gy * 0.96 + faint * (0.12 + 0.75 * rough * sat(patch * 3.0 + near)))
+        let light = 1.03 + rough * near * 0.1
+        let q = p.whole()
+        let d = q.each { v => sat(v * light) }
+        // The colour lies in the gaps, as light as the picture.
+        let l = q.light()
+        let e = d.mix(Px { r: c.r * l, g: c.g * l, b: c.b * l, a: q.a }, hole * c.a)
+        q.mix(e, k).times_alpha()
+    } }
+}
+
+/// `lightLeak`: warm light that spreads over the picture until half way through `progress` and then goes.
+pub struct LightLeak { pub seed: f64 = 0.0, pub hueShift: f64 = 0.0, pub progress: f64 = 0.5 }
+pub fn Sheet.light_leak(mut s: Sheet, o: LightLeak) {
+    if s.noted("light-leak", "${o.seed} ${o.hueShift} ${o.progress}") { return }
+    if o.progress <= 0.0 || o.progress >= 1.0 { return }
+    let salt = seeded(o.seed)
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let first = std.f32.min(o.progress.to_f32() * 2.0, 1.0)
+    let then = std.f32.max(o.progress.to_f32() * 2.0 - 1.0, 0.0)
+    // Which corner it comes from.
+    let left = dice(1, 1, salt) < 0.5 || o.seed == 0.0
+    let low = dice(2, 1, salt) < 0.5 || o.seed == 0.0
+    let hue = Hue { degrees: o.hueShift }
+    let glow = Sheet { w: s.w, h: s.h, px: Vec.filled<u8>(s.w * s.h * 4, 0u8), plan: false, mark: 0 }
+    glow.shade { _, x, y, _ => {
+        let u = x / w
+        let v = y / h
+        let far = (if left { u } else { 1.0 - u }) * 0.75 + (if low { 1.0 - v } else { v }) * 0.35
+        let warp = (layered(u * 1.6, v * 1.1, salt, 2, 0.4) - 0.5) * 0.9
+        let there = 1.0 - smoothstep(first * 2.1 - 1.05, first * 2.1 - 0.6, far + warp)
+        let still = smoothstep(then * 2.1 - 1.05, then * 2.1 - 0.6, far + warp + 0.15)
+        let a = there * still
+        let n = bumps(u * 1.3 + 4.0, v * 1.3, salt + 5)
+        // From olive through orange to a clear yellow.
+        let c = Px { r: 0.70 + 0.3 * sat(n * 1.6), g: 0.59 + 0.4 * smoothstep(0.75, 1.0, n), b: 0.14 - 0.05 * n, a: 1.0 }
+        c.scale(a)
+    } }
+    glow.hue(hue)
+    s.shade { _, x, y, p => p.under(glow.get(x.to_i64(), y.to_i64())) }
+}
+
+/// `paper`: a sheet of paper with folds, crumples, fibres and specks, lit from the side.
+pub struct Paper { pub amount: f64 = 1.0, pub colorFront: str = "#9fadbc", pub colorBack: str = "#ffffff", pub contrast: f64 = 0.3, pub roughness: f64 = 0.4, pub fiber: f64 = 0.3, pub fiberSize: f64 = 0.2, pub crumples: f64 = 0.3, pub crumpleSize: f64 = 0.35, pub folds: f64 = 0.65, pub foldCount: f64 = 5.0, pub drops: f64 = 0.2, pub fade: f64 = 0.0, pub seed: f64 = 6.0, pub scale: f64 = 0.6 }
+pub fn Sheet.paper(mut s: Sheet, o: Paper) {
+    if s.noted("paper", "${o.amount} ${o.colorFront} ${o.colorBack} ${o.contrast} ${o.roughness} ${o.fiber} ${o.fiberSize} ${o.crumples} ${o.crumpleSize} ${o.folds} ${o.foldCount} ${o.drops} ${o.fade} ${o.seed} ${o.scale}") { return }
+    let k = o.amount.to_f32()
+    let front = css(o.colorFront).whole()
+    let back = css(o.colorBack).whole()
+    let contrast = o.contrast.to_f32()
+    let rough = o.roughness.to_f32()
+    let fiber = o.fiber.to_f32()
+    let folds = o.folds.to_f32()
+    let crumples = o.crumples.to_f32()
+    let drops = o.drops.to_f32()
+    let fade = o.fade.to_f32()
+    let salt = seeded(o.seed)
+    let unit = s.h.to_f32() * o.scale.to_f32()
+    let strand = std.f32.max(o.fiberSize.to_f32(), 0.01) * 12.0
+    let crease = std.f32.max(o.crumpleSize.to_f32(), 0.01) * unit * 0.6
+    let lines = fold_lines(o.foldCount, salt)
+    let strong = 0.6 + contrast * 1.3
+    let sink = 0.14 * std.f32.pow(contrast, 0.45)
+    let mx = s.w.to_f32() / 2.0
+    let my = s.h.to_f32() / 2.0
+    s.shade { _, px, py, p => {
+        if p.a <= 0.0 { return Px {} }
+        let x = px - mx
+        let y = my - py
+        let lit: f32 = 0.0
+        if rough > 0.0 { lit += (bumps(px / 1.5, py / 1.5, salt + 1) - bumps(px / 1.5 + 0.7, py / 1.5 + 0.7, salt + 1)) * 0.13 * rough }
+        if fiber > 0.0 { lit += (std.f32.abs(bumps(x / strand, y / strand, salt + 2) - 0.5) * 2.0 - 0.38) * 0.3 * fiber }
+        if crumples > 0.0 { lit += crumpled(x / crease, y / crease, salt + 3) * 0.11 * crumples }
+        if folds > 0.0 { lit += folded(lines, x / unit, y / unit) * 0.17 * folds }
+        if drops > 0.0 { lit += speck(x / 9.0, y / 9.0, salt + 4) * 0.2 * drops }
+        if fade > 0.0 { lit *= 1.0 - fade * smoothstep(0.3, 0.7, layered(x / unit, y / unit, salt + 5, 2, 0.5)) }
+        lit *= strong
+        let q = p.whole()
+        // Light places take the front colour and dark ones the back colour, and all of it gets a little darker.
+        let up = std.f32.max(lit, 0.0)
+        let down = std.f32.max(0.0 - lit, 0.0)
+        let d = Px {
+            r: sat(q.r * 0.8 - sink * std.f32.min(q.r * 4.0, 1.0) + (up * front.r * front.a - down * back.r * back.a) * 1.4),
+            g: sat(q.g * 0.8 - sink * std.f32.min(q.g * 4.0, 1.0) + (up * front.g * front.a - down * back.g * back.a) * 1.4),
+            b: sat(q.b * 0.8 - sink * std.f32.min(q.b * 4.0, 1.0) + (up * front.b * front.a - down * back.b * back.a) * 1.4),
+            a: q.a,
+        }
+        q.mix(d, k).times_alpha()
+    } }
+}
+/// Folds as lines: a point on each and the way across it.
+fn fold_lines(count: f64, seed: u64) -> Vec<[f32; 4]> {
+    let o: Vec<[f32; 4]> = []
+    for i in 0..std.f64.clamp(count, 0.0, 15.0).to_u64() {
+        let n = i.to_i64()
+        let (sn, cs) = std.f32.sin_cos(dice(n, 0, seed + 30) * 6.2831853)
+        o.push([(dice(n, 1, seed + 30) - 0.5) * 2.6, (dice(n, 2, seed + 30) - 0.5) * 1.6, cs, sn])
+    }
+    o
+}
+/// Each fold is bright right beside its line and fades away on one side.
+fn folded(lines: Vec<[f32; 4]>, x: f32, y: f32) -> f32 {
+    let t: f32 = 0.0
+    for l in lines {
+        let d = (x - l[0]) * l[2] + (y - l[1]) * l[3]
+        if d > 0.0 { t = std.f32.max(t, std.f32.exp(-d * 1.8)) }
+    }
+    t
+}
+/// Light and shade along the edges between cells of random shapes.
+fn crumpled(x: f32, y: f32, seed: u64) -> f32 {
+    let i = std.f32.floor(x).to_i64()
+    let j = std.f32.floor(y).to_i64()
+    let a: f32 = 9.0
+    let b: f32 = 9.0
+    let side: f32 = 0.0
+    for q in 0..9u64 {
+        let n = i + (q % 3).to_i64() - 1
+        let m = j + (q / 3).to_i64() - 1
+        let dx = n.to_f32() + dice(n, m, seed) - x
+        let dy = m.to_f32() + dice(n, m, seed + 1) - y
+        let d = std.f32.hypot(dx, dy)
+        if d < a { b = a; a = d; side = if dx + dy > 0.0 { 1.0 } else { -1.0 } } else if d < b { b = d }
+    }
+    std.f32.exp((a - b) * 14.0) * side
+}
+/// Small specks, a few in every hundred places.
+fn speck(x: f32, y: f32, seed: u64) -> f32 {
+    let i = std.f32.floor(x)
+    let j = std.f32.floor(y)
+    let a = i.to_i64()
+    let b = j.to_i64()
+    if dice(a, b, seed) > 0.04 { return 0.0 }
+    let r = 0.1 + 0.25 * dice(a, b, seed + 1)
+    1.0 - smoothstep(r * 0.7, r, std.f32.hypot(x - i - 0.5, y - j - 0.5))
+}
+
+/// `shrinkwrap`: tight clear plastic, with wrinkles that bend the picture and catch the light.
+pub struct Shrinkwrap { pub amount: f64 = 1.0, pub displacement: f64 = 5.0, pub highlightIntensity: f64 = 0.75, pub wrinkleDensity: f64 = 0.42, pub edgeTension: f64 = 0.45, pub phase: f64 = 0.0, pub seed: f64 = 0.0 }
+pub fn Sheet.shrinkwrap(mut s: Sheet, o: Shrinkwrap) {
+    if s.noted("shrinkwrap", "${o.amount} ${o.displacement} ${o.highlightIntensity} ${o.wrinkleDensity} ${o.edgeTension} ${o.phase} ${o.seed}") { return }
+    let k = o.amount.to_f32()
+    let push = o.displacement.to_f32()
+    let shine = o.highlightIntensity.to_f32()
+    let tight = 0.009 + 0.026 * o.wrinkleDensity.to_f32()
+    let edge = o.edgeTension.to_f32()
+    let phase = o.phase.to_f32()
+    let salt = seeded(o.seed)
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    s.shade { from, x, y, p => {
+        let a = wrinkle(x, y, tight, phase, salt)
+        let gx = wrinkle(x + 2.0, y, tight, phase, salt) - a
+        let gy = wrinkle(x, y + 2.0, tight, phase, salt) - a
+        let q = from.at((x + gx * push * 4.0) / w, (y + gy * push * 4.0) / h)
+        // Ridges glint in patches.
+        let patch = smoothstep(0.3, 0.8, bumps(x * tight * 0.8, y * tight * 0.8, salt + 7))
+        let rim = 1.0 + edge * 0.4 * smoothstep(0.7, 1.0, std.f32.max(std.f32.abs(x / w * 2.0 - 1.0), std.f32.abs(y / h * 2.0 - 1.0)))
+        let glint = sat(std.f32.pow(a, 3.0) * patch * rim * shine * 0.72)
+        let shade = 1.0 - 0.03 * (1.0 - a)
+        let c = Px { r: q.r * shade, g: q.g * shade, b: q.b * shade, a: q.a }
+        p.mix(Px { r: c.r + (c.a - c.r) * glint, g: c.g + (c.a - c.g) * glint, b: c.b + (c.a - c.b) * glint, a: c.a }, k)
+    } }
+}
+/// Ridges from 0 to 1 that run across the picture and wander.
+fn wrinkle(x: f32, y: f32, tight: f32, phase: f32, seed: u64) -> f32 {
+    let u = x * tight
+    let v = y * tight
+    let bend = layered(u * 0.35, v * 0.35 + phase * 0.2, seed, 3, 0.5) * 9.0
+    let t = std.f32.sin((u * 0.6 + v) * 3.1 + bend * 1.6 + phase)
+    let fine = bumps(u * 3.0 + bend, v * 1.2, seed + 3)
+    sat((0.5 + 0.5 * t) * (0.55 + 0.75 * fine))
+}
+
 fn Sheet.pattern_effect(mut s: Sheet, name: str, o: Options) -> bool {
     let mask = o.on("maskToSourceAlpha", false)
     let colors = o.texts("colors", PALE)
@@ -376,6 +879,33 @@ fn Sheet.pattern_effect(mut s: Sheet, name: str, o: Options) -> bool {
     }
     else if name == "shine" { let d = Shine {}; s.shine(Shine { progress: o.num("progress", d.progress), angle: o.num("angle", d.angle), haloSigma: o.num("haloSigma", d.haloSigma), coreSigma: o.num("coreSigma", d.coreSigma), haloIntensity: o.num("haloIntensity", d.haloIntensity), coreIntensity: o.num("coreIntensity", d.coreIntensity) }) }
     else if name == "tv-signal-off" { s.tv_signal_off(TvSignalOff { amount: o.num("amount", 1.0) }) }
+    else { return s.texture_effect(name, o) }
+    true
+}
+
+fn Sheet.texture_effect(mut s: Sheet, name: str, o: Options) -> bool {
+    if name == "emboss" { let d = Emboss {}; s.emboss(Emboss { amount: o.num("amount", d.amount), size: o.num("size", d.size), lineWidth: o.num("lineWidth", d.lineWidth), depth: o.num("depth", d.depth), angle: o.num("angle", d.angle), lightAngle: o.num("lightAngle", d.lightAngle), offset: o.num("offset", d.offset) }) }
+    else if name == "flannel" { let d = Flannel {}; s.flannel(Flannel { amount: o.num("amount", d.amount), size: o.num("size", d.size), softness: o.num("softness", d.softness), baseColor: o.text("baseColor", d.baseColor), stripeColor: o.text("stripeColor", d.stripeColor) }) }
+    else if name == "fractal-noise" {
+        let d = FractalNoise {}
+        s.fractal_noise(FractalNoise { fractalType: o.text("fractalType", d.fractalType), noiseType: o.text("noiseType", d.noiseType), scale: o.num("scale", d.scale), complexity: o.num("complexity", d.complexity), evolution: o.num("evolution", d.evolution), contrast: o.num("contrast", d.contrast), brightness: o.num("brightness", d.brightness), offsetX: o.num("offsetX", 0.0), offsetY: o.num("offsetY", 0.0), subInfluence: o.num("subInfluence", d.subInfluence), subScaling: o.num("subScaling", d.subScaling), cycleEvolution: o.on("cycleEvolution", false), cycle: o.num("cycle", d.cycle), seed: o.num("seed", d.seed), invert: o.on("invert", false), amount: o.num("amount", d.amount) })
+    }
+    else if name == "contour-lines" {
+        let d = ContourLines {}
+        s.contour_lines(ContourLines { lineColor: o.text("lineColor", d.lineColor), lineWidth: o.num("lineWidth", d.lineWidth), spacing: o.num("spacing", d.spacing), scale: o.num("scale", d.scale), complexity: o.num("complexity", d.complexity), smoothness: o.num("smoothness", d.smoothness), seed: o.num("seed", d.seed), offsetX: o.num("offsetX", d.offsetX), offsetY: o.num("offsetY", d.offsetY), opacity: o.num("opacity", d.opacity), maskToSourceAlpha: o.on("maskToSourceAlpha", false) })
+    }
+    else if name == "liquid-contours" {
+        let d = LiquidContours {}
+        s.liquid_contours(LiquidContours { firstColor: o.text("firstColor", d.firstColor), secondColor: o.text("secondColor", d.secondColor), spacing: o.num("spacing", d.spacing), scale: o.num("scale", d.scale), complexity: o.num("complexity", d.complexity), smoothness: o.num("smoothness", d.smoothness), seed: o.num("seed", d.seed), offsetX: o.num("offsetX", d.offsetX), offsetY: o.num("offsetY", d.offsetY), phase: o.num("phase", d.phase) })
+    }
+    else if name == "speckle" { let d = Speckle {}; s.speckle(Speckle { density: o.num("density", d.density), size: o.num("size", d.size), randomness: o.num("randomness", d.randomness) }) }
+    else if name == "burlap" { let d = Burlap {}; s.burlap(Burlap { amount: o.num("amount", d.amount), size: o.num("size", d.size), roughness: o.num("roughness", d.roughness), seed: o.num("seed", d.seed), color: o.text("color", d.color) }) }
+    else if name == "light-leak" { let d = LightLeak {}; s.light_leak(LightLeak { seed: o.num("seed", d.seed), hueShift: o.num("hueShift", d.hueShift), progress: o.num("progress", d.progress) }) }
+    else if name == "paper" {
+        let d = Paper {}
+        s.paper(Paper { amount: o.num("amount", d.amount), colorFront: o.text("colorFront", d.colorFront), colorBack: o.text("colorBack", d.colorBack), contrast: o.num("contrast", d.contrast), roughness: o.num("roughness", d.roughness), fiber: o.num("fiber", d.fiber), fiberSize: o.num("fiberSize", d.fiberSize), crumples: o.num("crumples", d.crumples), crumpleSize: o.num("crumpleSize", d.crumpleSize), folds: o.num("folds", d.folds), foldCount: o.num("foldCount", d.foldCount), drops: o.num("drops", d.drops), fade: o.num("fade", d.fade), seed: o.num("seed", d.seed), scale: o.num("scale", d.scale) })
+    }
+    else if name == "shrinkwrap" { let d = Shrinkwrap {}; s.shrinkwrap(Shrinkwrap { amount: o.num("amount", d.amount), displacement: o.num("displacement", d.displacement), highlightIntensity: o.num("highlightIntensity", d.highlightIntensity), wrinkleDensity: o.num("wrinkleDensity", d.wrinkleDensity), edgeTension: o.num("edgeTension", d.edgeTension), phase: o.num("phase", d.phase), seed: o.num("seed", d.seed) }) }
     else { return false }
     true
 }
