@@ -180,11 +180,15 @@ pub fn Sheet.pattern(mut s: Sheet, o: Pattern) {
     let (ro, re, co, ce) = (o.rowOffset.to_f32(), o.rowOffsetEvery.to_f32(), o.columnOffset.to_f32(), o.columnOffsetEvery.to_f32())
     // Columns that slide can bring a tile in from rows away. Look at every row that could reach.
     let most = std.f32.abs(co) * (if ce > 0.0 { ce } else { std.f32.ceil((std.num.max(w, h) * 2.0 + std.f32.abs(ro) * h / ph) / pw) + 1.0 })
-    let reach = if co == 0.0 { 0i64 } else { std.f32.ceil(most / ph).to_i64() + 1 }
+    let all = if co == 0.0 { 0.0f32 } else { std.f32.ceil(most / ph) + 1.0 }
+    // Tiny tiles that slide far would take for ever, so then only look around the likeliest row.
+    let many = all > 64.0
+    let reach: i64 = if many { 64 } else { all.to_i64() }
     s.pull { x, y => {
         let dx = x - ox
         let dy = y - oy
-        let base = std.f32.floor(dy / ph)
+        let near = std.f32.floor(dx / pw)
+        let base = std.f32.floor((if many { dy - co * (if ce > 0.0 { modulo(near, ce) } else { near }) } else { dy }) / ph)
         let found = (-9.0f32, -9.0f32)
         for i in 0..2 * reach + 1 {
             let row = base + (i - reach).to_f32()
