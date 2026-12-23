@@ -12,7 +12,7 @@ const Title: React.FC<{text: string}> = ({text}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   return (
-    <AbsoluteFill className={styles.title}>
+    <AbsoluteFill className={styles.title} style={{flexDirection: 'row'}}>
       {text.split(' ').map((word, i) => {
         const up = spring({frame, fps, delay: i * 4, config: {damping: 14}});
         return <span key={i} style={{display: 'inline-block', opacity: up, transform: `translateY(${(1 - up) * 80}px)`}}>{word}</span>;

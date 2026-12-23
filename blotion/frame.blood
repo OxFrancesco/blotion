@@ -167,20 +167,26 @@ fn Edge.round_box(e: Edge) -> (f64, f64, f64, f64) { if e.cut { (e.cx0, e.cy0, e
 
 fn unit(x: f64) -> f64 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x } }
 
-/// How much of the pixel at (`x`, `y`) the box covers, 0 to 255.
+@inline
+fn low(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline
+fn high(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+/// How much of the pixel at (`x`, `y`) the box covers, 0 to 255. Runs for every pixel of a rim, so it calls nothing that might not be inlined.
+@inline
 fn Edge.at(e: Edge, x: u64, y: u64) -> u32 {
     let px = x.to_f64()
     let py = y.to_f64()
-    let flat = unit(std.num.min(px + 1.0, e.x1) - std.num.max(px, e.x0)) * unit(std.num.min(py + 1.0, e.y1) - std.num.max(py, e.y0))
+    let flat = unit(low(px + 1.0, e.x1) - high(px, e.x0)) * unit(low(py + 1.0, e.y1) - high(py, e.y0))
     if e.r <= 0.25 { return (flat * 255.0 + 0.5).to_u32() }
     let cx = px + 0.5
     let cy = py + 0.5
     let (x0, y0, x1, y1) = e.round_box()
-    let dx = std.num.max(x0 + e.r - cx, cx - x1 + e.r)
-    let dy = std.num.max(y0 + e.r - cy, cy - y1 + e.r)
+    let dx = high(x0 + e.r - cx, cx - x1 + e.r)
+    let dy = high(y0 + e.r - cy, cy - y1 + e.r)
     if dx <= 0.0 || dy <= 0.0 { return (flat * 255.0 + 0.5).to_u32() }
     let bend = unit(e.r - std.f64.sqrt(dx * dx + dy * dy) + 0.5)
-    ((if e.cut { std.num.min(flat, bend) } else { bend }) * 255.0 + 0.5).to_u32()
+    ((if e.cut { low(flat, bend) } else { bend }) * 255.0 + 0.5).to_u32()
 }
 
 /// The pixels it touches, and how many on each side may be partly covered.

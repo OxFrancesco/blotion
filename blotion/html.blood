@@ -15,7 +15,7 @@ struct Afloat { left: bool, x0: f64, x1: f64, y0: f64, y1: f64 }
 /// A counter, and the element it goes away with.
 struct Count { name: str, value: i64, home: u64 }
 
-struct Tree { nodes: Vec<Node>, k: Units, dom: Dom, said: Vec<Vec<(str, str)>>, passed: Vec<Vec<(str, str)>>, cast: Cast, counts: Vec<Count> = [], quoted: u64 = 0, foreign: Vec<(u64, u64)> = [], afloat: Vec<Afloat> = [], fx: f64 = 0.0, fy: f64 = 0.0, lines_left: i64 = -1, room_h: f64 = -1.0 }
+struct Tree { special: bool = false, nodes: Vec<Node>, k: Units, dom: Dom, said: Vec<Vec<(str, str)>>, passed: Vec<Vec<(str, str)>>, cast: Cast, counts: Vec<Count> = [], quoted: u64 = 0, foreign: Vec<(u64, u64)> = [], afloat: Vec<Afloat> = [], fx: f64 = 0.0, fy: f64 = 0.0, lines_left: i64 = -1, room_h: f64 = -1.0 }
 
 fn Tree.attr(t: Tree, i: u64, name: str) -> str { if t.nodes[i].tag.starts_with("#") { "" } else { t.dom.marks[t.nodes[i].el].get(name) } }
 

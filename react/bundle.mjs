@@ -96,5 +96,5 @@ try {
   await build(page);
   if (process.argv.includes('--watch')) { const c = await context({...app, plugins: [plugin, {name: 'swap', setup(b) { b.onEnd((r) => { if (swap(r)) console.error('blotion: built'); }); }}]}); await c.watch(); }
   else swap(await build(app));
-} catch (e) { if (!e.errors) console.error(e); process.exit(1); }
+} catch (e) { if (!e.errors) console.error(e); else if (e.errors.some((x) => /^Could not resolve/.test(x.text)) && read(join(root, 'package.json'))?.dependencies && !existsSync(join(root, 'node_modules'))) console.error(`blotion: the project's packages aren't there yet: run "npm install" in ${root}`); process.exit(1); }
 void isAbsolute;

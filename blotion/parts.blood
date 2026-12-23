@@ -3,6 +3,9 @@ namespace blotion
 // Elements that aren't HTML, for pages that a script writes (see ../react): a transition between two scenes, effects over what's inside,
 // and a Lottie. And where every element ends up, for scripts that measure.
 
+/// Whether an element is one of these. `blot-p` is only text that a style sheet puts in.
+fn Node.is_part(n: Node) -> bool { n.tag.starts_with("blot-") && n.tag != "blot-p" }
+
 /// Paints a `blot-` element, which `web.blood` leaves to this.
 fn Tree.paint_part(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
     let tag = t.nodes[i].tag.clone()

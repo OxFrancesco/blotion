@@ -58,7 +58,9 @@ fn Web.grow(mut w: Web, f: Frame, src: str, wide: f64, high: f64) -> Tree needs 
             w.add_font(q.family, at, if q.high > q.low { 0.0 } else { q.low }, q.slant) catch { _ => () }
         }
     }
-    Tree.of(move d, Cast { base: std.mem.replace(mut w.base, Rules.new()), rules: std.mem.replace(mut w.sheet, Rules.new()), scopes: [Scope { up: 0, list: [] }], k, time: w.time ?? f.now }, wide, high)
+    let t = Tree.of(move d, Cast { base: std.mem.replace(mut w.base, Rules.new()), rules: std.mem.replace(mut w.sheet, Rules.new()), scopes: [Scope { up: 0, list: [] }], k, time: w.time ?? f.now }, wide, high)
+    t.special = src.contains("<blot-")
+    t
 }
 /// The page once more, when it asks about the size of its containers: the first layout says how large they are.
 fn Web.grow_again(mut w: Web, move t: Tree, mut f: Frame, wide: f64, high: f64) -> Tree needs { Native, std.sys.Fs } fails { Refused } {
@@ -107,7 +109,7 @@ fn Style.clamp_y(s: Style, v: f64, whole: f64, across: f64) -> f64 {
     std.num.max(o, std.num.max(s.outer(s.min_h, whole, fr), fr))
 }
 
-fn Node.is_media(n: Node) -> bool { n.tag == "img" || n.tag == "Img" || n.tag == "video" || n.tag == "Video" || n.tag == "OffthreadVideo" || n.tag == "svg" || n.tag == "#picture" || n.tag == "blot-lottie" }
+fn Node.is_media(n: Node) -> bool { n.tag == "img" || n.tag == "Img" || n.tag == "video" || n.tag == "Video" || n.tag == "OffthreadVideo" || n.tag == "svg" || n.tag == "#picture" || n.tag.len() == 11 && n.tag == "blot-lottie" }
 fn Node.is_inline(n: Node) -> bool { n.tag == "#text" || n.tag == "br" || n.style.show == Show.Inline || n.style.show == Show.InlineBlock || n.style.in_line }
 /// Whether it stands in a line as one piece.
 fn Node.is_atom(n: Node) -> bool { n.style.show == Show.InlineBlock || n.style.in_line || n.is_media() && n.is_inline() }

@@ -161,7 +161,7 @@ fn Tree.is_item(t: Tree, c: u64) -> bool { let p = t.nodes[t.nodes[c].up].style.
 /// Whether an element is painted as one, with a `z-index` order of its own inside.
 fn Tree.is_context(t: Tree, i: u64) -> bool {
     let s = t.nodes[i].style
-    if i == 0 || t.nodes[i].tag == "#foreign" || t.nodes[i].tag.starts_with("blot-") && t.nodes[i].tag != "blot-p" { return true }
+    if i == 0 || t.nodes[i].tag == "#foreign" || t.special && t.nodes[i].is_part() { return true }
     if s.show == Show.Inline && !t.nodes[i].is_media() || t.nodes[i].tag == "#text" { return false }
     s.stand == Stand.Fixed || s.sticky || !s.z_auto && (s.stand != Stand.Static || t.is_item(i)) || s.opacity < 1.0 || s.steps.len() > 0 || s.filter != "" || s.behind != "" || s.clip != "" || s.mask_image != "" || !(s.blend is .Normal) || s.isolate || s.solid || s.depth > 0.0
 }
@@ -262,7 +262,6 @@ fn Tree.paint_op(t: Tree, mut w: Web, mut f: Frame, o: Op, b: Brush) needs { Nat
     else if o.what == 3 { t.paint(mut w, mut f, o.node, o.x, o.y, b)? }
     else if o.what == 5 { t.paint_outline(mut w, mut f, o.node, o.x, o.y, b) }
     else if o.what == 6 { t.paint_columns(mut w, mut f, o.node, o.x, o.y, b)? }
-    else if o.what == 7 { t.paint_part(mut w, mut f, o.node, o.x, o.y, b)? }
 }
 
 /// An element with everything that belongs to it, in the order CSS gives.
@@ -277,7 +276,7 @@ fn Tree.ops_of(t: Tree, i: u64, x: f64, y: f64, mode: u8) -> (Vec<Op>, Vec<Chain
     let inner: u64 = 0
     if n.style.hidden && !n.is_media() { ch.push(Chain { up: 0, node: i, x, y }); inner = 1 }
     let o: Vec<Op> = [Op { what: 0, node: i, x, y, chain: 0, z: 0 }]
-    if n.tag.starts_with("blot-") && n.tag != "blot-p" { o.push(Op { what: 7, node: i, x, y, chain: 0, z: 0 }); return (move o, move ch) }
+    if t.special && n.is_part() { o.push(Op { what: 6, node: i, x, y, chain: 0, z: 0 }); return (move o, move ch) }
     if n.halves.len() > 0 { s.text.push(Op { what: 6, node: i, x, y, chain: inner, z: 0 }) }
     else {
         if n.is_media() || n.rows.len() > 0 { s.text.push(Op { what: 1, node: i, x, y, chain: inner, z: 0 }) }
@@ -292,6 +291,8 @@ fn Tree.ops_of(t: Tree, i: u64, x: f64, y: f64, mode: u8) -> (Vec<Op>, Vec<Chain
 
 /// Text in columns: the one long column, shown a piece at a time.
 fn Tree.paint_columns(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    // `ops_of` sends special elements this way too.
+    if t.special && t.nodes[i].is_part() { t.paint_part(mut w, mut f, i, x, y, b)?; return }
     let n = t.nodes[i]
     let (x0, y0) = t.corner(i, n.w)
     let gap = t.column_gap(i, n.w)
