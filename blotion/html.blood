@@ -2,7 +2,7 @@ namespace blotion
 
 /// An element that takes up room, or a piece of text when `tag` is `#text`. `el` is where it stands in the markup, and `scope` where its
 /// variables are. Places are relative to the parent's corner. `halves` are the parts of its content each column shows, from and to.
-struct Node { tag: str, text: str, up: u64, el: u64, scope: u64, kids: Vec<u64>, style: Style, x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, rows: Vec<TextRow> = [], halves: Vec<(f64, f64)> = [], step: f64 = 0.0, gone: bool = false, tracks: [Vec<f64>; 2] = [[], []], most: f64 = -1.0, least: f64 = -1.0, asked: [f64; 4] = [-9.0, -9.0, -9.0, -9.0], turned: u8 = 0, head: f64 = 0.0 }
+struct Node { tag: str, text: str, up: u64, el: u64, scope: u64, kids: Vec<u64>, style: Style, x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, rows: Vec<TextRow> = [], halves: Vec<(f64, f64)> = [], step: f64 = 0.0, gone: bool = false, tracks: [Vec<f64>; 2] = [[], []], most: f64 = -1.0, least: f64 = -1.0, asked: [f64; 4] = [-9.0, -9.0, -9.0, -9.0], turned: u8 = 0, head: f64 = 0.0, inner: f64 = 0.0 }
 
 /// A line of text with what stands on it. `y` is its top and `base` its baseline, from the element's corner.
 struct TextRow { y: f64, h: f64, base: f64, bits: Vec<TextBit> }
@@ -106,11 +106,13 @@ fn Dom.read(src: str, mut css: str) -> Dom {
         // A new item, paragraph or cell ends the one before.
         let last = d.marks[top].tag.clone()
         if open.len() > 1 && (tag == last && (tag == "li" || tag == "p" || tag == "tr" || tag == "option") || (tag == "td" || tag == "th") && (last == "td" || last == "th")) { open.truncate(open.len() - 1); top = open[open.len() - 1] }
+        // Rows of a table always stand in a group, written or not.
+        if tag == "tr" && d.marks[top].tag == "table" { d.marks.push(Tag { tag: "tbody", attrs: [], kids: [], text: "", up: top }); let q = d.marks.len() - 1; d.marks[top].kids.push(q); open.push(q); top = q }
         let vector = tag == "svg" || d.marks[top].vector && d.marks[top].tag != "foreignObject"
         let names: Vec<str> = []
         for q in 0..attrs.len() {
             if vector { attrs[q].0 = svg_name(attrs[q].0) }
-            if attrs[q].0 == "class" || attrs[q].0 == "className" { attrs[q].0 = "class"; names = css_split(attrs[q].1.replace("(", "\u{1}").replace(")", "\u{2}").replace("[", "\u{3}").replace("]", "\u{4}"), ' '); for r in 0..names.len() { names[r] = names[r].replace("\u{1}", "(").replace("\u{2}", ")").replace("\u{3}", "[").replace("\u{4}", "]") } }
+            if attrs[q].0 == "class" || attrs[q].0 == "className" { attrs[q].0 = "class"; names = words_of(attrs[q].1) }
         }
         d.marks.push(Tag { tag: tag.clone(), attrs: move attrs, kids: [], text: "", up: top, names: move names, vector })
         let q = d.marks.len() - 1
@@ -127,6 +129,13 @@ fn Dom.read(src: str, mut css: str) -> Dom {
     d
 }
 
+/// Text cut at every space, whatever brackets it holds.
+fn words_of(s: str) -> Vec<str> {
+    let o: Vec<str> = []
+    let a: u64 = 0
+    for i in 0..s.len() + 1 { if i == s.len() || s.byte(i) <= ' ' { if i > a { o.push("${s[a..i]}") }; a = i + 1 } }
+    o
+}
 /// The name of a tag and its attributes, between two places of the text.
 fn read_tag(s: str, from: u64, to: u64) -> (str, Vec<(str, str)>) {
     let i = from

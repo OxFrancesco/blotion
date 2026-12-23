@@ -702,7 +702,25 @@ fn Tree.paint_box(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: 
     if at.w <= 0.0 || at.h <= 0.0 { return }
     let group = s.filter != "" || s.clip != "" || s.mask_image != "" || !(s.blend is .Normal) || s.opacity < 1.0
     if s.behind != "" && !group { t.paint_behind(mut w, mut f, i, x, y, b) }
+    if (s.show == Show.Row || s.show == Show.Group) && b.is_flat() { t.paint_under_cells(mut w, mut f, i, i, x, y, b)?; return }
     t.paint_skin(mut w, mut f, i, at, c, x, y, b, .None)?
+}
+/// The background of a table's row shows behind the cells that start in it, as far as those reach.
+fn Tree.paint_under_cells(t: Tree, mut w: Web, mut f: Frame, i: u64, from: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    for c in t.nodes[from].kids {
+        let n = t.nodes[c]
+        if n.style.show == Show.Row { t.paint_under_cells(mut w, mut f, i, c, x, y, b)?; continue }
+        if n.style.show != Show.Cell { continue }
+        let (dx, dy) = if from == i { (0.0f64, 0.0f64) } else { (t.nodes[from].x, t.nodes[from].y) }
+        let cell = snapped(Place { x: x + dx + n.x, y: y + dy + n.y, w: n.w, h: n.h })
+        let (at, _) = t.box_at(i, x, y, 0)
+        let (q, _) = b.lay(cell, 1.0)
+        let part = b
+        let m = meet(b.clip, b.round, q, 0.0)
+        part.clip = m.0
+        part.round = m.1
+        t.paint_skin(mut w, mut f, i, Place { h: std.num.max(at.h, cell.y + cell.h - at.y), ..at }, square(), x, y, part, .None)?
+    }
 }
 
 /// The background, border and shadows of a box, or of the part of an inline element on one line.

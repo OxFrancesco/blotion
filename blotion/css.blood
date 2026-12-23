@@ -238,7 +238,7 @@ fn is_passed_on(n: str) -> bool {
 /// Gives a property the value it has somewhere else: on the parent for `inherit`, on a fresh style for `initial`.
 fn Style.copy_from(mut s: Style, n: str, p: Style) {
     if n == "color" { s.color = p.color }
-    else if n == "all" { let k = p.child(); let (rtl, vertical) = (s.rtl, s.vertical); s = move k; s.rtl = rtl; s.vertical = vertical }
+
     else if n == "background" { s.back = p.back; s.back_image = p.back_image.clone(); s.back_size = p.back_size.clone(); s.back_pos = p.back_pos.clone(); s.back_repeat = p.back_repeat.clone(); s.back_from = p.back_from.clone(); s.back_clip = p.back_clip.clone() }
     else if n == "background-color" { s.back = p.back } else if n == "background-image" { s.back_image = p.back_image.clone() } else if n == "background-clip" { s.back_clip = p.back_clip.clone() } else if n == "background-size" { s.back_size = p.back_size.clone() }
     else if n == "border" || n == "border-top" || n == "border-right" || n == "border-bottom" || n == "border-left" || n == "border-width" || n == "border-style" || n == "border-color" {
@@ -280,7 +280,11 @@ fn Style.set_size(mut s: Style, v: str, base: Units) {
 }
 
 /// Takes a list of properties, later ones over earlier ones. `p` is the parent, whose font size `base` holds.
-fn Style.take(mut s: Style, all: Vec<(str, str)>, base: Units, p: Style) {
+fn Style.take(mut s: Style, list: Vec<(str, str)>, base: Units, p: Style) {
+    // `all` wipes out everything before it.
+    let from: u64 = 0
+    for i in 0..list.len() { if list[i].0 == "all" && list[i].1 != "revert" && list[i].1 != "revert-layer" { from = i + 1; let bare = Style {}; let (rtl, v) = (s.rtl, s.vertical); s = if list[i].1 == "initial" { bare } else { p.child() }; s.rtl = rtl; s.vertical = v } }
+    let all = list.view_of()[from..list.len()]
     // Browsers set `monospace` on its own at 13 pixels where other text has 16.
     let family = ""
     let given = ""

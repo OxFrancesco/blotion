@@ -52,6 +52,7 @@ fn Coat.set(mut c: Coat, n: str, v: str, k: Units) {
     else if n == "fill-rule" { c.odd = v == "evenodd" } else if n == "clip-rule" { c.clip_odd = v == "evenodd" } else if n == "paint-order" { c.first = v.starts_with("stroke") } else if n == "color" { c.color = paint_of(v, c.color) } else if n == "visibility" { c.seen = v != "hidden" }
     else if n == "text-anchor" { c.anchor = v.clone() } else if n == "dominant-baseline" || n == "alignment-baseline" { c.base = v.clone() }
     else if n == "font-size" { let l = css_len(v, k); if !l.auto { c.type.size = l.of(k.em) } }
+    else if n == "font" { for w in css_split(v, ' ') { if is_size(w) { let l = css_len(css_first(w, '/'), k); if !l.auto { c.type.size = l.of(k.em) }; break } }; c.type.set(n, v, Units { em: c.type.size, ..k }) }
     else if n == "vector-effect" { c.firm = v == "non-scaling-stroke" }
     else if n == "marker" { for q in 0..3u64 { c.ends[q] = v.clone() } } else if n == "marker-start" { c.ends[0] = v.clone() } else if n == "marker-mid" { c.ends[1] = v.clone() } else if n == "marker-end" { c.ends[2] = v.clone() }
     else if n.starts_with("font") || n == "letter-spacing" || n == "word-spacing" || n == "text-transform" || n == "text-decoration" || n == "direction" { c.type.set(n, v, Units { em: c.type.size, ..k }) }

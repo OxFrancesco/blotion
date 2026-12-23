@@ -277,6 +277,7 @@ fn Tree.lay_box(mut t: Tree, mut w: Web, mut f: Frame, i: u64, aw: f64, ah: f64,
     let ih = if high >= 0.0 { std.num.max(0.0, high - fy) } else { -1.0 }
     if show == Show.Table { t.lay_table(mut w, mut f, i, iw, ih, aw)?; if t.nodes[i].holds() { t.place_out(mut w, mut f, i, i, 0.0, 0.0, false)? }; return }
     let inner = t.lay_inside(mut w, mut f, i, iw, ih, aw)?
+    t.nodes[i].inner = inner + fy
     // Floats keep the box that holds them open.
     if t.is_island(i) { let (_, y0) = t.corner(i, aw); for q in t.afloat { inner = std.num.max(inner, q.y1 - y0) } }
     t.nodes[i].h = if high >= 0.0 && (ratio == 0.0 || !t.nodes[i].style.height.auto || fh >= 0.0 || t.nodes[i].style.hidden) { high } else { t.nodes[i].style.clamp_y(std.num.max(inner + fy, high), ah, aw) }

@@ -249,7 +249,7 @@ fn Tree.lay_table(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw0: f64, ih: f
         let cw = xs[s.c + s.cs - 1] + wide[s.c + s.cs - 1] - xs[s.c]
         let ch = ys[s.r + s.rs - 1] + tall[s.r + s.rs - 1] - ys[s.r]
         let c = s.node
-        let h = t.nodes[c].h
+        let h = std.num.min(t.nodes[c].inner, t.nodes[c].h)
         let b = t.first_base(c)
         t.lay(mut w, mut f, c, cw, ch, cw, ch)?
         let hang = t.nodes[c].style.hang
