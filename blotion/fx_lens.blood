@@ -74,7 +74,7 @@ fn Sheet.lens_light(s: Sheet, o: LensBlur, m: u64) -> Vec<f32> {
             let p = if o.repeatEdgePixels { s.near(sx.to_f32(), sy.to_f32()) } else { s.get(sx, sy) }
             if p.a <= 0.0 { continue }
             let c = p.whole()
-            let l = if gain <= 0.0 { 0.0 } else if c.luma() >= t { gain } else { 0.0 }
+            let l = if gain <= 0.0 { 0.0 } else if c.light() >= t { gain } else { 0.0 }
             if o.linearLight { c = Px { r: to_linear(c.r), g: to_linear(c.g), b: to_linear(c.b), a: c.a } }
             if l > 0.0 {
                 // The added light goes from white to the pixel's own colour.

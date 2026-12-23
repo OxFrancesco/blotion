@@ -177,7 +177,7 @@ pub fn Sheet.roughen_edges(mut s: Sheet, o: RoughenEdges) {
     let close = s.copy_of()
     close.smear(o.border, true, true)
     let far = (o.border * o.amount).to_f32() * 0.9
-    let cell = std.num.max(o.scale, 0.001).to_f32() * 60.0
+    let cell = std.num.max(o.scale, 0.001).to_f32() * 38.0
     let seed = std.hash.wyhash(std.bytes.of_str("${o.seed}").view_of(), 23)
     let w = s.w.to_f32()
     let h = s.h.to_f32()
@@ -203,11 +203,11 @@ pub fn Sheet.film_burn(mut s: Sheet, o: FilmBurn) {
     let cx = o.center[0].to_f32() * w
     let cy = o.center[1].to_f32() * h
     let far = std.f32.hypot(std.num.max(cx, w - cx), std.num.max(cy, h - cy))
-    let cell = std.num.min(w, h) * 0.3
+    let cell = std.num.min(w, h) * 0.17
     let seed = std.num.max(o.seed, 0.0).to_u64() * 977 + 5
     s.shade { _, x, y, c => {
         // How much longer this place has. The middle goes first.
-        let left = 0.345 + 0.155 * std.f32.hypot(x - cx, y - cy) / far + 0.22 * layered_noise(seed, x / cell, y / cell, 4) - p
+        let left = 0.345 + 0.155 * std.f32.hypot(x - cx, y - cy) / far + 0.28 * layered_noise(seed, x / cell, y / cell, 4) - p
         if left <= 0.0 { Px {} } else {
             let char_ = 0.145 + 0.855 * smoothstep(0.1, 0.3, left)
             let there = smoothstep(0.02, 0.105, left)

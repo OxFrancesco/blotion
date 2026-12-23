@@ -50,13 +50,13 @@ pub fn Sheet.rain_fall(mut s: Sheet, o: RainFall) {
         let r = 0.65 * o.size.to_f32() * near
         let lx = wind * 0.0145 * o.size.to_f32() * near / 2.0
         let ly = o.speed.to_f32() * 0.0072 * o.size.to_f32() * near / 2.0
-        let (mx, my) = (std.f32.abs(lx) + r + 1.0, std.f32.abs(ly) + r + 1.0)
+        let (mx, my) = (std.f32.abs(lx) + r + 1.0 + w * 0.1, std.f32.abs(ly) + r + 1.0 + h * 0.1)
         let x = modulo(chance(seed, n, 4, 0) * (w + 2.0 * mx) + wind * 0.37 * near * t + (o.offset[0].to_f32() - 0.5) * w, w + 2.0 * mx) - mx
         let y = modulo(chance(seed, n, 5, 0) * (h + 2.0 * my) + o.speed.to_f32() * 0.185 * near * t + (o.offset[1].to_f32() - 0.5) * h, h + 2.0 * my) - my
         let fade = o.opacity.to_f32() * (0.4 + 0.6 * near)
         let c = if glassy { let q = s.near(x + (chance(seed, n, 6, 0) - 0.5) * 12.0, y + (chance(seed, n, 7, 0) - 0.5) * 12.0); q.mix(ink, 0.5) } else { ink }
-        let (x0, x1) = span_in(x - mx, x + mx, s.w)
-        let (y0, y1) = span_in(y - my, y + my, s.h)
+        let (x0, x1) = span_in(x - std.f32.abs(lx) - r - 1.0, x + std.f32.abs(lx) + r + 1.0, s.w)
+        let (y0, y1) = span_in(y - std.f32.abs(ly) - r - 1.0, y + std.f32.abs(ly) + r + 1.0, s.h)
         // A streak thinner than a pixel is fainter instead.
         let thin = std.num.min(r * 2.0, 1.0)
         let wide = std.num.max(r, 0.5)
