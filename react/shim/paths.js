@@ -3,12 +3,19 @@ import React, {createElement as h} from 'react';
 import {absolute, parse, Path, reduce, write} from '../js/path.js';
 import {random} from './remotion.js';
 
-export const parsePath = (d) => parse(d), serializeInstructions = (l) => write(l), reduceInstructions = (l) => reduce(l), normalizePath = (d) => write(absolute(parse(d)));
+// Steps that count from the last point are called dx and dy outside, as in Remotion.
+const REL = {x: 'dx', y: 'dy', cp1x: 'cp1dx', cp1y: 'cp1dy', cp2x: 'cp2dx', cp2y: 'cp2dy', cpx: 'cpdx', cpy: 'cpdy'}, BACK = Object.fromEntries(Object.entries(REL).map(([a, b]) => [b, a]));
+const renamed = (i, m) => Object.fromEntries(Object.entries(i).map(([k, v]) => [m[k] ?? k, v]));
+const outward = (i) => (/z/i.test(i.type) ? {type: 'Z'} : i.type === i.type.toLowerCase() ? renamed(i, REL) : i), inward = (i) => (i.type === i.type.toLowerCase() ? renamed(i, BACK) : i);
+export const parsePath = (d) => parse(d).map(outward), serializeInstructions = (l) => write(l.map(inward)), reduceInstructions = (l) => reduce(l.map(inward)).map(({arc, ...i}) => i), normalizePath = (d) => write(absolute(parse(d)));
 export const getLength = (d) => new Path(d).length;
-export const getPointAtLength = (d, l) => new Path(d).at(l);
-export const getTangentAtLength = (d, l) => new Path(d).tangent(l);
+const inside = (d, l) => { const p = new Path(d); return l > p.length + 1e-6 ? null : p; };
+export const getPointAtLength = (d, l) => inside(d, l)?.at(l) ?? null;
+// On arcs Remotion's direction points backwards. Things turned by it have to turn the same way here.
+export const getTangentAtLength = (d, l) => { const p = inside(d, l); if (!p) return null; const t = p.tangent(l); return p.find(Math.max(0, l))?.arc ? {x: -t.x, y: -t.y} : t; };
 export const getBoundingBox = (d) => { const b = new Path(d).box(); return {x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, viewBox: `${b.x1} ${b.y1} ${b.width} ${b.height}`, width: b.width, height: b.height}; };
-export const getSubpaths = (d) => { const o = []; for (const i of absolute(parse(d))) { if (i.type === 'M' || !o.length) o.push([]); o[o.length - 1].push(i); } return o.map(write); };
+// The first step of a piece says where it starts, even when it was written as a step from the piece before.
+export const getSubpaths = (d) => { const o = [], l = parse(d), a = absolute(l); l.forEach((i, n) => { if (/m/i.test(i.type) || !o.length) o.push([a[n]]); else o[o.length - 1].push(i); }); return o.map(write); };
 export const getInstructionIndexAtLength = (d, l) => { const s = new Path(d).find(l); return s ? {index: s.n - 1, lengthIntoInstruction: l - s.at} : {index: 0, lengthIntoInstruction: 0}; };
 const each = (l, f) => l.map((i) => { const o = {...i}; for (const [a, b] of [['x', 'y'], ['cp1x', 'cp1y'], ['cp2x', 'cp2y'], ['cpx', 'cpy']]) if (o[a] !== undefined && o[b] !== undefined) [o[a], o[b]] = f(o[a], o[b]); return o; });
 // Lines that only say x or y become whole ones, so any change can be made to them.
@@ -40,28 +47,33 @@ export const PathInternals = {};
 
 const R = 0.5522847498307936, S = (type, k) => ({type, ...k});
 const done = (l, width, height, origin = `${width / 2} ${height / 2}`) => ({path: write(l), instructions: l, width, height, transformOrigin: origin});
+// Outlines start at the first corner. Rounded ones start just before the second, so that lines drawn on along them begin where Remotion's do.
 const corners = (p, r) => {
-  const n = p.length, o = []; if (!r) return [...p.map(([x, y], i) => S(i ? 'L' : 'M', {x, y})), S('Z')];
-  p.forEach((c, i) => { const a = p[(i + n - 1) % n], b = p[(i + 1) % n], la = Math.hypot(a[0] - c[0], a[1] - c[1]), lb = Math.hypot(b[0] - c[0], b[1] - c[1]), k = Math.min(r, la / 2, lb / 2); o.push(S(i ? 'L' : 'M', {x: c[0] + ((a[0] - c[0]) * k) / la, y: c[1] + ((a[1] - c[1]) * k) / la}), S('C', {cp1x: c[0], cp1y: c[1], cp2x: c[0], cp2y: c[1], x: c[0] + ((b[0] - c[0]) * k) / lb, y: c[1] + ((b[1] - c[1]) * k) / lb})); });
+  const n = p.length; if (!r) return [...p.map(([x, y], i) => S(i ? 'L' : 'M', {x, y})), S('L', {x: p[0][0], y: p[0][1]}), S('Z')];
+  const o = [];
+  for (let k = 1; k <= n; k++) { const c = p[k % n], a = p[(k + n - 1) % n], b = p[(k + 1) % n], la = Math.hypot(a[0] - c[0], a[1] - c[1]), lb = Math.hypot(b[0] - c[0], b[1] - c[1]), q = Math.min(r, la / 2, lb / 2), at = {x: c[0] + ((a[0] - c[0]) * q) / la, y: c[1] + ((a[1] - c[1]) * q) / la}; if (k === 1) o.push(S('M', at)); o.push(S('L', at), S('C', {cp1x: c[0], cp1y: c[1], cp2x: c[0], cp2y: c[1], x: c[0] + ((b[0] - c[0]) * q) / lb, y: c[1] + ((b[1] - c[1]) * q) / lb})); }
   return [...o, S('Z')];
 };
 export const makeRect = ({width: w, height: z, edgeRoundness = null, cornerRadius: r = 0}) => {
-  if (edgeRoundness !== null) { const e = edgeRoundness, l = [S('M', {x: w / 2, y: 0})]; for (const [a, b] of [[[w, 0], [w, z / 2]], [[w, z], [w / 2, z]], [[0, z], [0, z / 2]], [[0, 0], [w / 2, 0]]]) { const p = l[l.length - 1]; l.push(S('C', {cp1x: p.x + (a[0] - p.x) * e, cp1y: p.y + (a[1] - p.y) * e, cp2x: b[0] + (a[0] - b[0]) * e, cp2y: b[1] + (a[1] - b[1]) * e, x: b[0], y: b[1]})); } return done([...l, S('Z')], w, z); }
+  if (edgeRoundness !== null) return done(bent([[0, 0], [w, 0], [w, z], [0, z]], edgeRoundness), w, z);
   if (!r) return done(corners([[0, 0], [w, 0], [w, z], [0, z]], 0), w, z);
-  const k = Math.min(r, w / 2, z / 2), A = (x, y) => S('A', {rx: k, ry: k, xAxisRotation: 0, largeArcFlag: false, sweepFlag: true, x, y});
-  return done([S('M', {x: k, y: 0}), S('L', {x: w - k, y: 0}), A(w, k), S('L', {x: w, y: z - k}), A(w - k, z), S('L', {x: k, y: z}), A(0, z - k), S('L', {x: 0, y: k}), A(k, 0), S('Z')], w, z);
+  const k = Math.min(r, w / 2, z / 2), A = (x, y) => S('a', {rx: k, ry: k, xAxisRotation: 0, largeArcFlag: false, sweepFlag: true, x, y});
+  return done([S('M', {x: w - k, y: 0}), S('L', {x: w - k, y: 0}), A(k, k), S('L', {x: w, y: z - k}), A(-k, k), S('L', {x: k, y: z}), A(-k, -k), S('L', {x: 0, y: k}), A(k, -k), S('Z')], w, z);
 };
-export const makeEllipse = ({rx, ry}) => { const A = (x, y) => S('A', {rx, ry, xAxisRotation: 0, largeArcFlag: false, sweepFlag: true, x, y}); return done([S('M', {x: rx, y: 0}), A(rx, ry * 2), A(rx, 0), S('Z')], rx * 2, ry * 2); };
-export const makeCircle = ({radius}) => makeEllipse({rx: radius, ry: radius});
+export const makeEllipse = ({rx, ry}) => done([S('M', {x: rx, y: 0}), S('a', {rx, ry, xAxisRotation: 0, largeArcFlag: true, sweepFlag: false, x: 1, y: 0}), S('Z')], rx * 2, ry * 2);
+export const makeCircle = ({radius: r}) => { const A = (y) => S('a', {rx: r, ry: r, xAxisRotation: 0, largeArcFlag: true, sweepFlag: true, x: 0, y}); return done([S('M', {x: r, y: 0}), A(r * 2), A(-r * 2), S('Z')], r * 2, r * 2); };
 export const makeTriangle = ({length: n, direction = 'right', cornerRadius = 0, edgeRoundness = null}) => {
-  const q = (n * Math.sqrt(3)) / 2, m = n / 2, [p, w, z, o] = {right: [[[0, 0], [0, n], [q, m]], q, n, `${q / 3} ${m}`], left: [[[q, 0], [q, n], [0, m]], q, n, `${(q * 2) / 3} ${m}`], up: [[[0, q], [n, q], [m, 0]], n, q, `${m} ${(q * 2) / 3}`], down: [[[0, 0], [n, 0], [m, q]], n, q, `${m} ${q / 3}`]}[direction];
+  const q = (n * Math.sqrt(3)) / 2, m = n / 2, [p, w, z, o] = {right: [[[0, 0], [0, n], [q, m]], q, n, `${q / 3} ${m}`], left: [[[q, 0], [q, n], [0, m]], q, n, `${(q * 2) / 3} ${m}`], up: [[[m, 0], [0, q], [n, q]], n, q, `${m} ${(q * 2) / 3}`], down: [[[0, 0], [n, 0], [m, q]], n, q, `${m} ${q / 3}`]}[direction];
   return done(edgeRoundness === null ? corners(p, cornerRadius) : bent(p, edgeRoundness), w, z, o);
 };
 // Edges that bulge: from the middle of one side to the middle of the next, by way of the corner between them.
-const bent = (p, e) => { const n = p.length, mid = (i) => [(p[i % n][0] + p[(i + 1) % n][0]) / 2, (p[i % n][1] + p[(i + 1) % n][1]) / 2], o = [S('M', {x: mid(n - 1)[0], y: mid(n - 1)[1]})]; for (let i = 0; i < n; i++) { const a = o[o.length - 1], c = p[i], b = mid(i); o.push(S('C', {cp1x: a.x + (c[0] - a.x) * e, cp1y: a.y + (c[1] - a.y) * e, cp2x: b[0] + (c[0] - b[0]) * e, cp2y: b[1] + (c[1] - b[1]) * e, x: b[0], y: b[1]})); } return [...o, S('Z')]; };
-const ring = (p, r, e) => { const x0 = Math.min(...p.map((q) => q[0])), y0 = Math.min(...p.map((q) => q[1])), w = Math.max(...p.map((q) => q[0])) - x0, z = Math.max(...p.map((q) => q[1])) - y0, l = p.map(([x, y]) => [x - x0, y - y0]); return done(e === null || e === undefined ? corners(l, r) : bent(l, e), w, z, `${-x0} ${-y0}`); };
-export const makeStar = ({points, innerRadius, outerRadius, cornerRadius = 0, edgeRoundness = null}) => ring(Array.from({length: points * 2}, (_, i) => { const r = i % 2 ? innerRadius : outerRadius, a = (i / points) * Math.PI; return [r * Math.sin(a), -r * Math.cos(a)]; }), cornerRadius, edgeRoundness);
-export const makePolygon = ({points, radius, cornerRadius = 0, edgeRoundness = null}) => ring(Array.from({length: points}, (_, i) => { const a = (i / points) * 2 * Math.PI; return [radius * Math.sin(a), -radius * Math.cos(a)]; }), cornerRadius, edgeRoundness);
+const bent = (p, e) => { const n = p.length, mid = (i) => [(p[i % n][0] + p[(i + 1) % n][0]) / 2, (p[i % n][1] + p[(i + 1) % n][1]) / 2], o = [S('M', {x: mid(0)[0], y: mid(0)[1]})]; for (let i = 1; i <= n; i++) { const a = o[o.length - 1], c = p[i % n], b = mid(i); o.push(S('C', {cp1x: a.x + (c[0] - a.x) * e, cp1y: a.y + (c[1] - a.y) * e, cp2x: b[0] + (c[0] - b[0]) * e, cp2y: b[1] + (c[1] - b[1]) * e, x: b[0], y: b[1]})); } return [...o, S('Z')]; };
+// Brought to the corner by the box around what's left after rounding.
+const ring = (p, r, e, middle) => { const l = e === null || e === undefined ? corners(p, r) : bent(p, e), b = new Path(write(l)).box(); return done(each(l, (x, y) => [x - b.x1, y - b.y1]), b.width, b.height, middle === undefined ? undefined : `${b.width / 2} ${middle}`); };
+export const makeStar = ({points, innerRadius, outerRadius, cornerRadius = 0, edgeRoundness = null}) => ring(Array.from({length: points * 2}, (_, i) => { const r = i % 2 ? innerRadius : outerRadius, a = (i / points) * Math.PI; return [r * Math.sin(a), -r * Math.cos(a)]; }), cornerRadius, edgeRoundness, outerRadius);
+// A plain polygon ends on its first corner without closing, as Remotion's does.
+export const makePolygon = (o) => { const s = polygon(o); return o.cornerRadius || (o.edgeRoundness ?? null) !== null ? s : done(s.instructions.slice(0, -1), s.width, s.height); };
+const polygon = ({points, radius, cornerRadius = 0, edgeRoundness = null}) => ring(Array.from({length: points}, (_, i) => { const a = (i / points) * 2 * Math.PI; return [radius * Math.sin(a), -radius * Math.cos(a)]; }), cornerRadius, edgeRoundness);
 export const makePie = ({progress, radius: r, closePath = true, counterClockwise = false, rotation = 0}) => {
   const p = Math.min(Math.max(progress, 0), 1), w = counterClockwise ? -1 : 1, at = (t) => ({x: r + r * Math.sin(rotation + t * 2 * Math.PI * w), y: r - r * Math.cos(rotation + t * 2 * Math.PI * w)}), A = (t, big = false) => S('A', {rx: r, ry: r, xAxisRotation: 0, largeArcFlag: big, sweepFlag: !counterClockwise, ...at(t)});
   return done([S('M', at(0)), ...(p > 0.5 ? [A(0.5), A(p)] : [A(p)]), ...(closePath ? [...(p < 1 ? [S('L', {x: r, y: r})] : []), S('Z')] : [])], r * 2, r * 2);

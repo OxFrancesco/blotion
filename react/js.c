@@ -271,32 +271,61 @@ FN(js_probe) {
   return o;
 }
 
-// A picture, or a moment of a video, as straight RGBA. ffmpeg reads the file.
+// A picture, or a moment of a video, as straight RGBA. ffmpeg reads the file. The last few files stay open, so that the frames of a
+// video one after another cost no seeking.
+typedef struct { char *path; AVFormatContext *f; AVCodecContext *c; AVFrame *now, *next; double unit, first; int s, end; uint64_t used; struct SwsContext *z; } Reel;
+static Reel reels[6];
+static void reel_free(Reel *r) { free(r->path); av_frame_free(&r->now); av_frame_free(&r->next); avcodec_free_context(&r->c); avformat_close_input(&r->f); sws_freeContext(r->z); memset(r, 0, sizeof *r); }
+static Reel *reel_open(const char *p) {
+  static uint64_t turn; Reel *r = &reels[0];
+  for (int i = 0; i < 6; i++) { if (reels[i].path && !strcmp(reels[i].path, p)) { reels[i].used = ++turn; return &reels[i]; } if (reels[i].used < r->used) r = &reels[i]; }
+  reel_free(r);
+  const AVCodec *d = NULL;
+  if (avformat_open_input(&r->f, p, NULL, NULL) < 0 || avformat_find_stream_info(r->f, NULL) < 0 || (r->s = av_find_best_stream(r->f, AVMEDIA_TYPE_VIDEO, -1, -1, &d, 0)) < 0) { reel_free(r); return NULL; }
+  AVStream *st = r->f->streams[r->s];
+  for (unsigned i = 0; i < r->f->nb_streams; i++) if ((int)i != r->s) r->f->streams[i]->discard = AVDISCARD_ALL;
+  r->c = avcodec_alloc_context3(d); avcodec_parameters_to_context(r->c, st->codecpar); r->c->thread_count = 1;
+  if (avcodec_open2(r->c, d, NULL) < 0) { reel_free(r); return NULL; }
+  r->unit = av_q2d(st->time_base); r->first = st->start_time == AV_NOPTS_VALUE ? 0 : st->start_time * r->unit; r->path = strdup(p); r->used = ++turn;
+  return r;
+}
+static double reel_time(Reel *r, AVFrame *v) { return v->best_effort_timestamp == AV_NOPTS_VALUE ? 0 : v->best_effort_timestamp * r->unit - r->first; }
+// Decodes one more picture into `next`.
+static int reel_step(Reel *r) {
+  if (!r->next) r->next = av_frame_alloc();
+  for (;;) {
+    int e = avcodec_receive_frame(r->c, r->next); if (e >= 0) return 1; if (e != AVERROR(EAGAIN)) return 0;
+    AVPacket *k = av_packet_alloc(); int g; while ((g = av_read_frame(r->f, k)) >= 0 && k->stream_index != r->s) av_packet_unref(k);
+    avcodec_send_packet(r->c, g < 0 ? NULL : k); av_packet_free(&k);
+  }
+}
 FN(js_pixels) {
   ARG_STR(p, 0); double at = 0; if (argc > 1) JS_ToFloat64(ctx, &at, argv[1]);
-  AVFormatContext *f = NULL; AVCodecContext *c = NULL; const AVCodec *d = NULL; AVPacket *k = av_packet_alloc(); AVFrame *v = av_frame_alloc(); JSValue o = JS_NULL; int s = -1, got = 0;
-  if (avformat_open_input(&f, p, NULL, NULL) >= 0 && avformat_find_stream_info(f, NULL) >= 0 && (s = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, &d, 0)) >= 0) {
-    c = avcodec_alloc_context3(d); avcodec_parameters_to_context(c, f->streams[s]->codecpar);
-    double unit = av_q2d(f->streams[s]->time_base), first = f->streams[s]->start_time == AV_NOPTS_VALUE ? 0 : f->streams[s]->start_time * unit;
-    if (avcodec_open2(c, d, NULL) >= 0) {
-      if (at > 0) av_seek_frame(f, s, (int64_t)((at + first) / unit), AVSEEK_FLAG_BACKWARD);
-      for (int end = 0; !end;) {
-        int r = av_read_frame(f, k); if (r >= 0 && k->stream_index != s) { av_packet_unref(k); continue; }
-        avcodec_send_packet(c, r < 0 ? NULL : k); if (r < 0) end = 1; else av_packet_unref(k);
-        AVFrame *n = av_frame_alloc();
-        while (avcodec_receive_frame(c, n) >= 0) { double t = n->best_effort_timestamp == AV_NOPTS_VALUE ? 0 : n->best_effort_timestamp * unit - first; if (got && t > at + 0.001) { end = 1; break; } av_frame_unref(v); av_frame_move_ref(v, n); got = 1; if (at <= 0) { end = 1; break; } }
-        av_frame_free(&n);
-      }
-    }
+  Reel *r = reel_open(p); JS_FreeCString(ctx, p);
+  if (!r) return JS_NULL;
+  // Backwards, or far ahead: from the keyframe before it.
+  double t = r->now ? reel_time(r, r->now) : -1;
+  if (r->now && (at < t - 0.001 || at > t + 2)) { av_seek_frame(r->f, r->s, (int64_t)((at + r->first) / r->unit), AVSEEK_FLAG_BACKWARD); avcodec_flush_buffers(r->c); av_frame_free(&r->now); if (r->next) av_frame_unref(r->next); r->end = 0; }
+  else if (!r->now && at > 2) av_seek_frame(r->f, r->s, (int64_t)((at + r->first) / r->unit), AVSEEK_FLAG_BACKWARD);
+  while (!r->end) {
+    if (!(r->next && r->next->buf[0]) && !reel_step(r)) { r->end = 1; break; }
+    if (r->now && reel_time(r, r->next) > at + 0.001) break;
+    if (!r->now) r->now = av_frame_alloc(); else av_frame_unref(r->now);
+    av_frame_move_ref(r->now, r->next);
+    if (at <= 0) break;
   }
-  if (got) {
-    int w = v->width, h = v->height; uint8_t *b = malloc((size_t)w * h * 4), *to[4] = {b}; int line[4] = {w * 4};
-    struct SwsContext *z = sws_getContext(w, h, v->format, w, h, AV_PIX_FMT_RGBA, SWS_BILINEAR | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT, NULL, NULL, NULL);
-    if (z) { const int *in = sws_getCoefficients(v->colorspace == AVCOL_SPC_BT709 || (v->colorspace == AVCOL_SPC_UNSPECIFIED && h >= 720) ? SWS_CS_ITU709 : SWS_CS_ITU601); sws_setColorspaceDetails(z, in, v->color_range == AVCOL_RANGE_JPEG, in, 1, 0, 1 << 16, 1 << 16); sws_scale(z, (const uint8_t *const *)v->data, v->linesize, 0, h, to, line); sws_freeContext(z); }
-    o = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, o, "w", JS_NewInt32(ctx, w)); JS_SetPropertyStr(ctx, o, "h", JS_NewInt32(ctx, h)); JS_SetPropertyStr(ctx, o, "px", JS_NewArrayBuffer(ctx, b, (size_t)w * h * 4, 0, free_ab, NULL, false));
+  AVFrame *v = r->now; if (!v) return JS_NULL;
+  int w = v->width, h = v->height, line[4] = {w * 4}; uint8_t *b = malloc((size_t)w * h * 4), *to[4] = {b};
+  if (v->format == AV_PIX_FMT_RGBA) for (int y = 0; y < h; y++) memcpy(b + (size_t)y * w * 4, v->data[0] + (ptrdiff_t)y * v->linesize[0], (size_t)w * 4);
+  else {
+  r->z = sws_getCachedContext(r->z, w, h, v->format, w, h, AV_PIX_FMT_RGBA, SWS_BILINEAR | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT, NULL, NULL, NULL);
+  if (!r->z) { free(b); return JS_NULL; }
+  const int *in = sws_getCoefficients(v->colorspace == AVCOL_SPC_BT709 || (v->colorspace == AVCOL_SPC_UNSPECIFIED && h >= 720) ? SWS_CS_ITU709 : SWS_CS_ITU601);
+  sws_setColorspaceDetails(r->z, in, v->color_range == AVCOL_RANGE_JPEG, in, 1, 0, 1 << 16, 1 << 16);
+  sws_scale(r->z, (const uint8_t *const *)v->data, v->linesize, 0, h, to, line);
   }
-  JS_FreeCString(ctx, p); av_frame_free(&v); av_packet_free(&k); avcodec_free_context(&c); avformat_close_input(&f);
+  JSValue o = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, o, "w", JS_NewInt32(ctx, w)); JS_SetPropertyStr(ctx, o, "h", JS_NewInt32(ctx, h)); JS_SetPropertyStr(ctx, o, "px", JS_NewArrayBuffer(ctx, b, (size_t)w * h * 4, 0, free_ab, NULL, false));
   return o;
 }
 

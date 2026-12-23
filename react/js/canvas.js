@@ -65,6 +65,7 @@ class Context extends Path2D {
     return `url(#${id})`;
   }
   _put(s) {
+    if (this.direct) { this.last = this.direct; this.direct = null; }
     const o = this.globalAlpha < 1 ? ` opacity="${f(this.globalAlpha)}"` : ''; let css = '';
     if (this.shadowColor !== 'transparent' && (this.shadowBlur || this.shadowOffsetX || this.shadowOffsetY)) css += `filter:drop-shadow(${f(this.shadowOffsetX)}px ${f(this.shadowOffsetY)}px ${f(this.shadowBlur / 2)}px ${esc(this.shadowColor)});`;
     if (this.filter !== 'none') css += `filter:${esc(this.filter)};`;
@@ -110,7 +111,10 @@ class Context extends Path2D {
   drawImage(img, ...a) {
     const w = img.naturalWidth || img.videoWidth || img.width, h = img.naturalHeight || img.videoHeight || img.height; if (!w || !h) return;
     let [sx, sy, sw, sh, x, y, dw, dh] = a.length > 4 ? a : [0, 0, w, h, a[0], a[1], a[2] ?? w, a[3] ?? h]; if (!sw || !sh || !dw || !dh) return;
-    const whole = sx === 0 && sy === 0 && Math.abs(sw - w) < 0.01 && Math.abs(sh - h) < 0.01, kx = dw / sw, ky = dh / sh, draw = pictureOf(img); let s = `<g transform="matrix(${this.m.map(f).join(' ')})">`;
+    const whole = sx === 0 && sy === 0 && Math.abs(sw - w) < 0.01 && Math.abs(sh - h) < 0.01, kx = dw / sw, ky = dh / sh, video = img.localName === 'video';
+    // A video laid straight over the whole canvas, which is how it gets onto a 3D object: its pixels are the canvas's.
+    if (video && whole && this.m.every((v, i) => v === BLANK[i]) && x === 0 && y === 0 && dw === this.canvas.width && dh === this.canvas.height && dw === w && dh === h && this.globalAlpha === 1 && !this.clips.length) { this.out = []; this.defs = []; this.direct = globalThis.__web.pixelsOf(img); this.out.push(null); this.canvas._drawn(); return; }
+    const draw = pictureOf(img); let s = `<g transform="matrix(${this.m.map(f).join(' ')})">`;
     if (whole) s += draw(x, y, dw, dh); else { const id = this._id(); this.defs.push(`<clipPath id="${id}"><rect x="${f(x)}" y="${f(y)}" width="${f(dw)}" height="${f(dh)}"/></clipPath>`); s += `<g clip-path="url(#${id})">${draw(x - sx * kx, y - sy * ky, w * kx, h * ky)}</g>`; }
     this._put(s + '</g>');
   }
@@ -141,7 +145,7 @@ export const canvasFor = (Base) => class extends Base {
   _wipe() { if (this._c2) this._c2._reset(); this._gl?._sized?.(); this._drawn(); }
   _drawn() { for (let n = this; n && n._html !== null; n = n.parentNode) n._html = null; }
   getContext(kind, o) { if (kind === '2d') return this._gl ? null : (this._c2 ??= new Context(this)); if (/webgl/.test(kind)) { if (this._c2) return null; return (this._gl ??= glContext(this, kind, o)); } return null; }
-  _inside() { if (this._c2) { const c = this._c2; return `${c.defs.length ? `<defs>${c.defs.join('')}</defs>` : ''}${c.out.join('')}`; } const p = this._gl?._picture(); return p ? `<image href="${p}" width="${this.width}" height="${this.height}"/>` : ''; }
+  _inside() { if (this._c2) { const c = this._c2; if (c.out[0] === null) c.out[0] = c.direct || c.last ? `<image href="${rawPicture((c.direct ?? c.last).px, this.width, this.height)}" width="${this.width}" height="${this.height}"/>` : ''; return `${c.defs.length ? `<defs>${c.defs.join('')}</defs>` : ''}${c.out.join('')}`; } const p = this._gl?._picture(); return p ? `<image href="${p}" width="${this.width}" height="${this.height}"/>` : ''; }
   _draw(css) { const w = this.width, h = this.height, c = css.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); if (this._gl) { const p = this._gl._picture(); return p ? `<img src="${p}" width="${w}" height="${h}" style="${c}">` : `<div style="width:${w}px;height:${h}px;${c}"></div>`; } return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="overflow:hidden;${c}">${this._inside()}</svg>`; }
   toDataURL(kind) { if (this._gl || kind !== 'image/svg+xml') { const {px, w, h} = globalThis.__web.pixelsOf(this), p = rawPicture(px, w, h); return 'data:image/qoi;base64,' + globalThis.__web.toBase64(new Uint8Array(globalThis.__native.readBytes(p))); } return this._svg(); }
   _svg() { return 'data:image/svg+xml;base64,' + globalThis.btoa(unescape(encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${this.width}" height="${this.height}" viewBox="0 0 ${this.width} ${this.height}">${this._inside()}</svg>`))); }

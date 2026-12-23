@@ -216,7 +216,7 @@ export class Element extends Node {
   setPointerCapture() {} releasePointerCapture() {} hasPointerCapture() { return false; }
 
   // The styles that hold for this element, as an object: sheets first, then its own.
-  _look() { const o = {}; const t = this._cascaded(); for (const [k, v] of declarations(t.css)) o[k] = v; if (this._style) for (const [k, v] of this._style._v) o[k] = v; return o; }
+  _look() { const o = {}; const t = this._cascaded(); for (const [k, v] of declarations(t.css)) o[k] = v; if (this._style) for (const [k, v] of this._style._v) o[k] = v; if (t.strong) for (const [k, v] of declarations(t.strong)) o[k] = v; return o; }
   _cascaded() { return this._css ??= cascade(this); }
   // Custom properties in force here, or null when there are none.
   _custom() {

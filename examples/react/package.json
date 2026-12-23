@@ -1,0 +1,6 @@
+{
+  "name": "blotion-react-example",
+  "private": true,
+  "type": "module",
+  "dependencies": {"d3-shape": "3.2.0"}
+}

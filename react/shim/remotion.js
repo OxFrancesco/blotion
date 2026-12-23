@@ -176,7 +176,7 @@ const words = (x, xs, ys, o) => {
 };
 export const interpolateColors = (x, xs, cs, o = {}) => {
   if (xs.length !== cs.length) throw new TypeError(`inputRange (${xs.length}) and outputRange (${cs.length}) must have the same length`);
-  const v = cs.map((c) => { const r = W.toRgba(c); if (!r) throw new Error(`invalid color string ${c} provided`); return r; }), q = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: o.easing};
+  const v = cs.map((c) => { let r = W.toRgba(c); if (r) r = [r[0], r[1], r[2], Math.round(r[3] * 255) / 255]; if (!r) throw new Error(`invalid color string ${c} provided`); return r; }), q = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: o.easing};
   const c = [0, 1, 2].map((i) => Math.min(255, Math.max(0, Math.round(interpolate(x, xs, v.map((k) => Math.round(k[i] * 255)), q))))), a = interpolate(x, xs, v.map((k) => k[3]), q);
   return `rgba(${c.join(', ')}, ${Math.min(1, Math.max(0, +a.toFixed(3)))})`;
 };

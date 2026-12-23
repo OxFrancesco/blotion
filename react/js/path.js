@@ -35,7 +35,7 @@ const arc = (x0, y0, i) => {
   const t0 = Math.atan2((b - v) / ry, (a - u) / rx); let d = Math.atan2((-b - v) / ry, (-a - u) / rx) - t0;
   if (cw && d < 0) d += 2 * Math.PI; if (!cw && d > 0) d -= 2 * Math.PI;
   const n = Math.max(1, Math.ceil(Math.abs(d) / (Math.PI / 2) - 1e-9)), h = d / n, q = (4 / 3) * Math.tan(h / 4), o = [], at = (e, g) => [cx + c * rx * e - s * ry * g, cy + s * rx * e + c * ry * g];
-  for (let j = 0; j < n; j++) { const p = t0 + j * h, e = p + h, [ax, ay] = at(Math.cos(p) - q * Math.sin(p), Math.sin(p) + q * Math.cos(p)), [bx, by] = at(Math.cos(e) + q * Math.sin(e), Math.sin(e) - q * Math.cos(e)), [ex, ey] = j === n - 1 ? [x, y] : at(Math.cos(e), Math.sin(e)); o.push({type: 'C', cp1x: ax, cp1y: ay, cp2x: bx, cp2y: by, x: ex, y: ey}); }
+  for (let j = 0; j < n; j++) { const p = t0 + j * h, e = p + h, [ax, ay] = at(Math.cos(p) - q * Math.sin(p), Math.sin(p) + q * Math.cos(p)), [bx, by] = at(Math.cos(e) + q * Math.sin(e), Math.sin(e) - q * Math.cos(e)), [ex, ey] = j === n - 1 ? [x, y] : at(Math.cos(e), Math.sin(e)); o.push({arc: true, type: 'C', cp1x: ax, cp1y: ay, cp2x: bx, cp2y: by, x: ex, y: ey}); }
   return o;
 };
 // Only moves, lines, curves and closes.
@@ -71,7 +71,7 @@ export class Path {
     this.steps.forEach((i, n) => {
       if (i.type === 'M') { x = sx = i.x; y = sy = i.y; if (!this.parts.length) this.first = {x, y}; return; }
       const p = i.type === 'C' ? [x, y, i.cp1x, i.cp1y, i.cp2x, i.cp2y, i.x, i.y] : i.type === 'Z' ? [x, y, sx, sy] : [x, y, i.x, i.y], len = p.length === 8 ? curve(p, 0, 1) : Math.hypot(p[2] - p[0], p[3] - p[1]);
-      if (len > 0) this.parts.push({p, at, len, n}); at += len; x = p[p.length - 2]; y = p[p.length - 1];
+      if (len > 0) this.parts.push({p, at, len, n, arc: i.arc}); at += len; x = p[p.length - 2]; y = p[p.length - 1];
     });
     this.length = at;
     if (known.size > 500) known.clear(); known.set(d, this);

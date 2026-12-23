@@ -152,7 +152,8 @@ g.fetch = async (u, o = {}) => {
   const url = String(u?.url ?? u); if (o.method && !/^(GET|HEAD)$/i.test(o.method)) throw new TypeError(`Blotion only fetches files and pages: ${o.method} ${url}`);
   const p = fileOf(url, o.headers ? Object.fromEntries(new Headers(o.headers)) : undefined), b = p && N.readBytes(p);
   if (!b) { if (/^https?:/.test(url) && !/^https?:\/\/localhost/.test(url)) throw new TypeError(`Failed to fetch ${url}`); return new g.Response('not found', {status: 404, url}); }
-  const e = (p.match(/\.(\w+)$/) ?? [])[1]?.toLowerCase();
+  const e = (p.match(/\.(\w+)$/) ?? [])[1]?.toLowerCase(), part = /^bytes=(\d+)-(\d*)$/.exec(new Headers(o.headers ?? u?.headers).get('range') ?? '');
+  if (part) { const from = +part[1], to = part[2] ? Math.min(+part[2], b.byteLength - 1) : b.byteLength - 1; return new g.Response(b.slice(from, to + 1), {status: 206, url, headers: {'content-type': TYPES[e] ?? 'application/octet-stream', 'content-length': to + 1 - from, 'content-range': `bytes ${from}-${to}/${b.byteLength}`, 'accept-ranges': 'bytes'}}); }
   return new g.Response(b, {url, headers: {'content-type': TYPES[e] ?? 'application/octet-stream', 'content-length': b.byteLength}});
 };
 g.XMLHttpRequest = class extends EventTarget { open(m, u) { this.u = u; this.readyState = 1; } setRequestHeader() {} getResponseHeader() { return null; } getAllResponseHeaders() { return ''; } abort() {} overrideMimeType() {} send() { g.fetch(this.u).then(async (r) => { this.status = r.status; this.readyState = 4; this.responseURL = this.u; this.response = this.responseType === 'arraybuffer' ? await r.arrayBuffer() : this.responseType === 'json' ? await r.json() : this.responseType === 'blob' ? await r.blob() : await r.text(); if (typeof this.response === 'string') this.responseText = this.response; this.dispatchEvent(new Event('readystatechange')); this.dispatchEvent(new Event('load')); this.dispatchEvent(new Event('loadend')); }, (e) => this.dispatchEvent(new Event('error', {error: e}))); } };
@@ -397,8 +398,9 @@ const pictures = new Map();
 export const pixelsOf = (x) => {
   if (x.localName === 'canvas') {
     if (x._gl) { const u = x._gl._pixels(), {w, h} = x._gl, o = new Uint8Array(u.length); for (let y = 0; y < h; y++) o.set(u.subarray(y * w * 4, y * w * 4 + w * 4), (h - 1 - y) * w * 4); return {px: o, w, h}; }
+    if (x._c2?.direct) return x._c2.direct;
     const w = x.width, h = x.height, key = x._inside(); if (x._px?.key === key) return x._px; systemFonts(); const more = fonts.slice(told).map(fontLine).join('\n'); told = fonts.length;
-    const r = N.ask(`${w} ${h} draw${more ? `\n${more}` : ''}\n\n<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${key}</svg>`), i = N.pixels(r); if (!i) throw new Error('cannot read a canvas back'); N.run(['rm', '-f', '--', r]);
+    const r = N.ask(`${w} ${h} draw${more ? `\n${more}` : ''}\n\n<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block">${key}</svg>`), i = N.pixels(r); if (!i) throw new Error('cannot read a canvas back'); N.run(['rm', '-f', '--', r]);
     const px = new Uint8Array(i.px); return (x._px = {key, px: i.w === w && i.h === h ? px : (() => { const o = new Uint8Array(w * h * 4); for (let y = 0; y < h; y++) o.set(px.subarray(y * i.w * 4, y * i.w * 4 + w * 4), y * w * 4); return o; })(), w, h});
   }
   const src = x.currentSrc || x.src, video = x.localName === 'video', p = fileOf(src), key = `${p}@${video ? x.currentTime : 0}`; let r = pictures.get(key); if (r) return r;
