@@ -97,7 +97,7 @@ fn Style.clamp_y(s: Style, v: f64, whole: f64, across: f64) -> f64 {
 fn Node.is_media(n: Node) -> bool { n.tag == "img" || n.tag == "Img" || n.tag == "video" || n.tag == "Video" || n.tag == "OffthreadVideo" || n.tag == "svg" || n.tag == "#picture" || n.tag == "blot-lottie" }
 fn Node.is_inline(n: Node) -> bool { n.tag == "#text" || n.tag == "br" || n.style.show == Show.Inline || n.style.show == Show.InlineBlock || n.style.in_line }
 /// Whether it stands in a line as one piece.
-fn Node.is_atom(n: Node) -> bool { n.style.show == Show.InlineBlock || n.style.in_line || n.is_media() }
+fn Node.is_atom(n: Node) -> bool { n.style.show == Show.InlineBlock || n.style.in_line || n.is_media() && n.is_inline() }
 fn Node.is_out(n: Node) -> bool { n.style.stand == Stand.Absolute || n.style.stand == Stand.Fixed || n.tag == "#marker" && !n.style.list_inside }
 /// Whether what's placed absolutely inside it is placed against it, and the same for what's fixed.
 fn Node.holds(n: Node) -> bool { n.tag == "#root" || n.tag == "#foreign" || n.style.stand != Stand.Static || n.holds_fixed() }
