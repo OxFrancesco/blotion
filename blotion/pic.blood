@@ -130,6 +130,7 @@ fn Frame.lay_part(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8], pa
         if !m.is_plain() { f.warp(Tex { w, h, px, al, ah, c: ink(0), flat: false, part }, to, look); return }
         at = Place { x: to.x * m.a + m.c, y: to.y * m.e + m.f, w: to.w * m.a, h: to.h * m.e }
     }
+    if !(look.blend is .Normal) && f.blend_layer(w, h, px, al, ah, part, to, look) { return }
     if !(look.blend is .Normal) { f.warp(Tex { w, h, px, al, ah, c: ink(0), flat: false, part }, to, look); return }
     let e = edge_of(at, if look.inside is .Some(_) { 0.0 } else { look.radius })
     if look.inside is .Some(p) { e = edge_of(p, look.radius).within(e) }
