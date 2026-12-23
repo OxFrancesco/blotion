@@ -8,3 +8,4 @@ react/tools/fonts.json
 node_modules/
 bench/react/lab/public/*.*
 !bench/react/lab/public/data.json
+bench/react/ext

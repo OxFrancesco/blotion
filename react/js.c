@@ -240,10 +240,10 @@ FN(js_text_width) {
 FN(js_sound) {
   ARG_STR(p, 0);
   int32_t rate = 48000; if (argc > 1) JS_ToInt32(ctx, &rate, argv[1]);
-  int64_t h = blot_audio_open((const uint8_t *)p, strlen(p), (const uint8_t *)"", 0, 0, 0, rate);
+  int64_t h = blot_audio_open((const uint8_t *)p, strlen(p), (const uint8_t *)"", 0, 0, -1, rate);
   JS_FreeCString(ctx, p);
   if (h < 0) return fail_native(ctx);
-  size_t n = blot_audio_len(h); float *b = malloc(n * 4 + 4);
+  size_t n = blot_audio_len(h) * 2; float *b = malloc(n * 4 + 4);
   blot_audio_take(h, b, n);
   return JS_NewArrayBuffer(ctx, (uint8_t *)b, n * 4, 0, free_ab, NULL, false);
 }

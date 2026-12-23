@@ -2,7 +2,7 @@
 
 A port of [Remotion](https://www.remotion.dev) to [Blood](https://github.com/anomalyco/blood). Make videos with code, where a frame is a function of its number, with no browser and no graphics card.
 
-> Unofficial. Blotion isn't affiliated with or endorsed by Remotion, and contains none of its code. It doesn't run Remotion projects: you write the video in Blood. Blood is pre-alpha, and Blotion is pinned to version 0.0.19.
+> Unofficial. Blotion isn't affiliated with or endorsed by Remotion, and contains none of its code. You can write a video in Blood, or [run a project written for Remotion](#remotion-projects-in-react). Blood is pre-alpha, and Blotion is pinned to version 0.0.19.
 
 It lays out HTML, CSS and SVG by itself, style sheets, Tailwind and CSS animations included, and has springs and easings, footage, sound, captions, transitions, shapes and paths, SVG, Lottie, gradients, blur, masks, blend modes, 3D tilts, motion blur, Remotion's effects and a live preview. **[PORTING.md](PORTING.md) lists Remotion's whole API** and says for each part whether it's ported, planned or not possible without a browser.
 
@@ -41,6 +41,7 @@ You need Debian 13 on x86-64. Setup takes under a minute.
 | [`gallery`](examples/gallery/main.blood) | One page for each kind of thing it draws |
 | [`motion`](examples/motion/main.blood) | A page that moves by its own CSS: keyframes, variables, a turning gradient, a line that draws itself |
 | [`looks`](examples/looks/main.blood) | Twelve colour looks on a picture drawn by code |
+| [`react`](examples/react/src/Report.tsx) | A chart video in React and TypeScript, written for Remotion, with a library from npm |
 | [`bench/mix`](bench/mix/main.blood) | Blurred backdrops, transitions, captions and a volume curve, with [the same scene in Remotion](bench/remotion/src/index.jsx) |
 | [`bench/page`](bench/page/main.blood) | A dashboard written as HTML and CSS, with the same page in Remotion |
 | [`bench/lottie`](bench/lottie/match.sh) | Small Lottie files for every feature the player has, scored against lottie-web |
@@ -92,6 +93,32 @@ while j.next(mut f)? is .Some(n) {
 | A wrapper with its own opacity or filter | A `<div>`, or `Frame.open`, draw, `Frame.close` |
 | `npx remotion render`, `still`, `studio` | `./blotion.sh render`, `still`, `studio` |
 
+## Remotion projects, in React
+
+A project written for Remotion renders as it is, without Chrome:
+
+```sh
+./setup.sh react          # once: Node, esbuild, React and a JavaScript engine
+./blotion.sh react src/index.tsx render out.mp4 --comp Main --props '{"title": "Hi"}'
+./blotion.sh react src/index.tsx studio --comp Main
+```
+
+`still`, `sequence` and `info` work too, with the same options as for other videos.
+
+esbuild turns the project into one script. QuickJS-ng, a small JavaScript engine, runs it inside Blotion with the project's own React, in a small page made for this. `remotion` and `@remotion/*` lead to an implementation of our own with the same public API. Every frame becomes HTML, which Blotion lays out and paints. The workers share the frames, so scripts run on every core too.
+
+| Seconds, three runs, by turns | Blotion | Remotion 4.0.550, concurrency 8 | Middle run | SSIM, whole video |
+|---|---|---|---|---|
+@@TABLE@@
+
+@@SCORES@@
+
+Works: hooks, context, class components, portals, Suspense, effects with `delayRender`, CSS, CSS modules, Tailwind 3 and 4, pictures and data that are imported or fetched, Google Fonts, sound with a volume for each frame, D3, Recharts, Chart.js, GSAP, framer-motion, styled-components, date-fns, lodash, zod, icon sets, `<canvas>` in 2D, and three.js with `@remotion/three`, shaders included. WebGL is drawn by Mesa, in software when there is no graphics card.
+
+Doesn't work: anything that needs WebAssembly (Rive, Skia), Web Workers (Mapbox), Web Audio or an `<iframe>`. Frame rates are rounded to whole numbers. [PORTING.md](PORTING.md#react-projects) has the list.
+
+Remotion has a [licence](https://www.remotion.dev/license) of its own. If your project's packages include Remotion, its terms are between you and Remotion, also when you render with Blotion.
+
 ## Looks
 
 Twelve colour looks come with it, each with a strength from 0 to 1. On every tile the left part is the picture as it was.
@@ -119,10 +146,12 @@ What's left is mostly H.264. In the footage and mixed videos, 86 to 92 % of the 
 
 ## Tests
 
-`blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550.
+`blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550. `react/test/run.sh` checks the JavaScript half the same way, in its own engine: 207 checks.
+
+[`bench/react`](bench/react/stills.mjs) draws moments of whole React projects with Remotion and with Blotion and scores them. `lab` holds a small scene for each library and feature.
 
 [`bench/match`](bench/match/match.sh) draws 472 effects, transitions and HTML pages with both and scores how alike they are. 406 reach 0.98, where 1 is identical. Most of the others are noise textures whose specks fall in other places. [What's ported](PORTING.md) has the scores for each group.
 
 ## Licence
 
-MIT. `setup.sh` downloads Blood and its `svg`, `xml`, `color`, `image` and `noise` packages, which are MIT too and aren't included here. The test pages in `bench/match/cases/tailwind.json` hold style sheets made by Tailwind CSS, also MIT. Programs you build use your system's ffmpeg, which on Debian includes parts under the GPL, such as x264. That matters if you hand out the built program, not for the videos you make.
+MIT. `setup.sh` downloads Blood and its `svg`, `xml`, `color`, `image` and `noise` packages, which are MIT too and aren't included here. The test pages in `bench/match/cases/tailwind.json` hold style sheets made by Tailwind CSS, also MIT. `setup.sh react` downloads [QuickJS-ng](https://github.com/quickjs-ng/quickjs), [esbuild](https://github.com/evanw/esbuild), [React](https://github.com/facebook/react) and [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss), all MIT, with their notices beside them, and Mesa's libraries from Debian, mostly MIT. Programs you build use your system's ffmpeg, which on Debian includes parts under the GPL, such as x264. That matters if you hand out the built program, not for the videos you make.

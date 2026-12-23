@@ -1,0 +1,24 @@
+# Projects by other people that stills.mjs was tried on. None of them is copied here: clone each into bench/react/ext, next to a node_modules with
+# Remotion 4.0.550 and what the projects import. All have an MIT licence in their repository, looked up on 23 December 2026.
+# https://github.com/remotion-dev/template-three (MIT)
+three ext/template-three/src/index.ts Scene
+# https://github.com/Just-Moh-it/Mockoops (MIT)
+stars ext/Mockoops/src/animations/stars/index.js starred,star-emoji,wrapped 3
+# https://github.com/Just-Moh-it/Mockoops (MIT)
+teaser ext/Mockoops/src/animations/quick-teaser/index.js quick-teaser
+# https://github.com/Just-Moh-it/Mockoops (MIT)
+reveal ext/Mockoops/src/animations/text-reveal/index.js quick-teaser
+# https://github.com/Takamasa045/remotion-studio-monorepo (MIT)
+mono3d ext/remotion-studio-monorepo/apps/3D-template/src/index.ts LinkedParticles,Main
+# https://github.com/haidrrrry/claude-remotion-skill (MIT)
+skill ext/claude-remotion-skill/examples/src/index.ts SkillPromo,CodeEdit,SelfFix,FocusCatPromo,HaidrrrryPromo
+# https://github.com/deenukhan/animation-styles (MIT)
+styles ext/animation-styles/src/index.ts 02-chalkboard,05-notepad-doodle,06-blueprint,08-hand-drawn,09-urban-sketch,10-crayon-book,11-watercolour 3
+# https://github.com/Azure12355/weilanx-claude-videos (MIT)
+weilanx ext/weilanx-claude-videos/src/index.ts ep01-agent,ep02-llm,ep05-token,ep06-context 4
+# https://github.com/hassancs91/claude-faceless-shorts-creator (MIT)
+faceless ext/claude-faceless-shorts-creator/remotion/src/index.ts Short10Fees,Short11Map,Short12Orbit,Short2Math 3
+# https://github.com/zz41354899/SwiftClip (MIT)
+swift ext/SwiftClip/remotion/index.tsx TutorialIntro,SaaSPromo,SocialStory,DataViz,LowerThird,TestimonialCard,CountdownTimer 3
+# https://github.com/lyonjs/shortvid.io (MIT)
+shortvid ext/shortvid.io/remotion/index.tsx Talk-Alternate,Talk-Silhouette,Replay,Meetup-Announce,LayerFullScreen 3

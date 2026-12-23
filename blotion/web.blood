@@ -32,8 +32,11 @@ fn meet(a: Option<Place>, ra: f64, b: Place, rb: f64) -> (Option<Place>, f64) {
     let x1 = std.num.min(p.x + p.w, b.x + b.w)
     let y1 = std.num.min(p.y + p.h, b.y + b.h)
     let o = Place { x: x0, y: y0, w: std.num.max(0.0, x1 - x0), h: std.num.max(0.0, y1 - y0) }
-    (.Some(o), if o.w == b.w && o.h == b.h { rb } else if o.w == p.w && o.h == p.h { ra } else { 0.0 })
+    // Between pixels, adding and taking away leaves a trace in the last digit.
+    (.Some(o), if near_side(o.w, b.w) && near_side(o.h, b.h) { rb } else if near_side(o.w, p.w) && near_side(o.h, p.h) { ra } else { 0.0 })
 }
+
+fn near_side(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.001 }
 
 /// Whether two clips with round corners come down to one that `meet` can give: one inside the other, with corners at least as round.
 fn meets_well(a: Option<Place>, ra: f64, b: Place, rb: f64) -> bool {
@@ -441,8 +444,11 @@ fn Tree.paint_plane(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b
     let group = s.filter != "" || s.clip != "" || s.mask_image != "" || !(s.blend is .Normal) || s.opacity < 1.0 && !t.is_thin(i) || i > 0 && has_blend(t, ops.0)
     if !group { b.opacity = b.opacity * s.opacity; t.run(mut w, mut f, ops.0, ops.1, b)?; return }
     if s.behind != "" { t.paint_behind(mut w, mut f, i, x, y, b) }
-    let g = f.open()
-    let own = Brush { m: b.m }
+    // What a blur reaches past the frame has to be there, or the picture would fade out along its edge.
+    let pad = t.blur_reach(i, x, y, b, f.w.to_f64(), f.h.to_f64())
+    let (fw, fh) = (f.w, f.h)
+    let g = if pad > 0 { f.open_sized(fw + 2 * pad, fh + 2 * pad, true) } else { f.open() }
+    let own = Brush { m: if pad > 0 { .Some((b.m ?? Matrix {}).move_by(pad.to_f64(), pad.to_f64())) } else { b.m } }
     t.run(mut w, mut g, ops.0, ops.1, own)?
     // Filters come first, then clips and masks, then how solid it is.
     let op = b.opacity * s.opacity
@@ -458,7 +464,22 @@ fn Tree.paint_plane(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b
         g.keep_shape(move k)
     }
     if s.mask_image != "" { t.apply_mask(mut w, mut g, i, x, y, own)? }
-    f.close(move g, Look { opacity: op, inside: b.clip, radius: b.round, blend: s.blend })
+    let look = Look { opacity: op, inside: b.clip, radius: b.round, blend: s.blend }
+    if pad == 0 { f.close(move g, look); return }
+    f.take_back(mut g)
+    f.lay_frame(g, Place { x: 0.0 - pad.to_f64(), y: 0.0 - pad.to_f64(), w: g.w.to_f64(), h: g.h.to_f64() }, look)
+    if !f.plan { f.keep(move g) }
+}
+
+/// How many pixels around the frame a blurred element needs: none when it isn't blurred or stays clear of the edges.
+fn Tree.blur_reach(t: Tree, i: u64, x: f64, y: f64, b: Brush, fw: f64, fh: f64) -> u64 {
+    let s = t.nodes[i].style
+    if !s.filter.contains("blur(") || !b.is_flat() { return 0 }
+    let (q, _) = b.lay(Place { x, y, w: t.nodes[i].w, h: t.nodes[i].h }, 1.0)
+    if q.x > 0.5 && q.y > 0.5 && q.x + q.w < fw - 0.5 && q.y + q.h < fh - 0.5 { return 0 }
+    let most: f64 = 0.0
+    for one in css_split(s.filter.replace(")", ") "), ' ') { let (n, a) = css_call(one); if n == "blur" { most = std.num.max(most, css_len(a, t.scale_of(i)).px * b.zoom()) } }
+    if most < 1.0 { 0 } else { (std.num.min(std.f64.ceil(most * 1.5), 200.0) * 2.0).to_u64() }
 }
 
 fn Tree.scale_of(t: Tree, i: u64) -> Units { Units { em: t.nodes[i].style.size, ..t.k } }

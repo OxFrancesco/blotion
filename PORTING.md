@@ -5,14 +5,14 @@ Remotion's public API, package by package, and what Blotion has for it. Listed f
 - **Ported**: works and is tested or shown in an example.
 - **Partly**: works, with the limits in the note.
 - **Planned**: possible, not done.
-- **No**: needs a browser, React or JavaScript, which Blood doesn't have. The note gives the nearest thing.
+- **No**: needs a browser. The note gives the nearest thing.
 - **Not needed**: solves a problem Blotion doesn't have.
 
 "Tested against Remotion" means the unit tests hold numbers recorded from Remotion 4.0.550.
 
 ## The big difference
 
-Remotion shows a web page in Chrome for every frame. Blotion has no browser and no React: a program is written in Blood. You can write a frame as HTML and CSS, which Blotion's own engine lays out and paints, or draw it with functions. JavaScript libraries don't run.
+Remotion shows a web page in Chrome for every frame. Blotion has no browser. A program is written in Blood, or it's a React project made for Remotion, whose JavaScript runs in a small engine: see [React projects](#react-projects). The other tables are about programs in Blood. You can write a frame as HTML and CSS, which Blotion's own engine lays out and paints, or draw it with functions.
 
 "Scored" means a tool in `bench` draws the same thing with Remotion and with Blotion and compares the pictures. A score is SSIM: 1 is identical, and 0.98 is hard to see.
 
@@ -68,6 +68,29 @@ Most of what falls short is noise. Paper, contour lines, white noise, shatter, s
 | `delayRender()`, `continueRender()`, `cancelRender()`, `useBufferState()`, `prefetch()` | Not needed | Nothing loads in the background. Fail with `Refused` to stop |
 | `createEffect()` | Ported | `Frame.bend` for moving pixels, or draw into `Frame.px` after `Frame.custom` |
 | `useCurrentScale()`, `usePixelDensity()`, `InteractivitySchema` | No | |
+
+## React projects
+
+`./blotion.sh react src/index.tsx render out.mp4` runs a project written for Remotion. `remotion` and `@remotion/*` are replaced by our own implementation, in `react/shim`, written from Remotion's documentation and measured on its output. Everything else in the project stays as it is.
+
+| Part | Status | Notes |
+|---|---|---|
+| Function and class components, hooks, context, refs, portals, `lazy`, Suspense | Ported | The project's own React, 18 or later, or ours (19). Tried with 19. The page stays up between frames, as in Remotion |
+| `Composition`, `Still`, `Folder`, `calculateMetadata`, `getInputProps`, `defaultProps`, `delayRender` | Ported | A fraction in `fps` is rounded, with a warning |
+| `Sequence`, `Series`, `Loop`, `Freeze`, `interpolate`, `interpolateColors`, `spring`, `Easing`, `random` | Ported | Numbers checked against Remotion's. `premountFor` does nothing |
+| `Img`, `Video`, `OffthreadVideo`, `Audio`, `AnimatedImage`, `@remotion/media` | Ported | Trims, speed, loops, `volume` as a number or a function, `toneFrequency`, `onVideoFrame`. For style sheets a video is always a `<video>`, where Remotion also uses `<img>` and `<canvas>`, so rules for those tags may size it differently |
+| `transitions` | Ported | Fade, slide, wipe, flip, clock wipe, iris and custom ones are styles. The others use Blotion's own transitions, over black |
+@@PACKAGES@@
+| Style sheets, CSS modules, Tailwind 3 and 4 | Ported | Selectors, layers, media queries, variables, `oklch()`, `color-mix()`, `::before` and `::after`. Sass and Less are written but not tried |
+| `<canvas>` 2D | Ported | Drawn with Blotion's paths. Reading pixels back works, and is slow |
+| WebGL 1 and 2, three.js, `@remotion/three` | Partly | OpenGL ES 3 from Mesa, in software without a graphics card. No transform feedback |
+| `fetch`, `FontFace`, `Intl`, `getBoundingClientRect`, timers, streams | Partly | Pages and files are fetched once and kept. `Intl` knows English, and the numbers and dates of six more languages. Timers follow the frame, never the clock |
+| Time zones other than UTC, `element.animate()` | No | |
+| `rive`, `skia` | No | Both are WebAssembly programs, and QuickJS-ng has no WebAssembly |
+| Mapbox and MapLibre | No | They need Web Workers |
+| Web Workers, Web Audio, `<IFrame>`, `player` | No | |
+
+@@SCORETABLE@@
 
 ## HTML and CSS
 
@@ -136,7 +159,7 @@ Colour is kept at half resolution both ways, as in the finished H.264 file. Thin
 | `gif` | Ported | GIFs play through `Frame.video` |
 | `animated-emoji` | Ported | `./blotion.sh emoji 🔥 fire.json` fetches it as a Lottie file. `Setter.emoji` draws still ones from a font |
 | `lottie`: `<Lottie>`, `getLottieMetadata` | Partly | `Lottie.load` or `Lottie.parse`, `Frame.lottie`, `Lottie.metadata`. Its own player, scored against lottie-web by `bench/lottie`. `playbackRate`, `direction` and `loop` are in `Lottie.play` and pick the frames Remotion picks. Remotion shows one of the file's frames on every frame of the video, whatever its frame rate: pass `frame / fps` of the Lottie for that. `assetsPath` is `Lottie.assets`, and text needs its font from `Lottie.font` unless the file holds the letters. For a changing speed, work out the seconds yourself. Not there: expressions other than a plain `loopOut()`, offset paths, perspective, slots and layer styles |
-| `three`, `rive`, `skia`, `gsap`, `maps`, `mac-cursors` | No | JavaScript and WebGL libraries. Render 3D elsewhere, such as in Blender, and bring in the frames as video |
+| `three`, `gsap`, `rive`, `skia`, `maps`, `mac-cursors` | No | JavaScript libraries. `three` and `gsap` run in [React projects](#react-projects). In Blood, render 3D elsewhere and bring in the frames as video |
 
 ## Text, captions and sound
 
