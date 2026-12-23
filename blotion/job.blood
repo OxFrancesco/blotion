@@ -12,15 +12,38 @@ struct Stretch { from: u64, to: u64, cost: u64 }
 /// Asks for one frame after another until the video is done. Behind it is a dry run, then a worker per share of the cores.
 pub struct Job { pub video: Video, cli: Cli, mode: Mode, n: u64, first: u64, last: u64, going: bool, keys: Vec<u64>, cues: Vec<Vec<Cue>>, sounds: Vec<Heard>, plan: Vec<Stretch>, turn: u64, shared: i64, enc: i64, dir: str, small: Vec<Frame>, desk: Desk }
 
+/// Starts one of several videos that a program holds: the one `--comp` names, or the first. `Job.video.name` says which.
+/// `info` lists them all. Remotion's `<Composition>`s in one project.
+pub fn Cli.start_one(move c: Cli, move all: Vec<Video>) -> Job needs { Native, std.sys.Stdio } fails { Refused } requires all.len() > 0 {
+    let names = ""
+    let at = all.len()
+    for i in 0..all.len() {
+        if names != "" { names.push(", ") }
+        names.push(all[i].name)
+        if all[i].name == c.comp { at = i }
+    }
+    if c.verb == "info" && c.comp == "" { for i in 1..all.len() { all[i].tell() } }
+    if at == all.len() { if c.comp != "" { fail Refused { why: "there is no video called ${c.comp}, only $names" } }; at = 0 }
+    let v = all[at]
+    let one = Video { w: v.w, h: v.h, fps: v.fps, frames: v.frames, name: v.name.clone() }
+    c.start(move one)?
+}
+
+fn Video.tell(v: Video) needs { std.sys.Stdio } { std.sys.Stdio.write_out("{\"id\":\"${v.name}\",\"width\":${v.w},\"height\":${v.h},\"fps\":${v.fps},\"durationInFrames\":${v.frames}}\n") catch { _ => () } }
+
 /// Starts on what the command line asked for.
 pub fn Cli.start(move c: Cli, move v: Video) -> Job needs { Native, std.sys.Stdio } fails { Refused } {
+    if c.w > 0 { v.w = c.w }
+    if c.h > 0 { v.h = c.h }
+    if c.fps > 0 { v.fps = c.fps }
+    if c.frames > 0 { v.frames = c.frames }
     if v.w % 2 != 0 || v.h % 2 != 0 || v.w < 16 || v.h < 16 { fail Refused { why: "width and height have to be even and at least 16" } }
     if v.fps == 0 || v.frames == 0 { fail Refused { why: "a video needs frames and a frame rate" } }
     let last = std.num.min(c.last ?? v.frames, v.frames)
     if c.first >= last { fail Refused { why: "there are only ${v.frames} frames" } }
     let mode: Mode = if c.verb == "still" { .Still } else if c.verb == "studio" { .Studio } else if c.verb == "info" { .Done } else { .Plan }
     if c.verb == "still" && c.at >= v.frames { fail Refused { why: "there are only ${v.frames} frames" } }
-    if c.verb == "info" { std.sys.Stdio.write_out("{\"id\":\"${v.name}\",\"width\":${v.w},\"height\":${v.h},\"fps\":${v.fps},\"durationInFrames\":${v.frames}}\n") catch { _ => () } }
+    if c.verb == "info" { v.tell() }
     let first = c.first
     Job { video: move v, cli: move c, mode: move mode, n: first, first, last, going: false, keys: [], cues: [], sounds: [], plan: [], turn: 0, shared: 0, enc: 0, dir: "", small: [], desk: Desk { asked: .None, sound: [], ready: false } }
 }
@@ -124,6 +147,8 @@ fn Job.launch(mut j: Job, mut f: Frame) -> bool needs { Native, std.sys.Stdio, s
     let jobs = if j.cli.jobs > 0 { j.cli.jobs } else { (cores * 5 + 7) / 8 }
     jobs = std.num.min(jobs, j.plan.len())
     if j.cli.threads == 0 { j.cli.threads = std.num.max(2, (cores + jobs - 1) / jobs) }
+    if j.cli.space == "bt601" { let _ = Native.space(1) } else if j.cli.space == "bt2020-ncl" { let _ = Native.space(2) }
+    j.pick_encoder()?
     j.shared = Native.shared()
     if j.shared < 0 { fail refused() }
     let order = j.plan.clone()
@@ -149,6 +174,22 @@ fn Job.launch(mut j: Job, mut f: Frame) -> bool needs { Native, std.sys.Stdio, s
     false
 }
 
+/// A graphics card's encoder, when one was asked for and works here.
+fn Job.pick_encoder(mut j: Job) needs { Native } fails { Refused } {
+    let c = j.cli.codec.clone()
+    if j.cli.hardware == "" || j.cli.hardware == "disable" || j.cli.verb == "sequence" { return }
+    let kind = if c == "" || c == "h264" { "h264" } else if c == "h265" { "hevc" } else if c == "av1" { "av1" } else { "" }
+    if kind != "" { for maker in ["nvenc", "qsv", "amf"] {
+        let name = "${kind}_$maker"
+        let b = std.bytes.of_str(name)
+        if Native.enc_works(b.view_of(), j.video.w.to_i32(), j.video.h.to_i32()) != 0 { j.cli.codec = name; return }
+    } }
+    if j.cli.hardware == "required" { fail Refused { why: "no graphics card here can encode ${if c == "" { "h264" } else { c }}" } }
+}
+
+/// The key=value lines that go into the file.
+fn Job.notes(j: Job) -> str { "comment=Made with Blotion\n${j.cli.notes}" }
+
 fn Job.part(j: Job, from: u64) -> str {
     let s = "$from"
     while s.len() < 9 { s = "0$s" }
@@ -159,24 +200,36 @@ fn Job.finish(mut j: Job, only_sound: bool) needs { Native, std.sys.Stdio } fail
     let total = j.count()
     let fps = j.video.fps.to_f64()
     let sound: Vec<f32> = if j.cli.muted || j.cli.verb == "sequence" { [] } else { mix_sounds(j.sounds, j.cli.audio, total, j.cli.every, fps) catch { Refused { why } => { let _ = Native.gather(); fail Refused { why } } } }
+    if j.cli.silence && sound.len() == 0 && j.cli.verb != "sequence" { sound = Vec.filled<f32>((total.to_f64() * 48000.0 / fps * j.cli.every.to_f64() + 0.5).to_u64() * 2, 0.0f32) }
     if Native.gather() != 0 { fail Refused { why: "a worker failed, so there is no video" } }
     if j.cli.verb == "sequence" { std.sys.Stdio.write_out("${j.cli.out}: $total pictures, ${j.video.w}x${j.video.h}\n") catch { _ => () }; return }
+    if j.cli.apart != "" && sound.len() > 0 {
+        // The sound goes into a file of its own, and the video stays silent.
+        j.write_file(j.cli.apart, "", sound)?
+        sound.clear()
+    }
     let list = ""
     if !only_sound {
         let s = j.plan.clone()
         s.sort_by { a, b => a.from.cmp(b.from) }
         for x in s { if list != "" { list.push("\n") }; list.push(j.part(x.from)) }
     }
-    let o = std.bytes.of_str(j.cli.out)
-    let l = std.bytes.of_str(list)
-    let kind = ending(j.cli.out)
-    let codec = if j.cli.audio_codec != "" { j.cli.audio_codec.clone() } else if kind == "webm" { "libopus" } else if kind == "wav" { "pcm_s16le" } else if kind == "mp3" { "libmp3lame" } else if kind == "flac" { "flac" } else if kind == "mov" { "pcm_s16le" } else { "aac" }
-    let a = std.bytes.of_str(codec)
-    let note = std.bytes.of_str("Made with Blotion")
-    let n = Native.join(o.view_of(), l.view_of(), sound.view_of(), sound.len() / 2, 48000, a.view_of(), j.cli.audio_bits.to_i64(), note.view_of())
-    if n < 0 { fail refused() }
+    let n = j.write_file(j.cli.out, list, sound)?
     if !only_sound && n.to_u64() != total { fail Refused { why: "${j.cli.out} has $n frames, not $total" } }
     std.sys.Stdio.write_out("${j.cli.out}: $n frames, ${j.video.w}x${j.video.h} at ${j.video.fps}${if sound.len() > 0 { ", with sound" } else { "" }}\n") catch { _ => () }
+}
+
+/// Writes one file out of finished parts and a sound track.
+fn Job.write_file(j: Job, path: str, parts: str, sound: Vec<f32>) -> i64 needs { Native } fails { Refused } {
+    let o = std.bytes.of_str(path)
+    let l = std.bytes.of_str(parts)
+    let kind = ending(path)
+    let codec = if j.cli.audio_codec != "" { j.cli.audio_codec.clone() } else if kind == "webm" { "libopus" } else if kind == "wav" { "pcm_s16le" } else if kind == "mp3" { "libmp3lame" } else if kind == "flac" { "flac" } else if kind == "mov" { "pcm_s16le" } else { "aac" }
+    let a = std.bytes.of_str(codec)
+    let note = std.bytes.of_str(j.notes())
+    let n = Native.join(o.view_of(), l.view_of(), sound.view_of(), sound.len() / 2, 48000, a.view_of(), j.cli.audio_bits.to_i64(), note.view_of())
+    if n < 0 { fail refused() }
+    n
 }
 
 /// A worker's turn: hand over the last frame, then find the next one to draw.
@@ -220,6 +273,9 @@ fn Job.open_encoder(mut j: Job, f: Frame) needs { Native } fails { Refused } {
     else if c == "av1" { name = "libsvtav1"; opts = "crf=${if q == "" { "28" } else { q }}:preset=${if p == "" { "9" } else { p }}" }
     else if c == "prores" { name = "prores_ks"; opts = "profile=${if p == "" { if glass { "4444" } else { "hq" } } else { p }}:vendor=apl0"; pix = if glass { "yuva444p10le" } else { "yuv422p10le" } }
     else { name = c.clone() }
+    if c.ends_with("_nvenc") { opts = "cq=${if q == "" { "19" } else { q }}:preset=${if p == "" { "p4" } else { p }}" } else if c.ends_with("_qsv") || c.ends_with("_amf") { pix = "nv12" }
+    // A bitrate takes the place of a quality.
+    if j.cli.bitrate != "" { let keep = ""; for o in opts.split(":") { if !o.starts_with("crf=") && !o.starts_with("cq=") && !o.starts_with("b=") { if keep != "" { keep.push(":") }; keep.push(o) } }; opts = if keep == "" { "b=${j.cli.bitrate}" } else { "$keep:b=${j.cli.bitrate}" } }
     if j.cli.pixels != "" { pix = j.cli.pixels.clone() }
     if j.cli.extra != "" { if opts != "" { opts.push(":") }; opts.push(j.cli.extra) }
     let part = std.bytes.of_str(j.part(j.n))
@@ -263,7 +319,8 @@ fn Job.put_one(mut j: Job, f: Frame) needs { Native } fails { Refused } {
         let kind = if j.cli.kind == "" { "png" } else { j.cli.kind.clone() }
         let s = "${j.n}"
         while s.len() < 6 { s = "0$s" }
-        write_still(f, "${j.cli.out}/$s.$kind", kind, j.cli.quality)?
+        let name = if j.cli.pattern == "" { "$s.$kind" } else { j.cli.pattern.replace("[frame]", s).replace("[ext]", kind) }
+        write_still(f, "${j.cli.out}/$name", kind, j.cli.quality)?
         return
     }
     let whole = f.alpha.len() > 0

@@ -9,6 +9,8 @@ pub extern service Native {
     fn video_frame(h: i64, t: f64, mut px: [u8], mut al: [u8]) -> i32 = "blot_video_frame"
     fn video_close(h: i64) = "blot_video_close"
     fn enc_open(part: [u8], codec: [u8], pix: [u8], opts: [u8], w: i32, h: i32, fps: i32, every: i32, threads: i32, alpha: i32) -> i64 = "blot_enc_open"
+    fn space(k: i32) -> i32 = "blot_space"
+    fn enc_works(name: [u8], w: i32, h: i32) -> i32 = "blot_enc_works"
     fn enc_frame(h: i64, px: [u8], al: [u8], pts: i64) -> i32 = "blot_enc_frame"
     fn enc_close(h: i64) -> i32 = "blot_enc_close"
     fn join(out: [u8], parts: [u8], audio: [f32], samples: u64, rate: i32, codec: [u8], bits: i64, comment: [u8]) -> i64 = "blot_join"

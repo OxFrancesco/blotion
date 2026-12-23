@@ -26,6 +26,8 @@
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 
+#include <dlfcn.h>
+#include <libswresample/swresample.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
@@ -67,7 +69,60 @@ typedef struct {
   int st, turn, alpha, have_cur, have_next, eof;
   int64_t start;
   double tb;
+  AVFilterGraph *tone;  // HDR footage goes through here
+  AVFilterContext *in, *out;
+  struct Anim *anim;    // an animated WebP, which ffmpeg doesn't read
 } Video;
+
+// Animated WebP, through libwebpdemux when the machine has it. Its declarations, so building needs no headers.
+typedef struct { const uint8_t *bytes; size_t size; } WebBytes;
+typedef struct { int mode, threads; uint32_t pad[7]; } WebOptions;
+typedef struct { uint32_t w, h, loops, back, frames, pad[4]; } WebInfo;
+typedef struct Anim {
+  void *lib, *d;
+  uint8_t *file;
+  WebInfo info;
+  int (*next)(void *, uint8_t **, int *);
+  void (*reset)(void *), (*done)(void *);
+  int from, to, shown, length;  // milliseconds
+} Anim;
+
+static void anim_free(Anim *a) { if (!a) return; if (a->d) a->done(a->d); if (a->lib) dlclose(a->lib); free(a->file); free(a); }
+
+// NULL when the file isn't an animated WebP. `bad` is set when it is and can't be read.
+static Anim *anim_open(const char *path, int *bad) {
+  uint8_t head[21];
+  FILE *f = fopen(path, "rb");
+  *bad = 0;
+  if (!f) return NULL;
+  if (fread(head, 1, 21, f) != 21 || memcmp(head, "RIFF", 4) || memcmp(head + 8, "WEBPVP8X", 8) || !(head[20] & 2)) { fclose(f); return NULL; }
+  *bad = 1;
+  Anim *a = calloc(1, sizeof *a);
+  fseek(f, 0, SEEK_END);
+  size_t n = ftell(f);
+  rewind(f);
+  a->file = malloc(n);
+  size_t got = a->file ? fread(a->file, 1, n, f) : 0;
+  fclose(f);
+  a->lib = dlopen("libwebpdemux.so.2", RTLD_NOW);
+  if (!a->lib || got != n) { snprintf(why, sizeof why, a->lib ? "cannot read %.300s" : "animated WebP needs libwebpdemux: %.300s", path); anim_free(a); return NULL; }
+  int (*init)(WebOptions *, int) = dlsym(a->lib, "WebPAnimDecoderOptionsInitInternal");
+  void *(*make)(const WebBytes *, const WebOptions *, int) = dlsym(a->lib, "WebPAnimDecoderNewInternal");
+  int (*info)(void *, WebInfo *) = dlsym(a->lib, "WebPAnimDecoderGetInfo");
+  a->next = dlsym(a->lib, "WebPAnimDecoderGetNext"); a->reset = dlsym(a->lib, "WebPAnimDecoderReset"); a->done = dlsym(a->lib, "WebPAnimDecoderDelete");
+  WebOptions o;
+  WebBytes b = {a->file, n};
+  if (!init || !make || !info || !a->next || !a->reset || !a->done || !init(&o, 0x0107)) { snprintf(why, sizeof why, "this libwebpdemux is too old"); a->d = NULL; anim_free(a); return NULL; }
+  o.mode = 1; o.threads = 0;
+  if (!(a->d = make(&b, &o, 0x0107)) || !info(a->d, &a->info)) { snprintf(why, sizeof why, "cannot read %.300s", path); anim_free(a); return NULL; }
+  uint8_t *px; int t = 0;
+  while (a->next(a->d, &px, &t)) a->length = t;
+  a->reset(a->d);
+  a->from = a->to = 0;
+  a->shown = -1;
+  *bad = 0;
+  return a;
+}
 
 static void video_free(Video *v) {
   if (!v) return;
@@ -78,6 +133,8 @@ static void video_free(Video *v) {
   av_frame_free(&v->next);
   av_frame_free(&v->conv);
   sws_freeContext(v->sws);
+  avfilter_graph_free(&v->tone);
+  anim_free(v->anim);
   free(v);
 }
 
@@ -85,7 +142,13 @@ int64_t blot_video_open(const uint8_t *path, size_t n, int32_t threads) {
   char *p = text_of(path, n);
   Video *v = calloc(1, sizeof *v);
   const AVCodec *dec = NULL;
-  int e;
+  int e, bad;
+  if ((v->anim = anim_open(p, &bad)) || bad) {
+    free(p);
+    if (bad) { video_free(v); return -1; }
+    v->alpha = 1; v->conv = av_frame_alloc();
+    return H(v);
+  }
   if ((e = avformat_open_input(&v->f, p, NULL, NULL)) < 0 || (e = avformat_find_stream_info(v->f, NULL)) < 0 ||
       (e = av_find_best_stream(v->f, AVMEDIA_TYPE_VIDEO, -1, -1, &dec, 0)) < 0) {
     snprintf(why, sizeof why, "cannot open video %.300s: %s", p, av_err2str(e));
@@ -126,6 +189,7 @@ int64_t blot_video_open(const uint8_t *path, size_t n, int32_t threads) {
 int32_t blot_video_info(int64_t h, int64_t *out, size_t n) {
   Video *v = P(h);
   if (n < 6) return -1;
+  if (v->anim) { out[0] = v->anim->info.w & ~1; out[1] = v->anim->info.h & ~1; out[2] = 1; out[3] = 0; out[4] = v->anim->length * 1000LL; out[5] = v->anim->length ? v->anim->info.frames * 1000000LL / v->anim->length : 0; return 0; }
   AVStream *s = v->f->streams[v->st];
   int w = s->codecpar->width & ~1, g = s->codecpar->height & ~1;
   out[0] = v->turn & 1 ? g : w;
@@ -161,6 +225,7 @@ static int pull(Video *v, AVFrame *f) {
 // Seconds of the last keyframe at or before `t`, from the file's index. Below zero when the file has none.
 double blot_video_key(int64_t h, double t) {
   Video *v = P(h);
+  if (v->anim) return -1;
   AVStream *s = v->f->streams[v->st];
   int i = av_index_search_timestamp(s, (int64_t)(t / v->tb) + v->start, AVSEEK_FLAG_BACKWARD);
   if (i < 0) return -1;
@@ -175,10 +240,61 @@ static void turn_plane(uint8_t *d, const uint8_t *s, int stride, int w, int h, i
     d[turn == 1 ? (size_t)x * h + (h - 1 - y) : (size_t)(w - 1 - x) * h + y] = s[(ptrdiff_t)y * stride + x];
 }
 
+// HDR colours squeezed into what BT.709 can show.
+static AVFrame *tone_map(Video *v, AVFrame *f) {
+  if (!v->tone) {
+    char a[400];
+    snprintf(a, sizeof a, "video_size=%dx%d:pix_fmt=%d:time_base=1/1000:pixel_aspect=1/1:colorspace=%d:range=%d", f->width, f->height, f->format, f->colorspace, f->color_range);
+    v->tone = avfilter_graph_alloc();
+    v->tone->nb_threads = v->c->thread_count;
+    AVFilterInOut *in = avfilter_inout_alloc(), *out = avfilter_inout_alloc();
+    if (avfilter_graph_create_filter(&v->in, avfilter_get_by_name("buffer"), "in", a, NULL, v->tone) < 0 || avfilter_graph_create_filter(&v->out, avfilter_get_by_name("buffersink"), "out", NULL, NULL, v->tone) < 0) goto bad;
+    out->name = av_strdup("in"); out->filter_ctx = v->in; in->name = av_strdup("out"); in->filter_ctx = v->out;
+    if (avfilter_graph_parse_ptr(v->tone, "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p", &in, &out, NULL) < 0 || avfilter_graph_config(v->tone, NULL) < 0) goto bad;
+    avfilter_inout_free(&in); avfilter_inout_free(&out);
+  }
+  av_frame_unref(v->conv);
+  if (av_buffersrc_add_frame_flags(v->in, f, AV_BUFFERSRC_FLAG_KEEP_REF) < 0 || av_buffersink_get_frame(v->out, v->conv) < 0) return NULL;
+  return v->conv;
+bad:
+  avfilter_graph_free(&v->tone);
+  return NULL;
+}
+
+static void turn_plane(uint8_t *d, const uint8_t *s, int stride, int w, int h, int turn);
+static int32_t anim_frame(Video *v, double t, uint8_t *px, size_t n, uint8_t *al, size_t an) {
+  Anim *a = v->anim;
+  int ms = (int)(t * 1000 + .5), w = a->info.w & ~1, g = a->info.h & ~1;
+  size_t k = (size_t)w * g;
+  if (n < k * 3 / 2) FAIL("no room for the picture");
+  if (ms >= a->length) ms = a->length - 1;
+  if (a->shown >= 0 && ms >= a->from && ms < a->to) return 0;
+  if (a->shown < 0 || ms < a->from) { a->reset(a->d); a->to = 0; }
+  uint8_t *p = NULL;
+  do { a->from = a->to; if (!a->next(a->d, &p, &a->to)) FAIL("this WebP is damaged"); } while (ms >= a->to);
+  a->shown = 1;
+  if (!v->sws) {
+    v->sws = sws_getContext(w, g, AV_PIX_FMT_RGBA, w, g, AV_PIX_FMT_YUVA420P, SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INP, NULL, NULL, NULL);
+    sws_setColorspaceDetails(v->sws, sws_getCoefficients(SWS_CS_ITU709), 1, sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
+    v->conv->format = AV_PIX_FMT_YUVA420P; v->conv->width = w; v->conv->height = g;
+    av_frame_get_buffer(v->conv, 0);
+  }
+  const uint8_t *s[4] = {p};
+  int ls[4] = {(int)a->info.w * 4};
+  sws_scale(v->sws, s, ls, 0, g, v->conv->data, v->conv->linesize);
+  AVFrame *f = v->conv;
+  turn_plane(px, f->data[0], f->linesize[0], w, g, 0);
+  turn_plane(px + k, f->data[1], f->linesize[1], w / 2, g / 2, 0);
+  turn_plane(px + k + k / 4, f->data[2], f->linesize[2], w / 2, g / 2, 0);
+  if (an >= k) turn_plane(al, f->data[3], f->linesize[3], w, g, 0);
+  return 1;
+}
+
 // Copies the picture on screen at `t` seconds as planar 4:2:0, BT.709, limited range, plus its transparency when there's room for it.
 // Returns 1 for a new picture, 0 when it's the same one as last time and nothing was copied.
 int32_t blot_video_frame(int64_t h, double t, uint8_t *px, size_t n, uint8_t *al, size_t an) {
   Video *v = P(h);
+  if (v->anim) return anim_frame(v, t, px, n, al, an);
   const double slack = 1e-4;
   int fresh = 0;
   if (v->have_cur && t + slack < when(v, v->cur)) v->have_cur = v->have_next = 0, fresh = 2;
@@ -208,6 +324,10 @@ int32_t blot_video_frame(int64_t h, double t, uint8_t *px, size_t n, uint8_t *al
   int full = f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P;
   int rgb = (av_pix_fmt_desc_get(f->format)->flags & AV_PIX_FMT_FLAG_RGB) != 0;
   int old = f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M || (f->colorspace == AVCOL_SPC_UNSPECIFIED && g < 720 && !rgb);
+  if ((f->color_trc == AVCOL_TRC_SMPTE2084 || f->color_trc == AVCOL_TRC_ARIB_STD_B67) && !v->alpha) {
+    AVFrame *m = tone_map(v, f);
+    if (m) { f = m; full = old = 0; }
+  }
   if ((f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVA420P) || full || old) {
     enum AVPixelFormat to = v->alpha ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P;
     if (!v->sws) {
@@ -231,6 +351,24 @@ int32_t blot_video_frame(int64_t h, double t, uint8_t *px, size_t n, uint8_t *al
 void blot_video_close(int64_t h) { video_free(P(h)); }
 
 // ---------------------------------------------------------------- writing video
+
+// What the file says about its colours: 0 for BT.709, 1 for BT.601, 2 for BT.2020. Only the numbers change, not the colours seen.
+static int space;
+int32_t blot_space(int32_t k) { space = k; return 0; }
+static enum AVColorSpace space_tag(int rgb) { return rgb ? AVCOL_SPC_RGB : space == 1 ? AVCOL_SPC_SMPTE170M : space == 2 ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709; }
+
+// Whether an encoder is there and starts, for hardware ones that need the right card.
+int32_t blot_enc_works(const uint8_t *name, size_t n, int32_t w, int32_t h) {
+  char *t = text_of(name, n);
+  const AVCodec *k = avcodec_find_encoder_by_name(t);
+  free(t);
+  if (!k) return 0;
+  AVCodecContext *c = avcodec_alloc_context3(k);
+  c->width = w; c->height = h; c->time_base = (AVRational){1, 30}; c->pix_fmt = AV_PIX_FMT_YUV420P;
+  int e = avcodec_open2(c, k, NULL);
+  avcodec_free_context(&c);
+  return e >= 0;
+}
 
 typedef struct { AVCodecContext *c; AVFrame *f; AVPacket *p; struct SwsContext *sws; FILE *out; int w, h, alpha; } Enc;
 
@@ -264,7 +402,7 @@ int64_t blot_enc_open(const uint8_t *part, size_t pn, const uint8_t *codec, size
   e->c->pix_fmt = av_get_pix_fmt(pf);
   if (e->c->pix_fmt == AV_PIX_FMT_NONE) FAIL("unknown pixel format %.60s", pf);
   int rgb = (av_pix_fmt_desc_get(e->c->pix_fmt)->flags & AV_PIX_FMT_FLAG_RGB) != 0;
-  e->c->colorspace = rgb ? AVCOL_SPC_RGB : AVCOL_SPC_BT709;
+  e->c->colorspace = space_tag(rgb);
   e->c->color_primaries = AVCOL_PRI_BT709; e->c->color_trc = AVCOL_TRC_BT709;
   e->c->color_range = rgb ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
   e->c->thread_count = threads;
@@ -281,11 +419,11 @@ int64_t blot_enc_open(const uint8_t *part, size_t pn, const uint8_t *codec, size
   e->f->format = e->c->pix_fmt; e->f->width = w; e->f->height = h;
   e->f->colorspace = e->c->colorspace; e->f->color_range = e->c->color_range; e->f->color_primaries = e->c->color_primaries; e->f->color_trc = e->c->color_trc;
   enum AVPixelFormat have = alpha ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P;
-  if (e->c->pix_fmt != have) {
+  if (e->c->pix_fmt != have || (space && !rgb)) {
     e->sws = sws_getContext(w, h, have, w, h, e->c->pix_fmt, SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT, NULL, NULL, NULL);
     if (!e->sws) FAIL("cannot turn pictures into %.60s", pf);
-    const int *m = sws_getCoefficients(SWS_CS_ITU709);
-    sws_setColorspaceDetails(e->sws, m, 0, m, rgb, 0, 1 << 16, 1 << 16);
+    const int *m = sws_getCoefficients(SWS_CS_ITU709), *to = space == 1 ? sws_getCoefficients(SWS_CS_ITU601) : space == 2 ? sws_getCoefficients(SWS_CS_BT2020) : m;
+    sws_setColorspaceDetails(e->sws, m, 0, to, rgb, 0, 1 << 16, 1 << 16);
   }
   if (!(e->out = fopen(path, "wb"))) FAIL("cannot write %.300s: %s", path, strerror(errno));
   setvbuf(e->out, NULL, _IOFBF, 1 << 20);
@@ -336,6 +474,24 @@ int32_t blot_enc_close(int64_t h) {
 int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn, const float *audio, size_t an, uint64_t samples, int32_t rate, const uint8_t *acodec, size_t kn, int64_t abits, const uint8_t *comment, size_t mn) {
   if (an < samples * 2) FAIL("the sound is shorter than it says");
   char *path = text_of(out, on), *list = text_of(parts, pn), *ac = text_of(acodec, kn), *note = text_of(comment, mn);
+  float *made = NULL;
+  const char *hz = strstr(note, "-rate=");
+  if (hz && samples && atoi(hz + 6) > 0 && atoi(hz + 6) != rate) {
+    // Another sample rate than the one sounds are mixed at.
+    int to = atoi(hz + 6);
+    SwrContext *s = NULL;
+    AVChannelLayout two = AV_CHANNEL_LAYOUT_STEREO;
+    int64_t room = av_rescale_rnd(samples, to, rate, AV_ROUND_UP) + 4096;
+    made = malloc(room * 2 * sizeof(float));
+    if (swr_alloc_set_opts2(&s, &two, AV_SAMPLE_FMT_FLT, to, &two, AV_SAMPLE_FMT_FLT, rate, 0, NULL) < 0 || swr_init(s) < 0 || !made) FAIL("cannot change the sample rate");
+    uint8_t *o = (uint8_t *)made;
+    const uint8_t *in = (const uint8_t *)audio;
+    int got = swr_convert(s, &o, (int)room, &in, (int)samples);
+    o = (uint8_t *)(made + (size_t)got * 2);
+    got += swr_convert(s, &o, (int)(room - got), NULL, 0);
+    swr_free(&s);
+    audio = made; samples = got; rate = to;
+  }
   AVFormatContext *f = NULL;
   int e = avformat_alloc_output_context2(&f, NULL, NULL, path);
   if (e < 0) FAIL("cannot tell what kind of file %.300s should be", path);
@@ -383,7 +539,7 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
         if (c->codec_id == AV_CODEC_ID_HEVC) c->codec_tag = MKTAG('h', 'v', 'c', '1');
         c->bits_per_coded_sample = m[9];
         int rgb = (av_pix_fmt_desc_get(m[3])->flags & AV_PIX_FMT_FLAG_RGB) != 0;
-        c->color_space = rgb ? AVCOL_SPC_RGB : AVCOL_SPC_BT709; c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_BT709; c->color_range = rgb ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+        c->color_space = space_tag(rgb); c->color_primaries = AVCOL_PRI_BT709; c->color_trc = AVCOL_TRC_BT709; c->color_range = rgb ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         c->extradata = x; c->extradata_size = m[6];
         tick = (AVRational){(int)m[10], (int)m[7]};
         fps = av_q2d(av_inv_q(tick));
@@ -392,10 +548,17 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
       } else av_free(x);
     }
     if (!open) {
-      if (*note) av_dict_set(&f->metadata, "comment", note, 0);
+      // Lines of key=value. Those that start with a dash are for us.
+      char *keep = NULL;
+      for (char *q = strtok_r(note, "\n", &keep); q; q = strtok_r(NULL, "\n", &keep)) {
+        char *v = strchr(q, '=');
+        if (!v) continue;
+        *v = 0;
+        if (*q != '-') av_dict_set(&f->metadata, q, v + 1, 0);
+      }
       if (!(f->oformat->flags & AVFMT_NOFILE) && (e = avio_open(&f->pb, path, AVIO_FLAG_WRITE)) < 0) FAIL("cannot write %.300s: %s", path, av_err2str(e));
       AVDictionary *d = NULL;
-      if (!strcmp(f->oformat->name, "mp4") || !strcmp(f->oformat->name, "mov")) av_dict_set(&d, "movflags", "+faststart", 0);
+      if (!strcmp(f->oformat->name, "mp4") || !strcmp(f->oformat->name, "mov")) av_dict_set(&d, "movflags", "+faststart+use_metadata_tags", 0);
       if ((e = avformat_write_header(f, &d)) < 0) FAIL("%.300s can't hold this video: %s", path, av_err2str(e));
       av_dict_free(&d);
       open = 1;
@@ -449,7 +612,7 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
   if ((e = av_write_trailer(f)) < 0) FAIL("cannot finish %.300s: %s", path, av_err2str(e));
   if (f->pb) avio_closep(&f->pb);
   avformat_free_context(f); av_packet_free(&p); av_frame_free(&af); avcodec_free_context(&a);
-  free(path); free(list); free(ac); free(note);
+  free(path); free(list); free(ac); free(note); free(made);
   return seen;
 }
 

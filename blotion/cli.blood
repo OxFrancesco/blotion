@@ -28,9 +28,20 @@ pub struct Cli {
     port: u64
     kind: str
     key: str
+    w: u64
+    h: u64
+    fps: u64
+    frames: u64
+    pattern: str
+    silence: bool
+    apart: str
+    notes: str
+    space: str
+    hardware: str
+    bitrate: str
 }
 
-const HELP: str = "render OUT | still FRAME OUT | sequence FOLDER | studio | info   [--frames A-B] [--props JSON|FILE] [--comp NAME] [--codec h264|h265|vp8|vp9|av1|prores] [--crf N] [--preset NAME] [--pixel-format NAME] [--encoder-options k=v:k=v] [--jobs N] [--threads N] [--every-nth-frame N] [--scale N] [--quality N] [--image-format png|jpeg|webp] [--transparent] [--muted] [--audio FILE] [--audio-codec NAME] [--audio-bitrate N] [--port N] [-- PROGRAM'S OWN ARGUMENTS]"
+const HELP: str = "render OUT | still FRAME OUT | sequence FOLDER | studio | info   [--frames A-B] [--props JSON|FILE] [--comp NAME] [--codec h264|h265|vp8|vp9|av1|prores] [--crf N] [--preset NAME] [--pixel-format NAME] [--encoder-options k=v:k=v] [--jobs N] [--threads N] [--every-nth-frame N] [--scale N] [--quality N] [--image-format png|jpeg|webp] [--transparent] [--width N] [--height N] [--fps N] [--duration FRAMES] [--video-bitrate N] [--max-rate N] [--buffer-size N] [--gop N] [--prores-profile NAME] [--color-space bt709|bt601|bt2020-ncl] [--hardware-acceleration disable|if-possible|required] [--image-sequence-pattern element-[frame].[ext]] [--metadata key=value] [--separate-audio-to FILE] [--sample-rate N] [--enforce-audio-track] [--muted] [--audio FILE] [--audio-codec NAME] [--audio-bitrate N] [--port N] [-- PROGRAM'S OWN ARGUMENTS]"
 
 fn number(s: str, what: str) -> u64 fails { Refused } { std.num.parse_u64(s) catch { _ => fail Refused { why: "$what needs a whole number, not $s" } } }
 
@@ -38,7 +49,7 @@ fn number(s: str, what: str) -> u64 fails { Refused } { std.num.parse_u64(s) cat
 pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
     let a = std.os.args()
     if a.len() == 0 { fail Refused { why: HELP } }
-    let c = Cli { verb: a[0].clone(), out: "", args: [], props: "{}", comp: "", at: 0, jobs: 0, threads: 0, codec: "", crf: "", preset: "", pixels: "", extra: "", audio: "", audio_codec: "", audio_bits: 320000, first: 0, last: .None, every: 1, scale: 1.0, quality: 90, clear: false, muted: false, port: 3000, kind: "", key: "" }
+    let c = Cli { verb: a[0].clone(), out: "", args: [], props: "{}", comp: "", at: 0, jobs: 0, threads: 0, codec: "", crf: "", preset: "", pixels: "", extra: "", audio: "", audio_codec: "", audio_bits: 320000, first: 0, last: .None, every: 1, scale: 1.0, quality: 90, clear: false, muted: false, port: 3000, kind: "", key: "", w: 0, h: 0, fps: 0, frames: 0, pattern: "", silence: false, apart: "", notes: "", space: "", hardware: "", bitrate: "" }
     let i: u64 = 1
     if c.verb == "still" { if a.len() < 3 { fail Refused { why: HELP } }; c.at = number(a[1], "still")?; c.out = a[2].clone(); i = 3 }
     else if c.verb == "render" || c.verb == "sequence" { if a.len() < 2 { fail Refused { why: HELP } }; c.out = a[1].clone(); i = 2 }
@@ -50,6 +61,9 @@ pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
         if k == "--" { while i < a.len() { c.args.push(a[i].clone()); i += 1 }; break }
         if k == "--muted" { c.muted = true; continue }
         if k == "--transparent" { c.clear = true; continue }
+        if k == "--enforce-audio-track" { c.silence = true; continue }
+        // Remotion has these too. Here files are always replaced, and parts always encode side by side.
+        if k == "--overwrite" || k == "--disallow-parallel-encoding" { continue }
         // Remotion writes --crf=18, so that works too.
         let v = ""
         let cut = raw.find("=") catch { _ => raw.len() }
@@ -78,10 +92,27 @@ pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
         else if k == "--image-format" { c.kind = v.clone() }
         else if k == "--port" { c.port = number(v, k)? }
         else if k == "--key" { c.key = v.clone() }
+        else if k == "--width" { c.w = number(v, k)? }
+        else if k == "--height" { c.h = number(v, k)? }
+        else if k == "--fps" { c.fps = number(v, k)? }
+        else if k == "--duration" { c.frames = number(v, k)? }
+        else if k == "--video-bitrate" { c.bitrate = v.clone() }
+        else if k == "--max-rate" { c.more("maxrate=$v") }
+        else if k == "--buffer-size" { c.more("bufsize=$v") }
+        else if k == "--gop" { c.more("g=$v") }
+        else if k == "--prores-profile" { c.preset = if v == "4444-xq" { "4444xq" } else if v == "light" { "lt" } else { v.clone() } }
+        else if k == "--color-space" { if v != "bt709" && v != "bt601" && v != "bt2020-ncl" && v != "default" { fail Refused { why: "--color-space takes bt709, bt601 or bt2020-ncl, not $v" } }; c.space = v.clone() }
+        else if k == "--hardware-acceleration" { if v != "disable" && v != "if-possible" && v != "required" { fail Refused { why: "--hardware-acceleration takes disable, if-possible or required, not $v" } }; c.hardware = v.clone() }
+        else if k == "--image-sequence-pattern" { if !v.contains("[frame]") { fail Refused { why: "--image-sequence-pattern needs [frame] in it" } }; c.pattern = v.clone() }
+        else if k == "--metadata" { if !v.contains("=") || v.starts_with("-") { fail Refused { why: "--metadata takes key=value, not $v" } }; c.notes = "${c.notes}${v.replace("\n", " ")}\n" }
+        else if k == "--separate-audio-to" { c.apart = v.clone() }
+        else if k == "--sample-rate" { c.notes = "${c.notes}-rate=${number(v, k)?}\n" }
         else { fail Refused { why: "unknown option $k" } }
     }
     c
 }
+
+fn Cli.more(mut c: Cli, s: str) { if c.extra != "" { c.extra.push(":") }; c.extra.push(s) }
 
 fn ending(p: str) -> str {
     let d = p.split(".")

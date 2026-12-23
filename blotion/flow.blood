@@ -160,8 +160,8 @@ fn Node.holds(n: Node) -> bool { n.tag == "#root" || n.style.stand != Stand.Stat
 /// The path of a picture or video, next to the program's own folder when it's relative.
 fn Web.path_of(w: Web, src: str) -> str { if src.starts_with("/") || w.root == "" { src.clone() } else { "${w.root}/$src" } }
 
-fn Web.load(mut w: Web, src: str) -> (f64, f64) needs { std.sys.Fs } fails { Refused } {
-    if w.pics.get_view(src) is .None { let p = Pic.load(w.path_of(src))?; w.pics.insert(src.clone(), p) }
+fn Web.load(mut w: Web, src: str) -> (f64, f64) needs { Native, std.sys.Fs } fails { Refused } {
+    if w.pics.get_view(src) is .None { let at = w.path_of(src); let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(src.clone(), p) }
     if w.pics.get_view(src) is .Some(p) { (p.w.to_f64(), p.h.to_f64()) } else { (0.0, 0.0) }
 }
 

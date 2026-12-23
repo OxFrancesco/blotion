@@ -104,6 +104,11 @@ fn Frame.keep_under(mut f: Frame, m: [u8]) requires m.len == f.w * f.h {
     }
 }
 
+/// Writes a file while rendering, once for the frame that asks for it: subtitles, a list of cuts, anything. Remotion's `<Artifact>`.
+pub fn Frame.artifact(f: Frame, path: str, content: str) needs { std.sys.Fs } fails { Refused } {
+    if !f.plan { std.sys.Fs.write(path, std.bytes.of_str(content).view_of().to_vec()) catch { _ => fail Refused { why: "cannot write $path" } } }
+}
+
 /// Adds up several drawings of one moment, for motion blur. Remotion's `<CameraMotionBlur>`.
 pub struct Exposure { sum: Vec<u32>, al: Vec<u32>, count: u32, mark: u64 }
 

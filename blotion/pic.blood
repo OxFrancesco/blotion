@@ -75,6 +75,25 @@ pub fn Pic.load(path: str) -> Pic needs { std.sys.Fs } fails { Refused } {
     Pic.of_rgba(i.w.to_u64(), i.h.to_u64(), i.pixels.view_of())
 }
 
+/// Any picture ffmpeg reads, such as lossy WebP, AVIF, TIFF or the first frame of a video.
+pub fn Pic.open(path: str) -> Pic needs { Native } fails { Refused } {
+    let f = Frame.new(16, 16)
+    let i = f.video_info(path)?
+    let k = f.feed(path)?
+    let n = i.w * i.h
+    let px: Vec<u8> = Vec.filled<u8>(n * 3 / 2, 0u8)
+    let al: Vec<u8> = if i.is_clear { Vec.filled<u8>(n, 0u8) } else { [] }
+    let m = al.len()
+    let r = Native.video_frame(f.feeds[k].h, 0.0, mut px.items.slice_mut(0, n * 3 / 2), mut al.items.slice_mut(0, m))
+    let bad = refused()
+    Native.video_close(f.feeds[k].h)
+    if r < 0 { fail bad }
+    if m > 0 { premultiply(mut px, al.view_of(), i.w, i.h) }
+    let soft: Vec<u8> = if m > 0 { halve_side(al.view_of(), i.w, i.h) } else { [] }
+    let key = std.hash.wyhash(px.view_of(), i.w)
+    Pic { w: i.w, h: i.h, px: move px, al: move al, soft: move soft, key, smaller: [] }.steps()
+}
+
 /// An SVG drawing at a size of your choice. 0 keeps the drawing's own width or height.
 pub fn Pic.svg(doc: str, w: u64, h: u64) -> Pic fails { Refused } {
     let b = std.bytes.of_str(doc)

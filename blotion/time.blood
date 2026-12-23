@@ -5,7 +5,7 @@ pub fn round(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
 
 /// The shape of a movement. Remotion's `Easing`.
 @derive(Copy)
-pub enum Curve { Linear, Quad, Cubic, Poly(f64), Sin, Circle, Exp, Elastic(f64), Back(f64), Bounce, Bezier { x1: f64, y1: f64, x2: f64, y2: f64 }, Step0, Step1 }
+pub enum Curve { Linear, Quad, Cubic, Poly(f64), Sin, Circle, Exp, Elastic(f64), Back(f64), Bounce, Bezier { x1: f64, y1: f64, x2: f64, y2: f64 }, Step0, Step1, Spring(Spring) }
 
 @derive(Copy)
 enum Way { In, Out, InOut }
@@ -15,6 +15,8 @@ enum Way { In, Out, InOut }
 pub struct Ease { curve: Curve, way: Way }
 
 pub fn ease(c: Curve) -> Ease { Ease { curve: c, way: .In } }
+/// A spring squeezed into the span between two keys. `Easing.spring`. Leave `frames` and `delay` alone.
+pub fn spring_ease(k: Spring) -> Ease { ease(.Spring(k)) }
 pub fn linear() -> Ease { ease(.Linear) }
 /// CSS `cubic-bezier`.
 pub fn bezier(x1: f64, y1: f64, x2: f64, y2: f64) -> Ease { ease(.Bezier { x1, y1, x2, y2 }) }
@@ -50,6 +52,7 @@ fn Curve.at(c: Curve, t: f64) -> f64 {
             for _ in 0..40u64 { let m = (lo + hi) / 2.0; if cube(x1, x2, m) < t { lo = m } else { hi = m } }
             cube(y1, y2, (lo + hi) / 2.0)
         }
+        .Spring(k) => if t <= 0.0 { 0.0 } else if t >= 1.0 { 1.0 } else { Spring { frames: 30.0, delay: 0.0, ..k }.at(t * 30.0, 30.0) },
         .Step0 => if t > 0.0 { 1.0 } else { 0.0 },
         .Step1 => if t >= 1.0 { 1.0 } else { 0.0 },
     }
@@ -90,6 +93,77 @@ pub fn interpolate(x: f64, keys: [f64], vals: [f64], e: Ease, left: Beyond, righ
 
 /// `interpolate`, clamped at both ends. The one to reach for.
 pub fn track(x: f64, keys: [f64], vals: [f64], e: Ease) -> f64 requires keys.len == vals.len { interpolate(x, keys, vals, e, .Clamp, .Clamp) }
+
+/// Several values at once, such as a place. Every row of `vals` belongs to a key.
+pub fn track_all(x: f64, keys: [f64], vals: Vec<Vec<f64>>, e: Ease) -> Vec<f64> requires keys.len == vals.len() && keys.len > 0 {
+    let o: Vec<f64> = []
+    for q in 0..vals[0].len() {
+        let row: Vec<f64> = []
+        for v in vals { row.push(v[q]) }
+        o.push(track(x, keys, row.view_of(), e))
+    }
+    o
+}
+
+/// `track` with an easing of its own for every span. `eases` is one shorter than `keys`.
+pub fn track_each(x: f64, keys: [f64], vals: [f64], eases: [Ease]) -> f64 requires keys.len == vals.len && keys.len == eases.len + 1 {
+    let i: u64 = 1
+    while i + 1 < keys.len && x >= keys[i] { i += 1 }
+    if keys.len == 1 { return vals[0] }
+    track(x, keys[i - 1..i + 1], vals[i - 1..i + 1], eases[i - 1])
+}
+
+/// Between two scales so that the area seen grows evenly. `output: 'perceptual-scale'`.
+pub fn track_scale(x: f64, keys: [f64], vals: [f64], e: Ease) -> f64 requires keys.len == vals.len {
+    let sq: Vec<f64> = []
+    for v in vals { sq.push(v * std.f64.abs(v)) }
+    let a = track(x, keys, sq.view_of(), e)
+    if a < 0.0 { 0.0 - std.f64.sqrt(0.0 - a) } else { std.f64.sqrt(a) }
+}
+
+/// Holds a frame number still for `n` frames at a time, for a stop-motion look. `posterize`.
+pub fn posterize(frame: f64, n: f64) -> f64 requires n > 0.0 { std.f64.floor(frame / n) * n }
+
+/// `track` for CSS values: every number in the text moves, the rest stays. `"0px 10%"` to `"100px 50%"`.
+/// Words such as `left` and `bottom` count as percentages. A text with fewer numbers borrows the last one. Texts that can't be mixed switch at the key.
+pub fn track_text(x: f64, keys: [f64], vals: [str], e: Ease) -> str requires keys.len == vals.len && keys.len > 0 {
+    if x <= keys[0] { return vals[0].clone() }
+    if x >= keys[keys.len - 1] { return vals[keys.len - 1].clone() }
+    let i: u64 = 1
+    while i + 1 < keys.len && x >= keys[i] { i += 1 }
+    let a = css_split(vals[i - 1], ' ')
+    let b = css_split(vals[i], ' ')
+    let p = e.at((x - keys[i - 1]) / (keys[i] - keys[i - 1]))
+    let o = ""
+    for q in 0..std.num.max(a.len(), b.len()) {
+        let .Some(m) = blend_text(a[std.num.min(q, a.len() - 1)], b[std.num.min(q, b.len() - 1)], p) else { return vals[i - 1].clone() }
+        if q > 0 { o.push(" ") }
+        o.push(m)
+    }
+    o
+}
+
+fn spot_word(s: str) -> str { if s == "left" || s == "top" { "0%" } else if s == "center" { "50%" } else if s == "right" || s == "bottom" { "100%" } else { s.clone() } }
+fn blend_text(a: str, b: str, p: f64) -> Option<str> {
+    let (fa, xa) = css_call(a)
+    let (fb, xb) = css_call(b)
+    if fa != fb { return .None }
+    if fa != "" {
+        let u = css_split(xa, ',')
+        let v = css_split(xb, ',')
+        if u.len() != v.len() { return .None }
+        let o = "$fa("
+        for i in 0..u.len() { let .Some(m) = blend_text(u[i], v[i], p) else { return .None }; if i > 0 { o.push(", ") }; o.push(m) }
+        o.push(")")
+        return .Some(o)
+    }
+    let .Some(m) = css_unit(spot_word(a)) else { return if a == b { .Some(a.clone()) } else { .None } }
+    let .Some(n) = css_unit(spot_word(b)) else { return .None }
+    if m.1 == n.1 || m.0 == 0.0 && m.1 == "" || n.0 == 0.0 && n.1 == "" { return .Some("${num(m.0 + (n.0 - m.0) * p)}${if m.1 == "" { n.1.clone() } else { m.1.clone() }}") }
+    // Angles in different units, and lengths CSS can add up by itself.
+    if (m.1 == "deg" || m.1 == "turn" || m.1 == "rad" || m.1 == "grad") && (n.1 == "deg" || n.1 == "turn" || n.1 == "rad" || n.1 == "grad") { let s = css_angle(a); return .Some("${num(s + (css_angle(b) - s) * p)}deg") }
+    .Some("calc(${num(m.0 * (1.0 - p))}${m.1} + ${num(n.0 * p)}${n.1})")
+}
 
 /// Between two colours given as 0xRRGGBB.
 pub fn mix_rgb(a: u32, b: u32, p: f64) -> u32 {

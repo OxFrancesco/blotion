@@ -12,7 +12,7 @@ Package {
         linux: Link {
             c_sources: ["native.c"]
             c_flags: ["-std=gnu2x", "-O2", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz"]
-            libs: ["avformat", "avfilter", "avcodec", "swscale", "avutil", "harfbuzz", "freetype", "m"]
+            libs: ["avformat", "avfilter", "avcodec", "swscale", "swresample", "avutil", "harfbuzz", "freetype", "m"]
         }
     }
 }

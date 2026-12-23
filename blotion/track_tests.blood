@@ -1,0 +1,35 @@
+namespace blotion
+
+fn about(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.000002 }
+
+test "spring easing gives Remotion's numbers" {
+    let t: [f64; 6] = [0.0, 0.1, 0.25, 0.5, 0.75, 1.0]
+    let plain: [f64; 6] = [0.0, 0.305046, 0.973534, 1.10414, 0.974359, 1.0]
+    let calm: [f64; 6] = [0.0, 0.179279, 0.570969, 0.895419, 0.978516, 1.0]
+    for i in 0..6u64 {
+        assert about(spring_ease(Spring {}).at(t[i]), plain[i])
+        assert about(spring_ease(Spring { damping: 200.0 }).at(t[i]), calm[i])
+    }
+    assert about(spring_ease(Spring { damping: 200.0, rest: 0.03 }).at(0.5), 0.774537)
+}
+
+test "css texts, scales and steps are tracked" {
+    let k: [f64; 2] = [0.0, 30.0]
+    assert track_text(15.0, k, ["0px 0px", "100px 50px"], linear()) == "50px 25px"
+    assert track_text(15.0, k, ["left top", "right bottom"], linear()) == "50% 50%"
+    assert track_text(15.0, k, ["translate(0px, 10%)", "translate(20px, 30%)"], linear()) == "translate(10px, 20%)"
+    assert track_text(15.0, k, ["0deg", "1turn"], linear()) == "180deg"
+    assert track_text(15.0, k, ["default", "pointer"], linear()) == "default"
+    assert about(track_scale(15.0, k, [1.0, 2.0], linear()), std.f64.sqrt(2.5))
+    assert posterize(5.0, 3.0) == 3.0
+    assert about(track_each(150.0, [0.0, 100.0, 200.0], [0.0, 1.0, 2.0], [linear(), ease(.Quad)]), 1.25)
+    let v = track_all(15.0, k, [[0.0, 10.0], [100.0, 20.0]], linear())
+    assert v[0] == 50.0 && v[1] == 15.0
+}
+
+test "a path says which command is where" {
+    let (a, b) = Path.parse("M 0 0 L 100 0 L 200 0").command_at(105.0)
+    assert a == 1 && about(b, 5.0)
+    let (c, d) = Path.parse("M 0 0 L 10 0 M 50 0 L 60 0 Z").command_at(15.0)
+    assert c == 2 && about(d, 5.0)
+}

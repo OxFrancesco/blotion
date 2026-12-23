@@ -3,6 +3,13 @@ namespace blotion
 /// Sound heard on one frame, noted on the dry run.
 struct Heard { n: u64, path: str, at: f64, volume: f64, rate: f64, filter: str }
 
+/// Raises or lowers the pitch without changing the speed. `toneFrequency`: 2 is an octave up, 0.5 an octave down. Use it as a `filter`.
+pub fn pitch(tone: f64) -> str requires tone > 0.0 {
+    if tone == 1.0 { return "" }
+    let t = tempo(1.0 / tone)
+    "aresample=48000,asetrate=${(48000.0 * tone + 0.5).to_u64()},aresample=48000,$t"
+}
+
 /// How a sound plays. `filter` is any ffmpeg audio filter, such as `lowpass=f=800`.
 pub struct Sound { pub volume: f64 = 1.0, pub rate: f64 = 1.0, pub filter: str = "" }
 

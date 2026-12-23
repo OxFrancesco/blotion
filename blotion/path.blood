@@ -146,6 +146,20 @@ pub fn Path.along(p: Path, far: f64) -> Along {
     Along { x: a.0 + (b.0 - a.0) * t, y: a.1 + (b.1 - a.1) * t, dx: (b.0 - a.0) / l, dy: (b.1 - a.1) / l }
 }
 
+/// Which command draws the point `far` along the path, and how far into that command it is. `getInstructionIndexAtLength`, which counts from the command after the first move.
+pub fn Path.command_at(p: Path, far: f64) -> (u64, f64) {
+    let one = Path.new()
+    let seen: f64 = 0.0
+    let last: (u64, f64) = (0, 0.0)
+    for i in 0..p.d.cmds.len() {
+        one.d.cmds.push(p.d.cmds[i])
+        let l = one.length()
+        if i > 0 && l > seen { last = (i - 1, far - seen); if l >= far { return last } }
+        seen = l
+    }
+    last
+}
+
 /// The stretch between two distances along it. `cutPath` is `part(0, length)`.
 pub fn Path.part(p: Path, from: f64, to: f64) -> Path {
     let o = Path.new()
