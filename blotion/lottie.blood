@@ -6,7 +6,7 @@ namespace blotion
 // Drawn: shape layers with every kind of outline, fill, line, dash and gradient, trim paths, rounded corners, pucker and bloat, zig-zag
 // and repeaters, solids, pictures, text, precomps with time remapping, nulls, parents, masks, track mattes, blend modes, and the effects
 // fill, tint, tritone, levels, drop shadow, stroke, set matte, Gaussian blur and transform.
-// Skipped without a word: expressions, sound, cameras and perspective, offset paths, layer styles, other effects,
+// Skipped without a word: expressions other than a plain `loopOut()`, sound, cameras and perspective, offset paths, layer styles, other effects,
 // slots, and text for which there's neither a letter shape in the file nor a font from `Lottie.font`.
 
 /// How a Lottie plays. Remotion's options, with its names and defaults. For a speed that changes, work out the seconds you pass yourself.
@@ -90,7 +90,8 @@ fn Lottie.read_fonts(mut l: Lottie, v: std.json.Value) {
     for i in 0..c.len() {
         let .Some(x) = c.at_view(i) else { continue }
         let d = svg.path_buf_new(16)
-        if x.get_view("data") is .Some(q) { if q.get_view("shapes") is .Some(s) { lot_letter(s, mut d) } }
+        // lottie-web leaves out the letters of files older than 4.7.99.
+        if lot_age(lot_text(v, "v")) >= 4007099 { if x.get_view("data") is .Some(q) { if q.get_view("shapes") is .Some(s) { lot_letter(s, mut d) } } }
         let all = lot_chars(lot_text(x, "ch"))
         if all.len() == 0 { continue }
         let ch = all[0]

@@ -21,25 +21,36 @@ struct LotBend { pts: Vec<[f64; 3]>, at: Vec<f64> }
 
 struct LotStep { t: f64, hold: bool, s: Vec<f64>, e: Vec<f64>, ease: Vec<[f64; 4]>, bend: Option<LotBend> }
 
-/// A property: one value, or keyframes.
-struct LotTrack { still: Vec<f64>, steps: Vec<LotStep> }
+/// What a property does after its last keyframe: stay, start over, or go back and forth.
+@derive(Copy, Eq)
+enum LotAfter { Stay, Cycle, Swing }
 
-fn LotTrack.of(v: [f64]) -> LotTrack { LotTrack { still: v.to_vec(), steps: [] } }
+/// A property: one value, or keyframes.
+struct LotTrack { still: Vec<f64>, steps: Vec<LotStep>, after: LotAfter }
+
+fn LotTrack.of(v: [f64]) -> LotTrack { LotTrack { still: v.to_vec(), steps: [], after: .Stay } }
 
 /// The property `k` of an object, or `other` when it has none.
 fn lot_track(v: std.json.Value, k: str, other: [f64]) -> LotTrack { if v.get_view(k) is .Some(p) { LotTrack.read(p, other) } else { LotTrack.of(other) } }
 
 fn LotTrack.read(p: std.json.Value, other: [f64]) -> LotTrack {
-    if p.is_number() { return LotTrack { still: lot_nums(p), steps: [] } }
+    if p.is_number() { return LotTrack { still: lot_nums(p), steps: [], after: .Stay } }
     let .Some(k) = p.get_view("k") else { return LotTrack.of(other) }
     let keyed = if k.at_view(0) is .Some(x) { x.is_object() } else { false }
-    if !keyed { return LotTrack { still: lot_nums(k), steps: [] } }
-    let o = LotTrack { still: [], steps: [] }
+    if !keyed { return LotTrack { still: lot_nums(k), steps: [], after: .Stay } }
+    let o = LotTrack { still: [], steps: [], after: .Stay }
     for i in 0..k.len() { if k.at_view(i) is .Some(x) { o.steps.push(lot_step(x)) } }
     o.join()
     for i in 0..k.len() { if k.at_view(i) is .Some(x) { o.curve(i, x) } }
     if o.steps.len() > 0 { o.still = o.steps[0].s.clone() }
+    o.after = lot_after(lot_text(p, "x"))
     o
+}
+
+/// The one expression that most files with expressions use, when it's all there is.
+fn lot_after(x: str) -> LotAfter {
+    let t = x.replace("var $$bm_rt;", "").replace("$$bm_rt", "").replace("=", "").replace(";", "").replace("\n", "").replace(" ", "").replace("\"", "'")
+    if t == "loopOut()" || t == "loopOut('cycle')" || t == "loopOut('cycle',0)" { .Cycle } else if t == "loopOut('pingpong')" || t == "loopOut('pingpong',0)" { .Swing } else { .Stay }
 }
 
 fn lot_step(x: std.json.Value) -> LotStep {
@@ -149,10 +160,11 @@ fn LotTrack.seek(k: LotTrack, t: f64) -> u64 {
     lo
 }
 
-/// Number `i` of the value at `t`, counted in the composition's frames.
-fn LotTrack.at(k: LotTrack, t: f64, i: u64) -> f64 {
+/// Number `i` of the value at the time `when`, counted in the composition's frames.
+fn LotTrack.at(k: LotTrack, when: f64, i: u64) -> f64 {
     let n = k.steps.len()
     if n == 0 { return if i < k.still.len() { k.still[i] } else { 0.0 } }
+    let t = k.around(when)
     let j = k.seek(t)
     let s = k.steps[j]
     if i >= s.s.len() { return 0.0 }
@@ -161,6 +173,15 @@ fn LotTrack.at(k: LotTrack, t: f64, i: u64) -> f64 {
     let p = if s.ease.len() == 0 { x } else { lot_ease(s.ease[if i < s.ease.len() { i } else { 0 }], x) }
     if s.bend is .Some(b) { if i < 3 { return b.point(if s.ease.len() == 0 { x } else { lot_ease(s.ease[0], x) }, i) } }
     s.s[i] + ((if i < s.e.len() { s.e[i] } else { s.s[i] }) - s.s[i]) * p
+}
+/// The moment whose value counts at `t`.
+fn LotTrack.around(k: LotTrack, t: f64) -> f64 {
+    let first = k.steps[0].t
+    let last = k.steps[k.steps.len() - 1].t
+    if k.after is .Stay || t <= last || last <= first { return t }
+    let turns = std.f64.floor((t - first) / (last - first))
+    let far = t - first - turns * (last - first)
+    if k.after is .Swing && turns - std.f64.floor(turns / 2.0) * 2.0 == 1.0 { last - far } else { first + far }
 }
 fn LotTrack.one(k: LotTrack, t: f64) -> f64 { k.at(t, 0) }
 fn LotTrack.size(k: LotTrack) -> u64 { if k.steps.len() > 0 { k.steps[0].s.len() } else { k.still.len() } }

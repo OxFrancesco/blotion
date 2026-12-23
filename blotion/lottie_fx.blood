@@ -133,20 +133,18 @@ fn Lottie.drop_shadow(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, x: Lo
     let (sn, cs) = std.f64.sin_cos((x.at(2, t) - 90.0) * PI / 180.0)
     let far = x.at(3, t)
     let to = Matrix { a: m.a, b: m.b, d: m.d, e: m.e }.at(cs * far, sn * far)
-    let h = g.open()
+    let h = Frame.glass(g.w, g.h)
     let q = if soft >= 0.3 { s.blur(soft) } else { s }
     h.stamp(q, to.0, to.1, ink(lot_ink([lot_round(c[0]), lot_round(c[1]), lot_round(c[2])])), Look { opacity: unit(x.at(1, t) / 255.0) })
     let n = g.w * g.h
     h.lay_picture(g.w, g.h, g.px.view_of(), g.alpha.view_of(), halve_side(g.alpha.view_of(), g.w, g.h).view_of(), place(0, 0, g.w, g.h), edge_of(place(0, 0, g.w, g.h), 0.0), 255)
     std.mem.swap(mut g.px, mut h.px)
     std.mem.swap(mut g.alpha, mut h.alpha)
-    g.drop_group(move h)
     // The box is the shapes' own, before the layer's transform.
-    p.measure = true
-    p.seen = .None
+    p.start(false)
     l.content(mut g, mut p, y, t, Matrix {}, 1.0)
     p.measure = false
-    if p.seen is .Some(q) { let b = Place { x: q.x + q.w * x.room[0], y: q.y + q.h * x.room[1], w: q.w * x.room[2], h: q.h * x.room[3] }; if p.veil(lot_box(m, b), false) is .Some(c) { g.mask(c, 0.0, 0.0) } }
+    if p.seen is .Some(q) { let b = Place { x: q.x + q.w * x.room[0], y: q.y + q.h * x.room[1], w: q.w * x.room[2], h: q.h * x.room[3] }; if p.veil(lot_box(m, b), false) is .Some(c) { g.only(c) } else { g.wipe() } }
 }
 
 /// Fill, tint, tritone and levels, pixel by pixel.
