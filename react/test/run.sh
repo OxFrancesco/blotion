@@ -26,8 +26,5 @@ why=$(timeout 20 "$player" still 0 "$d/a.png" --comp Never -- "$d/scenes" 2>&1) 
 # Its text never changes, so the dry run has to know that the drawing does.
 timeout 40 "$player" render "$d/a.mp4" --comp Moving -- "$d/scenes" >/dev/null
 [ "$(light "$d/a.mp4")" -lt 20 ] && [ "$(light "$d/a.mp4" "-ss 1.5")" -gt 230 ] || bad "a moving drawing stands still"
-# Blotion's own files aren't for projects.
-echo "import {N} from '$PWD/react/js/native.js'; console.log(N);" > "$d/thief.js"
-why=$(node react/bundle.mjs "$d/thief.js" "$d/thief" 2>&1) && bad "a project got hold of js/native.js"
-[[ $why == *"thief.js imports"* ]] || bad "$why"
-echo "7 scenes and the bundle's own check passed"
+PLAYER=$player bash react/test/holes.sh
+echo "7 scenes passed"

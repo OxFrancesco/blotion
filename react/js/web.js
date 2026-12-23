@@ -15,9 +15,9 @@ install(g);
 
 let clock = 0, ids = 1; const timers = new Map();
 const t0 = 1.7e12;
-const later = (f, ms = 0, a = [], every = 0) => { const id = ids++; if (typeof f === 'function') timers.set(id, {f, at: clock + Math.max(0, +ms || 0), a, every}); return id; };
+const later = (f, ms = 0, a = [], every = 0) => { const id = ids++; if (typeof f === 'function') timers.set(id, {f, at: clock + Math.max(0, Math.trunc(+ms) || 0), a, every}); return id; };
 g.setTimeout = (f, ms, ...a) => later(f, ms, a);
-g.setInterval = (f, ms, ...a) => later(f, ms, a, Math.max(1, +ms || 1));
+g.setInterval = (f, ms, ...a) => later(f, ms, a, Math.max(1, Math.trunc(+ms) || 1));
 g.setImmediate = (f, ...a) => later(f, 0, a);
 g.clearTimeout = g.clearInterval = g.clearImmediate = g.cancelAnimationFrame = g.cancelIdleCallback = (id) => { timers.delete(id); };
 g.requestAnimationFrame = (f) => later(() => f(clock), 16);

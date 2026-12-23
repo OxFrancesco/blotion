@@ -17,19 +17,20 @@ const check = () => { const e = broken ?? state.failed; if (e) { broken = state.
 
 // Goes on until nothing is due and nobody waits. A wait that no timer can end is reported, with its name.
 // How far timers may run ahead is settled at the start: an interval, or an animation that asks for its next frame, never runs out of them.
-const LONG = 120000;
+const LONG = 120000, MOST = 200000;
+const count = (i, what) => { if (i > MOST) throw new Error(`${what} never settles: something sets a new timer each time`); };
 const calm = (what) => {
   const soon = now() + 500, late = now() + LONG;
   for (let i = 0; ; i++) {
-    N.jobs(); settle(); check();
-    if (due()) { tick(0); if (i > 200000) throw new Error(`${what} never settles: something sets a new timer each time`); continue; }
+    N.jobs(); settle(); check(); count(i, what);
+    if (due()) { tick(0); continue; }
     // What came late while the page went up, such as a lazy component: React shows it within a third of a second.
     if (!state.handles.size && !state.tasks) { if (fresh && tick(soon - now())) continue; fresh = false; return; }
     if (!tick(late - now())) { N.jobs(); check(); if (due() || !state.handles.size) continue; throw new Error(`${what} waits for delayRender(${[...state.handles.values()].map((s) => JSON.stringify(s)).join(', ')}), and no timer of the next two minutes calls continueRender()`); }
   }
 };
 // A promise, run to its end.
-const wait = (p, what) => { const late = now() + LONG; let r, e, done = false; Promise.resolve(p).then((v) => { r = v; done = true; }, (x) => { e = x ?? new Error('failed'); done = true; }); for (let i = 0; !done; i++) { N.jobs(); if (!done && !tick(late - now())) { N.jobs(); if (!done) throw new Error(`${what} never finishes`); } } if (e) throw e; return r; };
+const wait = (p, what) => { const late = now() + LONG; let r, e, done = false; Promise.resolve(p).then((v) => { r = v; done = true; }, (x) => { e = x ?? new Error('failed'); done = true; }); for (let i = 0; !done; i++) { count(i, what); N.jobs(); if (!done && !tick(late - now())) { N.jobs(); if (!done) throw new Error(`${what} never finishes`); } } if (e) throw e; return r; };
 
 const flush = DOM.flushSync ?? ((f) => f());
 const Main = ({C}) => { const [n, set] = React.useState(first); show = set; return h(Stage, {frame: n, config}, h(React.Suspense, {fallback: null}, h(C, props))); };

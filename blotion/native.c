@@ -49,6 +49,38 @@ static char *text_of(const uint8_t *s, size_t n) {
   return t;
 }
 
+// Asked before a file is opened, when a program sets it: 0 keeps the file shut. The React player does, because there scripts say what to open.
+int (*blot_gate)(const char *path, int font);
+static int barred(const char *p, int font) {
+  if (!blot_gate || blot_gate(p, font)) return 0;
+  snprintf(why, sizeof why, "the project may not open %.300s", p);
+  return 1;
+}
+int32_t blot_may_open(const uint8_t *path, size_t n) { char *p = text_of(path, n); int r = !barred(p, 0); free(p); return r; }
+
+// Opens a file with ffmpeg. Formats that are lists of other files or addresses stay out, and so do scripts: a file from somewhere else could
+// otherwise name any file here. An address, such as https://…, is ffmpeg's own business.
+int blot_open_media(AVFormatContext **f, const char *p) {
+  static char *ok;
+  if (*p != '/' && strstr(p, "://")) return avformat_open_input(f, p, NULL, NULL);
+  if (!ok) {
+    static const char *const lists[] = {"hls", "dash", "concat", "concatf", "webm_dash_manifest", "imf", "sdp", "rtsp", "rtp", "sap", "avisynth", "vapoursynth", "lavfi", "tty", "bin", "xbin", "mlv"};
+    char *b = NULL; size_t n = 0; FILE *o = open_memstream(&b, &n); void *at = NULL; const AVInputFormat *d;
+    while ((d = av_demuxer_iterate(&at))) {
+      int bad = 0;
+      for (size_t i = 0; i < sizeof lists / sizeof *lists; i++) { size_t k = strlen(lists[i]); if (!strncmp(d->name, lists[i], k) && (!d->name[k] || d->name[k] == ',')) bad = 1; }
+      if (!bad) fprintf(o, "%s,", d->name);
+    }
+    fclose(o); if (n) b[n - 1] = 0;
+    ok = b;
+  }
+  AVDictionary *o = NULL;
+  av_dict_set(&o, "format_whitelist", ok, 0); av_dict_set(&o, "protocol_whitelist", "file", 0);
+  int e = avformat_open_input(f, p, NULL, &o);
+  av_dict_free(&o);
+  return e;
+}
+
 __attribute__((constructor)) static void hush(void) { av_log_set_level(AV_LOG_FATAL); }
 
 // Why the last call failed.
@@ -145,13 +177,14 @@ int64_t blot_video_open(const uint8_t *path, size_t n, int32_t threads) {
   Video *v = calloc(1, sizeof *v);
   const AVCodec *dec = NULL;
   int e, bad;
+  if (barred(p, 0)) { free(p); video_free(v); return -1; }
   if ((v->anim = anim_open(p, &bad)) || bad) {
     free(p);
     if (bad) { video_free(v); return -1; }
     v->alpha = 1; v->conv = av_frame_alloc();
     return H(v);
   }
-  if ((e = avformat_open_input(&v->f, p, NULL, NULL)) < 0 || (e = avformat_find_stream_info(v->f, NULL)) < 0 ||
+  if ((e = blot_open_media(&v->f, p)) < 0 || (e = avformat_find_stream_info(v->f, NULL)) < 0 ||
       (e = av_find_best_stream(v->f, AVMEDIA_TYPE_VIDEO, -1, -1, &dec, 0)) < 0) {
     snprintf(why, sizeof why, "cannot open video %.300s: %s", p, av_err2str(e));
     free(p); video_free(v);
@@ -697,7 +730,8 @@ int64_t blot_audio_open(const uint8_t *path, size_t n, const uint8_t *filter, si
   AVFormatContext *f = NULL;
   const AVCodec *d = NULL;
   int e, st;
-  if ((e = avformat_open_input(&f, p, NULL, NULL)) < 0 || (e = avformat_find_stream_info(f, NULL)) < 0) FAIL("cannot open sound %.300s: %s", p, av_err2str(e));
+  if (barred(p, 0)) return -1;
+  if ((e = blot_open_media(&f, p)) < 0 || (e = avformat_find_stream_info(f, NULL)) < 0) FAIL("cannot open sound %.300s: %s", p, av_err2str(e));
   if ((st = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, &d, 0)) < 0) { avformat_close_input(&f); FAIL("%.300s has no sound", p); }
   for (unsigned i = 0; i < f->nb_streams; i++) if ((int)i != st) f->streams[i]->discard = AVDISCARD_ALL;
   AVStream *s = f->streams[st];
@@ -765,6 +799,7 @@ typedef struct { FT_Face face; hb_font_t *hb; double size, weight, optical, slan
 int64_t blot_font_open(const uint8_t *path, size_t n) {
   if (!ft && FT_Init_FreeType(&ft)) FAIL("FreeType would not start");
   char *p = text_of(path, n);
+  if (barred(p, 1)) return -1;
   Face *f = calloc(1, sizeof *f);
   if (FT_New_Face(ft, p, 0, &f->face)) FAIL("cannot open font %.300s", p);
   free(p);

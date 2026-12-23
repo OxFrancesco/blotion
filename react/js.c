@@ -72,34 +72,69 @@ static int run_jobs(void) {
 
 // ---- what a script may touch: it reads in the project's folders and writes in the cache, whatever it asks for
 
+static char *run(char **a, size_t *size);
 static char **reads, *cache_dir, *public_dir; static size_t n_reads;
-static void add_read(const char *p) { reads = realloc(reads, (n_reads + 1) * sizeof *reads); size_t n = strlen(p); while (n && p[n - 1] == '/') n--; reads[n_reads++] = dup_n((const uint8_t *)p, n); }
-// Blood names them before any script runs. `what`: 0 a folder or file to read, 1 the cache, 2 the public folder.
-void rjs_allow(uint32_t what, const uint8_t *path, size_t n) {
-  char *p = dup_n(path, n), r[PATH_MAX];
-  add_read(p); if (realpath(p, r) && strcmp(p, r)) add_read(r);
-  if (what == 1) cache_dir = p; else if (what == 2) public_dir = p; else free(p);
+static void keep_read(const char *p) { reads = realloc(reads, (n_reads + 1) * sizeof *reads); reads[n_reads++] = strdup(p); }
+// Never the whole disk: an empty name or "/" adds nothing.
+static bool add_read(const char *p) {
+  char r[PATH_MAX];
+  if (!p[strspn(p, "/")]) return false;
+  if (!realpath(p, r)) return true;
+  if (!r[1]) return false;
+  keep_read(r);
+  return true;
 }
-// Hidden files, such as .env and what's in .git, are nobody's pictures.
-static bool listed(const char *p) {
+enum { OUTSIDE, FINE, HIDDEN };
+// Where a real path lies. A hidden file or folder below one of the project's, such as .env or .git, is nobody's picture.
+static int place_of(const char *r) {
+  int found = OUTSIDE;
   for (size_t i = 0; i < n_reads; i++) {
     size_t n = strlen(reads[i]);
-    if (strncmp(p, reads[i], n) || (p[n] && p[n] != '/')) continue;
-    if (!p[n] || (strrchr(p + n, '/')[1] != '.' && !strstr(p + n, "/.git/"))) return true;
+    if (strncmp(r, reads[i], n) || (r[n] && r[n] != '/')) continue;
+    if (!strstr(r + n, "/.")) return FINE;
+    found = HIDDEN;
   }
-  return false;
+  return found;
 }
-// A link that lies in the project counts as part of it, so footage can stay on another disk.
+// Links are followed first: what counts is the file they lead to.
 static bool may_read(const char *p) {
-  size_t n = strlen(p); char r[PATH_MAX];
-  if (*p != '/') return false;
-  if (!strstr(p, "/../") && !(n > 2 && !strcmp(p + n - 3, "/..")) && listed(p)) return true;
-  if (realpath(p, r) && listed(r)) return true;
+  char r[PATH_MAX];
+  if (!realpath(p, r)) return false;
+  int w = place_of(r);
+  if (w == FINE) return true;
   // Said once a file, for the first few.
   static char *told[5]; int i = 0; struct stat s;
   while (i < 5 && told[i] && strcmp(told[i], p)) i++;
-  if (i < 5 && !told[i] && !stat(p, &s) && S_ISREG(s.st_mode)) { told[i] = strdup(p); fprintf(stderr, "blotion: %s is outside the project's folders, so its code can't read it. To allow that, name the folder in BLOTION_READ\n", p); }
+  if (i == 5 || told[i] || stat(r, &s) || !S_ISREG(s.st_mode)) return false;
+  told[i] = strdup(p);
+  bool link = strcmp(p, r) && !strstr(p, "/../");
+  if (w == HIDDEN) fprintf(stderr, "blotion: %s%s%s is hidden, so the project's code can't read it\n", p, link ? ", a link to " : "", link ? r : "");
+  else fprintf(stderr, "blotion: %s%s%s is outside the project's folders, so its code can't read it. To allow that, name the folder in BLOTION_READ\n", p, link ? ", a link to " : "", link ? r : "");
   return false;
+}
+// Fonts of this computer are fine too. fc-list is only asked when a font comes from nowhere else.
+static bool may_font(const char *p) {
+  static char *all; char r[PATH_MAX]; size_t n;
+  if (realpath(p, r) && place_of(r) == FINE) return true;
+  if (!all) { char *a[] = {"fc-list", "-f", "\n%{file}\n", NULL}; all = run(a, &n); if (!all) all = strdup(""); }
+  char *q = NULL; if (asprintf(&q, "\n%s\n", p) < 0) return false;
+  bool ok = strstr(all, q) != NULL; free(q);
+  return ok || may_read(p);
+}
+extern int (*blot_gate)(const char *path, int font);
+int blot_open_media(AVFormatContext **f, const char *p);
+static int gate(const char *p, int font) { return font ? may_font(p) : may_read(p); }
+// Blood names them before any script runs. `what`: 0 a folder or file to read, 1 the cache, 2 the public folder.
+// From the first one on, Blotion itself opens nothing else either: scripts write the page that it paints.
+void rjs_allow(uint32_t what, const uint8_t *path, size_t n) {
+  char *p = dup_n(path, n);
+  blot_gate = gate;
+  if (add_read(p)) {
+    for (n = strlen(p); n > 1 && p[n - 1] == '/';) p[--n] = 0;
+    if (what == 1) { cache_dir = p; return; }
+    if (what == 2) { public_dir = p; return; }
+  }
+  free(p);
 }
 // The plain name of a file straight in the cache, or null. `kind` is what it has to start with.
 static const char *cached(const char *p, const char *kind) {
@@ -176,20 +211,22 @@ FN(js_fetch) {
   ARG_STR(u, 0); const char *p = JS_ToCString(ctx, argv[1]); if (!p) { JS_FreeCString(ctx, u); return JS_EXCEPTION; }
   bool ok = cached(p, "") && (!strncasecmp(u, "http://", 7) || !strncasecmp(u, "https://", 8));
   char part[PATH_MAX]; snprintf(part, sizeof part, "%s.%d.part", p, getpid());
-  char *a[100] = {"curl", "-fsSL", "--globoff", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-o", part}; int n = 11, own = n;
+  char *a[100] = {"curl", "-q", "-fsSL", "--globoff", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-o", part}; int n = 12, own = n;
   int64_t many = 0; JSValue l = JS_GetPropertyStr(ctx, argv[2], "length"); JS_ToInt64(ctx, &many, l); JS_FreeValue(ctx, l);
+  bool threw = JS_HasException(ctx);
   if (many > 40) ok = false;
-  for (int i = 0; ok && i < many; i++) {
+  for (int i = 0; ok && !threw && i < many; i++) {
     JSValue v = JS_GetPropertyUint32(ctx, argv[2], i); const char *s = JS_ToCString(ctx, v);
     // curl reads a header that starts with @ from a file, so a name has to be a name.
     size_t k = s ? strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") : 0;
     if (!k || s[k] != ':' || strpbrk(s, "\r\n")) ok = false; else { a[n++] = "-H"; a[n++] = strdup(s); }
+    if (!s) threw = true;
     if (s) JS_FreeCString(ctx, s); JS_FreeValue(ctx, v);
   }
-  if (ok) { a[n] = "--"; a[n + 1] = (char *)u; unlink(part); size_t size; char *b = run(a, &size); ok = b && !rename(part, p); free(b); if (!ok) unlink(part); }
+  if (ok && !threw) { a[n] = "--"; a[n + 1] = (char *)u; unlink(part); size_t size; char *b = run(a, &size); ok = b && !rename(part, p); free(b); if (!ok) unlink(part); }
   for (int i = own; i < n; i += 2) free(a[i + 1]);
   JS_FreeCString(ctx, u); JS_FreeCString(ctx, p);
-  return JS_NewBool(ctx, ok);
+  return threw ? JS_EXCEPTION : JS_NewBool(ctx, ok);
 }
 // fontMatch(family, weight as fontconfig counts, slanted): the file of a font on this computer, its family, and whether it holds a range of weights.
 FN(js_font_match) {
@@ -200,7 +237,7 @@ FN(js_font_match) {
   JS_FreeCString(ctx, s);
   char *a[] = {"fc-match", "-f", "%{file}\n%{family}\n%{variable}", "--", q, NULL}; size_t n; char *b = run(a, &n);
   if (!b) return JS_NULL;
-  char *e = strchr(b, '\n'); if (e) { *e = 0; if (!listed(b)) add_read(b); *e = '\n'; }
+  char *e = strchr(b, '\n'); if (e) { *e = 0; add_read(b); *e = '\n'; }
   JSValue v = JS_NewStringLen(ctx, b, n); free(b);
   return v;
 }
@@ -214,11 +251,15 @@ FN(js_link) {
   return JS_NewBool(ctx, ok);
 }
 static int by_name(const FTSENT **a, const FTSENT **b) { return strcmp((*a)->fts_name, (*b)->fts_name); }
-// The files of the public folder, a line for each: name, size and when it changed.
+// The files of the public folder, a line for each: name, size and when it changed. Hidden ones, and links that lead away, aren't in it.
 FN(js_files) {
   if (!public_dir) return JS_NewString(ctx, "");
-  char *at[] = {public_dir, NULL}, *b = NULL; size_t n = 0, skip = strlen(public_dir) + 1; FILE *o = open_memstream(&b, &n); FTS *f = fts_open(at, FTS_LOGICAL | FTS_NOCHDIR, by_name); FTSENT *e;
-  while (f && (e = fts_read(f))) if (e->fts_info == FTS_F) fprintf(o, "%s\t%lld\t%lld.%09ld\n", e->fts_path + skip, (long long)e->fts_statp->st_size, (long long)e->fts_statp->st_mtim.tv_sec, e->fts_statp->st_mtim.tv_nsec);
+  char *at[] = {public_dir, NULL}, *b = NULL, r[PATH_MAX]; size_t n = 0, skip = strlen(public_dir) + 1; FILE *o = open_memstream(&b, &n); FTS *f = fts_open(at, FTS_PHYSICAL | FTS_COMFOLLOW | FTS_NOCHDIR, by_name); FTSENT *e;
+  while (f && (e = fts_read(f))) {
+    if (e->fts_level && *e->fts_name == '.') { fts_set(f, e, FTS_SKIP); continue; }
+    if (e->fts_info == FTS_SL && realpath(e->fts_path, r) && place_of(r) == FINE) fts_set(f, e, FTS_FOLLOW);
+    else if (e->fts_info == FTS_F) fprintf(o, "%s\t%lld\t%lld.%09ld\n", e->fts_path + skip, (long long)e->fts_statp->st_size, (long long)e->fts_statp->st_mtim.tv_sec, e->fts_statp->st_mtim.tv_nsec);
+  }
   if (f) fts_close(f);
   fclose(o); JSValue v = JS_NewStringLen(ctx, b, n); free(b);
   return v;
@@ -312,8 +353,8 @@ int32_t blot_covers(int64_t h, uint32_t c);
 
 static JSValue fail_native(JSContext *ctx) { char b[513]; b[blot_why((uint8_t *)b, 512)] = 0; return JS_ThrowInternalError(ctx, "%s", b); }
 
-static JSValue outside_of(JSContext *ctx, const char *p) { JSValue v = JS_ThrowInternalError(ctx, "%s is outside the project's folders", p); JS_FreeCString(ctx, p); return v; }
-FN(js_font) { ARG_STR(p, 0); if (!may_read(p)) return outside_of(ctx, p); int64_t h = blot_font_open((const uint8_t *)p, strlen(p)); JS_FreeCString(ctx, p); return h < 0 ? fail_native(ctx) : JS_NewInt64(ctx, h); }
+static JSValue outside_of(JSContext *ctx, const char *p) { JSValue v = JS_ThrowInternalError(ctx, "the project may not open %s", p); JS_FreeCString(ctx, p); return v; }
+FN(js_font) { ARG_STR(p, 0); if (!may_font(p)) return outside_of(ctx, p); int64_t h = blot_font_open((const uint8_t *)p, strlen(p)); JS_FreeCString(ctx, p); return h < 0 ? fail_native(ctx) : JS_NewInt64(ctx, h); }
 FN(js_covers) { int64_t h; uint32_t c; JS_ToInt64(ctx, &h, argv[0]); JS_ToUint32(ctx, &c, argv[1]); return JS_NewBool(ctx, blot_covers(h, c) != 0); }
 FN(js_font_box) {
   int64_t h; double s, w, o[8] = {0};
@@ -350,7 +391,7 @@ FN(js_sound) {
 FN(js_probe) {
   ARG_STR(p, 0); if (!may_read(p)) { JS_FreeCString(ctx, p); return JS_NULL; }
   AVFormatContext *f = NULL;
-  int e = avformat_open_input(&f, p, NULL, NULL);
+  int e = blot_open_media(&f, p);
   JS_FreeCString(ctx, p);
   if (e < 0 || avformat_find_stream_info(f, NULL) < 0) { avformat_close_input(&f); return JS_NULL; }
   JSValue o = JS_NewObject(ctx);
@@ -380,7 +421,7 @@ static Reel *reel_open(const char *p) {
   for (int i = 0; i < 6; i++) { if (reels[i].path && !strcmp(reels[i].path, p)) { reels[i].used = ++turn; return &reels[i]; } if (reels[i].used < r->used) r = &reels[i]; }
   reel_free(r);
   const AVCodec *d = NULL;
-  if (avformat_open_input(&r->f, p, NULL, NULL) < 0 || avformat_find_stream_info(r->f, NULL) < 0 || (r->s = av_find_best_stream(r->f, AVMEDIA_TYPE_VIDEO, -1, -1, &d, 0)) < 0) { reel_free(r); return NULL; }
+  if (blot_open_media(&r->f, p) < 0 || avformat_find_stream_info(r->f, NULL) < 0 || (r->s = av_find_best_stream(r->f, AVMEDIA_TYPE_VIDEO, -1, -1, &d, 0)) < 0) { reel_free(r); return NULL; }
   AVStream *st = r->f->streams[r->s];
   for (unsigned i = 0; i < r->f->nb_streams; i++) if ((int)i != r->s) r->f->streams[i]->discard = AVDISCARD_ALL;
   r->c = avcodec_alloc_context3(d); avcodec_parameters_to_context(r->c, st->codecpar); r->c->thread_count = 1;

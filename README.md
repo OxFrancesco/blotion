@@ -137,15 +137,15 @@ Doesn't work: anything that needs WebAssembly (Rive, Skia), Web Workers (Mapbox)
 
 ### What a project's code can do
 
-Render only projects you trust. Bundling runs the project's own build tools, such as its Tailwind config, plugins and Sass, as programs with your rights. They can do anything you can.
+Render only projects you trust. Bundling runs the project's own build tools, such as its Tailwind config, plugins, Sass, and Less, as your user. They can do anything you can.
 
-While it renders, the project's JavaScript has no way to start a program. Its limits:
+During rendering, the project's JavaScript has no API to start a program. Its limits:
 
-- It reads the project's folder, the public folder and the files it imports from elsewhere. Links in those folders are followed. Hidden files such as `.env` stay closed, but `REMOTION_` values from `.env` are part of the bundle. `BLOTION_READ=/data/footage:/data/fonts` opens more folders.
-- It writes in its own cache, `out/react/PROJECT/cache`, and nowhere else.
-- It can fetch any address on the web and on your network, so it can send away what it reads.
+- It reads the project's folder, the public folder, its own cache, this computer's fonts, and pictures, sounds, videos and fonts that it imports from elsewhere. The same goes for everything the page shows. It follows symlinks only to files it could read anyway. It blocks hidden files and hidden folders such as `.env` and `.git/`, though `bundle.mjs` bakes `REMOTION_*` variables from `.env` and your shell environment into the bundle. `BLOTION_READ=/data/footage:/data/fonts` allows extra folders.
+- It writes only inside its cache folder, `out/react/PROJECT/cache`.
+- It can fetch any HTTP or HTTPS address on the web or your local network, so it can send out anything it reads.
 
-This isn't a sandbox. The player runs as you, WebGL calls reach Mesa without the checks a browser makes, and code that sets out to trick the player can get a picture, font or sound from elsewhere on your disk into the video. For code you don't trust, use a machine or container that holds nothing of yours.
+This is not a sandbox. The player runs as your user, and WebGL calls reach Mesa without browser bounds checks. An import can name any picture, sound, video or font on your disk. For untrusted code, render inside a container or machine with no private files and no access to your local network.
 
 Remotion has a [licence](https://www.remotion.dev/license) of its own. If your project's packages include Remotion, its terms are between you and Remotion, also when you render with Blotion.
 
@@ -184,7 +184,7 @@ What's left is mostly H.264. In the footage and mixed videos, 86 to 92 % of the 
 
 ## Tests
 
-`blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550. `react/test/run.sh` checks the JavaScript half the same way, in its own engine: 228 checks and a few scenes.
+`blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550. `react/test/run.sh` checks the JavaScript half the same way, in its own engine: 230 checks and a few scenes. It ends with `react/test/holes.sh`, where a project tries to reach what isn't its own in 24 ways.
 
 [`bench/react`](bench/react/stills.mjs) draws moments of whole React projects with Remotion and with Blotion and scores them. `lab` holds a small scene for each library and feature.
 

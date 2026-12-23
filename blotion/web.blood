@@ -118,7 +118,7 @@ fn moves(t: str) -> bool { t.contains("animation") || t.contains("transition") |
 
 /// A number for the text, and whether it's the first of its kind: the same text but for its numbers counts as known.
 @overflow(wrap)
-fn Web.glance(mut w: Web, f: Frame, src: str) -> (u64, bool) needs { std.sys.Fs } {
+fn Web.glance(mut w: Web, f: Frame, src: str) -> (u64, bool) needs { Native, std.sys.Fs } {
     let b: [u8] = src
     let all = std.hash.wyhash(b, std.hash.wyhash(std.bytes.of_str(w.css).view_of(), 7))
     // What moves by itself looks different at every moment.

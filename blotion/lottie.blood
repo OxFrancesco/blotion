@@ -146,16 +146,20 @@ pub fn Lottie.load_with(path: str, assetsPath: str) -> Lottie needs { std.sys.Fs
 pub fn Lottie.assets(mut l: Lottie, assetsPath: str) needs { std.sys.Fs } fails { Refused } {
     for i in 0..l.pics.len() {
         if l.pics[i].file == "" { continue }
-        let own = l.pics[i].file.clone()
-        let path = if own.starts_with("/") { own.clone() } else { std.path.join(assetsPath, own) }
-        if !there(path) { let short = std.path.join(assetsPath, std.path.file_name(own) catch { _ => own.clone() }); if there(short) { path = short } }
+        let path = l.picture_at(i, assetsPath)
         let b = std.sys.Fs.read(path) catch { _ => fail Refused { why: "cannot read picture $path" } }
         let m = image.decode(b.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "$path is not a picture Blotion can read" } }
         l.pics[i].take(m)
         l.key = std.hash.wyhash(b.view_of(), l.key)
     }
 }
-
+/// Where picture `i` is.
+fn Lottie.picture_at(l: Lottie, i: u64, assetsPath: str) -> str needs { std.sys.Fs } {
+    let own = l.pics[i].file.clone()
+    let path = if own.starts_with("/") { own.clone() } else { std.path.join(assetsPath, own) }
+    if !there(path) { let short = std.path.join(assetsPath, std.path.file_name(own) catch { _ => own.clone() }); if there(short) { path = short } }
+    path
+}
 fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
 
 /// Gives the letters of the font called `name` in the file, by its name or its family. Files that hold their letters as shapes don't need it.

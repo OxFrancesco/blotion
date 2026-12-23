@@ -53,6 +53,8 @@ is('writes in the cache', [N.writeBytes(`${cache}/a.txt`, text), N.readText(`${c
 for (const p of [`${dir}/a.txt`, `${cache}/../a.txt`, `${cache}/a/b.txt`, `${cache}/.a`, '/tmp/a.txt', `${cache}/a b`]) is(`writing ${p}`, [N.writeBytes(p, text), N.writeQoi(p, new Uint8Array(4), 1, 1), N.fetch('https://example.com/', p, [])], [false, false, false]);
 is('links lead to what can be read', [N.link('/etc/passwd', `${cache}/link-a`), N.link(`${dir}/suite.js`, `${cache}/b`), N.link(`${dir}/suite.js`, `${cache}/link-b`), N.readText(`${cache}/link-b`)?.length > 1000], [false, false, true, true]);
 is('only web addresses', ['file:///etc/passwd', '-K/etc/passwd', 'ftp://a/b', '/etc/passwd'].map((u) => N.fetch(u, `${cache}/c`, [])), [false, false, false, false]); is('headers are headers', [['@/etc/passwd: x'], ['@/etc/passwd'], ['a: b\r\nc: d'], ['']].map((l) => N.fetch('http://127.0.0.1:9/', `${cache}/c`, l)), [false, false, false, false]);
+is('a call with nothing in it does no harm', [() => N.fetch(), () => N.link(), () => N.writeBytes(), () => N.writeQoi(), () => N.fetch('http://127.0.0.1:9/', `${cache}/c`)].map((f) => { try { return f(); } catch (e) { return e instanceof Error ? false : e; } }), [false, false, false, false, false]);
+is('an error in a header comes through', (() => { try { N.fetch('http://127.0.0.1:9/', `${cache}/c`, [{toString() { throw new Error('mine'); }}]); } catch (e) { return e.message; } })(), 'mine');
 is('fonts are found by name', [/\.(ttf|otf|ttc|pfb)$/i.test(N.fontMatch('sans-serif', 80, false).split('\n')[0]), N.fontMatch('--help', 80, false)?.includes('usage')], [true, false]);
 
 if (bad.length) throw new Error(`${bad.length} of ${good + bad.length} checks failed\n${bad.join('\n')}`);

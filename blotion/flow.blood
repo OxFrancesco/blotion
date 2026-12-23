@@ -7,15 +7,16 @@ namespace blotion
 /// `time` is the second that animations are at. Left alone, it's the frame's own.
 pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, spots: Map<str, (f64, f64, f64)>, kinds: Vec<u64>, pub root: str, pub time: Option<f64>, picks: Map<u64, u64>, sizes: Map<u64, (f64, f64, f64)>, ascii: Vec<u8>, css: str, base: Rules, sheet: Rules, faces: Vec<str>, lotties: Map<str, Lottie>, fleeting: bool
     /// For SVG files used as pictures. `now`: the second of the page being drawn. `beside`: the folder of the drawing being drawn, empty for the page
-    /// itself. `inside`: the drawings being drawn, outermost first. `cut`: one of them was left out inside itself. `partial`: those that miss a piece
-    /// for that reason. `alive`: the second each moving one was drawn at. `stirring`: whether a file moves.
-    now: f64, beside: str, inside: Vec<str>, cut: bool, partial: Vec<str>, alive: Map<str, f64>, stirring: Map<str, bool>
+    /// itself. `inside`: the drawings being drawn, outermost first. `cut`: the outermost of them that was left out inside itself, by its number.
+    /// `rings`: drawings that show themselves on the way round. `nested`: how those look inside others, for as long as the outermost is being drawn,
+    /// with their `cut`. `alive`: the second each moving one was drawn at. `stirring`: whether a file moves.
+    now: f64, beside: str, inside: Vec<str>, cut: u64, rings: Map<str, bool>, nested: Map<str, u64>, alive: Map<str, f64>, stirring: Map<str, bool>
     /// Seconds spent laying pages out and painting them, counted when `clocked` is on.
     pub clocked: bool, pub took: [f64; 2]
 }
 struct Family { name: str, slot: u64, weight: f64, slant: bool, color: bool, path: str }
 
-pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), kinds: [], root: "", time: .None, picks: Map.new(), sizes: Map.new(), ascii: [], css: "", base: Rules.new(), sheet: Rules.new(), faces: [], lotties: Map.new(), fleeting: false, now: 0.0, beside: "", inside: [], cut: false, partial: [], alive: Map.new(), stirring: Map.new(), clocked: false, took: [0.0, 0.0] } }
+pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), kinds: [], root: "", time: .None, picks: Map.new(), sizes: Map.new(), ascii: [], css: "", base: Rules.new(), sheet: Rules.new(), faces: [], lotties: Map.new(), fleeting: false, now: 0.0, beside: "", inside: [], cut: WHOLE, rings: Map.new(), nested: Map.new(), alive: Map.new(), stirring: Map.new(), clocked: false, took: [0.0, 0.0] } }
 
 /// The widths, words and shapes kept so far go once there are too many, as when a size changes on every frame.
 fn Web.tidy(mut w: Web) {
@@ -133,81 +134,112 @@ fn Tree.is_island(t: Tree, i: u64) -> bool {
 fn Web.path_of(w: Web, src: str) -> str { let n = w.named(src); if n.starts_with("/") || w.root == "" { n } else { "${w.root}/$n" } }
 
 /// A picture's name as the page would write it. Inside an SVG file, names count from the folder that file is in.
-fn Web.named(w: Web, src: str) -> str { if w.beside == "" || src == "" || src.starts_with("/") || src.starts_with("data:") { src.clone() } else { std.path.normalize("${w.beside}/$src") } }
+fn Web.named(w: Web, src: str) -> str { w.named_from(w.beside, src) }
+/// One file has one name, however it's written: `./a.svg`, `b/../a.svg` and the whole path are `a.svg`.
+fn Web.named_from(w: Web, beside: str, src: str) -> str {
+    let n = plain_name(beside, src)
+    let k = w.root.len()
+    if k > 0 && n.len() > k + 1 && n.starts_with(w.root) && n.byte(k) == '/' { "${n[k + 1..n.len()]}" } else { n }
+}
+fn plain_name(beside: str, src: str) -> str {
+    if src == "" || src.starts_with("data:") || src.contains("://") { return src.clone() }
+    if beside != "" && !src.starts_with("/") { return std.path.normalize("$beside/$src") }
+    if src.contains("./") || src.contains("//") { std.path.normalize(src) } else { src.clone() }
+}
 /// The folder part of a name, empty when it has none.
 fn folder_of(name: str) -> str { if name.starts_with("data:") { return "" }; std.path.parent(name) catch { _ => "" } }
 
+const WHOLE: u64 = 1000000
+/// What a picture is kept under. A drawing in a ring looks different inside others, because it can't show those again.
+fn Web.kept_as(w: Web, name: str) -> str { if w.inside.len() == 0 || !w.rings.contains(name) { name.clone() } else { "$name\n${std.text.join(w.inside, "\n")}" } }
+
 /// A picture that `load` has read.
-fn Web.pic(w: Web, src: str) -> Option<view Pic> { if w.beside == "" { w.pics.get_view(src) } else { w.pics.get_view(w.named(src)) } }
+fn Web.pic(w: Web, src: str) -> Option<view Pic> { w.pics.get_view(w.kept_as(w.named(src))) }
+
+/// Whether a file may be opened. The React player says no to what lies outside a project.
+fn allowed(path: str) needs { Native } fails { Refused } { let p = std.bytes.of_str(path); if Native.may_open(p.view_of()) == 0 { fail refused() } }
 
 /// Reads a picture, once, and gives its size. A drawing that moves is drawn again for every moment. One that's inside itself has no size and isn't drawn.
 fn Web.load(mut w: Web, src: str) -> (f64, f64) needs { Native, std.sys.Fs } fails { Refused } {
     let name = w.named(src)
-    if is_drawing(name) && (w.inside.contains(name) || w.inside.len() >= 16) { w.cut = true; return (0.0, 0.0) }
-    let stale = if w.alive.lookup(name) is .Some(t) { t != (w.time ?? w.now) } else { false }
-    if stale || w.pics.get_view(name) is .None {
+    let key = w.kept_as(name)
+    if is_drawing(name) {
+        for i in 0..w.inside.len() { if w.inside[i] == name { w.cut = std.num.min(w.cut, i); return (0.0, 0.0) } }
+        // Far too deep, or files that all show each other: enough is enough.
+        if w.inside.len() >= 16 || w.nested.len() >= 40 { w.cut = 0; return (0.0, 0.0) }
+    }
+    let stale = if w.alive.lookup(key) is .Some(t) { t != (w.time ?? w.now) } else { false }
+    if stale || w.pics.get_view(key) is .None {
         if is_drawing(name) { w.load_svg(name, w.drawing(name)?)? }
         else if name.starts_with("data:") {
             let bytes = data_of(name)?
             let i = image.decode(bytes.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "a picture written into the page as data: can't be read" } }
             w.pics.insert(name.clone(), Pic.of_rgba(i.w.to_u64(), i.h.to_u64(), i.pixels.view_of()))
-        } else { let at = w.path_of(src); let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(name.clone(), p); if name.contains("/px-") { w.fleeting = true } }
-    } else if w.partial.contains(name) { w.cut = true }
+        } else { let at = w.path_of(src); allowed(at)?; let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(name.clone(), p); if name.contains("/px-") { w.fleeting = true } }
+    } else if w.nested.lookup(key) is .Some(c) { w.cut = std.num.min(w.cut, c) }
     if w.spots.lookup("size $name") is .Some(s) { return (s.0, s.1) }
-    if w.pics.get_view(name) is .Some(p) { (p.w.to_f64(), p.h.to_f64()) } else { (0.0, 0.0) }
+    if w.pics.get_view(key) is .Some(p) { (p.w.to_f64(), p.h.to_f64()) } else { (0.0, 0.0) }
 }
-fn is_drawing(name: str) -> bool { name.starts_with("data:image/svg") || !name.starts_with("data:") && name.ends_with(".svg") }
+fn is_drawing(name: str) -> bool { name.starts_with("data:image/svg") || !name.starts_with("data:") && name.len() > 4 && svg_at(name, name.len() - 4) }
+/// Whether `.svg` stands at `i`, in capitals or not.
+fn svg_at(b: [u8], i: u64) -> bool { i + 4 <= b.len() && b[i] == '.' && (b[i + 1] | 32) == 's' && (b[i + 2] | 32) == 'v' && (b[i + 3] | 32) == 'g' }
 /// The text of a drawing, by the name `named` gave it.
-fn Web.drawing(w: Web, name: str) -> str needs { std.sys.Fs } fails { Refused } {
+fn Web.drawing(w: Web, name: str) -> str needs { Native, std.sys.Fs } fails { Refused } {
     let at = if name.starts_with("/") || w.root == "" { name.clone() } else { "${w.root}/$name" }
+    if !name.starts_with("data:") { allowed(at)? }
     let bytes = if name.starts_with("data:") { data_of(name)? } else { std.sys.Fs.read(at) catch { _ => fail Refused { why: "cannot read picture $at" } } }
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
 /// Whether what's written here looks different at every moment although the text stays the same: something in it moves by itself, or a drawing
 /// that it shows does.
-pub fn Web.stirs(mut w: Web, src: str) -> bool needs { std.sys.Fs } { src.contains("<animate") || src.contains("<set") || src.contains("@keyframes") || src.contains("@-webkit-keyframes") || src.contains("@starting-style") || w.shows_moving(src) }
-/// Whether one of the drawings that a text names moves. Each file is only read once.
-fn Web.shows_moving(mut w: Web, src: str) -> bool needs { std.sys.Fs } {
-    if !src.contains(".svg") && !src.contains("data:image/svg") { return false }
+pub fn Web.stirs(mut w: Web, src: str) -> bool needs { Native, std.sys.Fs } { moves_alone(src) || w.shows_moving(src) }
+fn moves_alone(src: str) -> bool { src.contains("<animate") || src.contains("<set") || src.contains("@keyframes") || src.contains("@-webkit-keyframes") || src.contains("@starting-style") }
+/// Whether one of the drawings that a text names moves.
+fn Web.shows_moving(mut w: Web, src: str) -> bool needs { Native, std.sys.Fs } {
     for n in drawings_in(src) { if w.file_moves(w.named(n)) { return true } }
     false
 }
-fn Web.file_moves(mut w: Web, name: str) -> bool needs { std.sys.Fs } {
+/// Whether a drawing moves, or any that it shows, however far down. Each is only read once.
+fn Web.file_moves(mut w: Web, name: str) -> bool needs { Native, std.sys.Fs } {
     if w.stirring.lookup(name) is .Some(v) { return v }
-    if w.inside.contains(name) || w.inside.len() >= 16 { return false }
-    let doc = w.drawing(name) catch { _ => return false }
-    w.inside.push(name.clone())
-    let was = std.mem.replace(mut w.beside, folder_of(name))
-    let v = w.stirs(doc)
-    w.beside = was
-    let _ = w.inside.pop() catch { _ => "" }
-    // Inside a ring of drawings a "no" may only mean that the ring was cut there.
-    if v || w.inside.len() == 0 { w.stirring.insert(name.clone(), v) }
-    v
+    let all: Vec<str> = [name.clone()]
+    let found = false
+    let i: u64 = 0
+    while i < all.len() && !found {
+        let one = all[i].clone()
+        i += 1
+        if w.stirring.lookup(one) is .Some(v) { found = v; continue }
+        let doc = w.drawing(one) catch { _ => continue }
+        if moves_alone(doc) { w.stirring.insert(one.clone(), true); found = true }
+        for n in drawings_in(doc) { let q = w.named_from(folder_of(one), n); if !all.contains(q) { all.push(q) } }
+    }
+    // When none moves, that goes for all of them.
+    if found { w.stirring.insert(name.clone(), true) } else { for n in all { w.stirring.insert(n.clone(), false) } }
+    found
 }
 /// The SVG files and `data:` drawings that a page or drawing names, in quotes or in `url()`.
 fn drawings_in(src: str) -> Vec<str> {
     let o: Vec<str> = []
     let b: [u8] = src
     let from: u64 = 0
-    // A name written as data: goes on to the quote that it began with.
+    // A name written as data: goes on to the quote or bracket that it began with.
     while from < src.len() {
         let at = src.find_from("data:image/svg", from) catch { _ => break }
-        let end = if at == 0 { 0u8 } else if b[at - 1] == '(' { ')' } else { b[at - 1] }
+        let s = at
+        while s > 0 && (b[s - 1] == ' ' || b[s - 1] == '\n' || b[s - 1] == '\t') { s -= 1 }
+        let end = if s == 0 { 0u8 } else if b[s - 1] == '(' { ')' } else { b[s - 1] }
         let e = at
         while e < b.len() && b[e] != end { e += 1 }
-        o.push(unescape("${src[at..e]}"))
+        o.push(unescape("${src[at..e]}").trim())
         from = e + 1
     }
-    from = 0
-    while from < src.len() {
-        let at = src.find_from(".svg", from) catch { _ => break }
+    for at in 0..b.len() {
+        if b[at] != '.' || !svg_at(b, at) { continue }
         let s = at
         while s > 0 && b[s - 1] != '"' && b[s - 1] != '\'' && b[s - 1] != '(' && b[s - 1] != '>' && b[s - 1] != '=' && b[s - 1] != ';' { s -= 1 }
         let n = unescape("${src[s..at + 4]}").trim()
         if !n.starts_with("data:") && !o.contains(n) { o.push(n) }
-        from = at + 4
     }
     o
 }
@@ -236,25 +268,31 @@ fn Web.load_svg(mut w: Web, name: str, doc: str) needs { Native, std.sys.Fs } fa
     // Its own styles only, and names from its own folder.
     let css_was = std.mem.replace(mut w.css, "")
     let beside_was = std.mem.replace(mut w.beside, folder_of(name))
-    let cut_was = std.mem.replace(mut w.cut, false)
+    let cut_was = std.mem.replace(mut w.cut, WHOLE)
+    let depth = w.inside.len()
     w.inside.push(name.clone())
     let bad = try { g.svg(mut w, whole, place(0, 0, pw, ph))?; "" } catch { Refused { why } => why.clone() }
     let _ = w.inside.pop() catch { _ => "" }
     w.css = css_was
     w.beside = beside_was
-    let cut = w.cut
-    w.cut = cut_was || cut && w.inside.len() > 0
+    // Left out inside itself, it's whole. Without one of those around it, it's not.
+    if w.cut <= depth { w.rings.insert(name.clone(), true) }
+    let cut = if w.cut < depth { w.cut } else { WHOLE }
+    w.cut = std.num.min(cut_was, cut)
+    // How the others looked inside this one is of no use to the next.
+    if depth == 0 && w.nested.len() > 0 {
+        let old: Vec<str> = [k.clone() for k in w.nested.keys_view()]
+        for k in old { let _ = w.pics.remove(k); let _ = w.alive.remove(k) }
+        w.nested.clear()
+    }
     if bad != "" { fail Refused { why: bad } }
     let soft = halve_side(g.alpha.view_of(), pw, ph)
-    let key = std.hash.wymix(std.hash.wyhash(doc, pw), std.hash.wyhash(name, 41))
-    if w.file_moves(name) { let t = w.time ?? w.now; w.alive.insert(name.clone(), t); key = std.hash.wymix(key ^ 0xA076_1D64_78BD_642F, t.to_bits() ^ 0xE703_7ED1_A0B4_28DB) }
-    w.pics.insert(name.clone(), Pic { w: pw, h: ph, px: g.px.clone(), al: g.alpha.clone(), soft: move soft, key, smaller: [] }.steps())
+    let kept = w.kept_as(name)
+    let key = std.hash.wymix(std.hash.wyhash(doc, pw), std.hash.wyhash(kept, 41))
+    if w.file_moves(name) { let t = w.time ?? w.now; w.alive.insert(kept.clone(), t); key = std.hash.wymix(key ^ 0xA076_1D64_78BD_642F, t.to_bits() ^ 0xE703_7ED1_A0B4_28DB) }
+    if kept != name { w.nested.insert(kept.clone(), cut) }
+    w.pics.insert(move kept, Pic { w: pw, h: ph, px: g.px.clone(), al: g.alpha.clone(), soft: move soft, key, smaller: [] }.steps())
     w.spots.insert("size $name", (nw, nh, 1.0))
-    if w.inside.len() > 0 { if cut { w.partial.push(name.clone()) } }
-    else {
-        // Drawn inside a ring, the others miss a piece. Shown by themselves they're drawn anew.
-        for n in std.mem.replace(mut w.partial, []) { if n != name { let _ = w.pics.remove(n) } }
-    }
 }
 fn Tree.source(t: Tree, i: u64) -> str { if t.nodes[i].tag == "#picture" { t.nodes[i].text.clone() } else { t.attr(i, "src") } }
 

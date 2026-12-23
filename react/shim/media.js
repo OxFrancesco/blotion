@@ -99,12 +99,12 @@ export const audioBufferToDataUrl = () => { throw new Error('audioBufferToDataUr
 export const Gif = React.forwardRef(({src, width, height, fit = 'fill', playbackRate = 1, loopBehavior = 'loop', style, onLoad, ...p}, ref) => h(AnimatedImage, {ref, src, width, height, fit, playbackRate, loopBehavior, style, ...p}));
 export const getGifDurationInSeconds = async (src) => { const i = info(src); return i.duration || i.videoDuration || 0; }; export const preloadGif = () => ({waitUntilDone: async () => {}, free() {}});
 
-// The animation as a file. Pictures that aren't in it are looked for in `assetsPath`, by their bare name, as lottie-web does, or the way the
-// file writes them. Without that folder they're looked for from the public one.
+// The animation as a file. Pictures that aren't in it are looked for in `assetsPath`, by their bare name first, as lottie-web does, then the
+// way the file writes them. Without that folder they're looked for from the public one.
 const files = new WeakMap();
 const withPictures = (d, from) => {
   if (!d.assets?.some((a) => a.p && !a.e && !/^data:/.test(a.p))) return d;
-  const base = from ? from.replace(/\/*$/, '/') : '', find = (a) => { const long = (a.u ?? '') + a.p; for (const n of [...(from ? [a.p.includes('images/') ? a.p.split('/')[1] : a.p] : []), long]) { const p = W.fileOf(base + n); if (p) return p; } throw new Error(from ? `cannot read ${long}, a picture of a Lottie, in ${from}` : `a Lottie needs the picture ${long}: give its folder as assetsPath`); };
+  const base = from ? from.replace(/\/*$/, '/') : '', find = (a) => { const long = (a.u ?? '') + a.p; for (const n of from ? [a.p.split('/').pop(), a.p, long] : [long]) { const p = W.fileOf(base + n); if (p) return p; } throw new Error(from ? `cannot read ${long}, a picture of a Lottie, in ${from}` : `a Lottie needs the picture ${long}: give its folder as assetsPath`); };
   return {...d, assets: d.assets.map((a) => (a.p && !a.e && !/^data:/.test(a.p) ? {...a, u: '', p: find(a)} : a))};
 };
 const lottieFile = (d, from = '') => { let all = files.get(d); if (!all) files.set(d, (all = new Map())); let p = all.get(from); if (!p) { const s = JSON.stringify(withPictures(d, from)); let a = 5381; for (let i = 0; i < s.length; i++) a = (Math.imul(a, 33) ^ s.charCodeAt(i)) >>> 0; p = `${W.place.cache}/lottie-${a}-${s.length}.json`; if (!N.exists(p)) N.writeBytes(p, new TextEncoder().encode(s)); all.set(from, p); } return p; };

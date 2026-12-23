@@ -39,6 +39,8 @@ pub fn Cli.start(move c: Cli, move v: Video) -> Job needs { Native, std.sys.Stdi
     if c.frames > 0 { v.frames = c.frames }
     if v.w % 2 != 0 || v.h % 2 != 0 || v.w < 16 || v.h < 16 { fail Refused { why: "width and height have to be even and at least 16" } }
     if v.fps == 0 || v.frames == 0 { fail Refused { why: "a video needs frames and a frame rate" } }
+    // A preview shows and plays the whole video, whatever `--frames` says.
+    if c.verb == "studio" { c.first = 0; c.last = .None }
     let last = std.num.min(c.last ?? v.frames, v.frames)
     if c.first >= last { fail Refused { why: "there are only ${v.frames} frames" } }
     let mode: Mode = if c.verb == "still" { .Still } else if c.verb == "studio" { .Studio } else if c.verb == "info" { .Done } else { .Plan }
@@ -53,10 +55,8 @@ pub fn Job.wanted(j: Job) -> Vec<u64> {
     let o: Vec<u64> = []
     if j.mode is .Done { return o }
     if j.mode is .Still { o.push(j.cli.at); return o }
-    // The browser may ask a preview for any frame, whatever `--frames` says.
-    if j.mode is .Studio { for n in 0..j.video.frames { o.push(n) }; return o }
     let n = j.first
-    while n < j.last { o.push(n); n += j.cli.every }
+    while n < j.last { o.push(n); n += if j.mode is .Studio { 1 } else { j.cli.every } }
     o
 }
 /// How many workers to use for that, as `--concurrency` says.

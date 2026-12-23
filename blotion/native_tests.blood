@@ -143,3 +143,23 @@ test "Hebrew runs to the left without being told" {
         assert e.glyphs[3] < e.glyphs[7]
     }
 }
+
+/// Plays a second of sound, and says what lists that name it gave away.
+fn lists_opened(at: str) -> str needs { Native, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.write("$at/a.wav", wav([0.25f32 for _ in 0..96000u64]))?
+    std.sys.write_text("$at/a.m3u8", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\n$at/a.wav\n#EXT-X-ENDLIST\n")?
+    std.sys.write_text("$at/a.ffconcat", "ffconcat version 1.0\nfile a.wav\n")?
+    let o = "${load_sound("$at/a.wav", "", 0.0, -1.0)?.len()}"
+    for n in ["a.m3u8", "a.ffconcat"] {
+        if try { let _ = load_sound("$at/$n", "", 0.0, -1.0)?; true } catch { Refused { .. } => false } { o = "$o sound of $n" }
+    }
+    o
+}
+test "a file that only lists others isn't a sound" {
+    provide { Native, std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("blotion-list")?
+        let got = try { lists_opened("${d.path()}")? } catch { Refused { why } => why.clone(), std.sys.IoError { .. } => "no files" }
+        d.close()?
+        assert got == "96000"
+    }
+}

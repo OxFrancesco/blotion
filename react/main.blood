@@ -122,6 +122,7 @@ fn run() needs { Js, blotion.Native, std.sys.Host } fails { blotion.Refused, std
     let places = std.sys.Fs.read_text("$dir/places.json") catch { _ => fail blotion.Refused { why: "$dir holds no bundle" } }
     let found = std.json.decode<Places>(places) catch { _ => fail blotion.Refused { why: "the bundle in $dir is from another version: bundle the project again" } }
     allow(found)
+    for q in c.named() { allow_one(0, q) }
     let p = Page { web: blotion.Web.new(), frame: blotion.Frame.new(16, 16), cache: found.cache.clone(), made: "", count: 0 }
     ask(mut p, "eval", "globalThis.__places=$places")?
     ask(mut p, "load", "$dir/page.js")?

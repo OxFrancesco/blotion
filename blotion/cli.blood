@@ -46,6 +46,9 @@ const HELP: str = "render OUT | still FRAME OUT | sequence FOLDER | studio | inf
 
 fn number(s: str, what: str) -> u64 fails { Refused } { std.num.parse_u64(s) catch { _ => fail Refused { why: "$what needs a whole number, not $s" } } }
 
+/// The files that a command names itself, beside its output.
+pub fn Cli.named(c: Cli) -> Vec<str> { if c.audio == "" { [] } else { [c.audio.clone()] } }
+
 /// A command with nothing else said.
 fn Cli.plain(verb: str) -> Cli { Cli { verb: verb.clone(), out: "", args: [], props: "{}", comp: "", at: 0, jobs: 0, threads: 0, encoders: 0, codec: "", crf: "", preset: "", pixels: "", extra: "", audio: "", audio_codec: "", audio_bits: 320000, first: 0, last: .None, every: 1, scale: 1.0, quality: 90, clear: false, muted: false, port: 3000, kind: "", key: "", w: 0, h: 0, fps: 0, frames: 0, pattern: "", silence: false, apart: "", notes: "", space: "", hardware: "", bitrate: "" } }
 

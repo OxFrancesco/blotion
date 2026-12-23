@@ -338,7 +338,90 @@ test "a preview gets every frame ready, and a render only those it was told" {
             c.every = 2
             let j = c.start(Video { w: 64, h: 64, fps: 30, frames: 90 })?
             let all = j.wanted()
-            if verb == "studio" { assert all.len() == 90 && all[0] == 0 && all[89] == 89 } else { assert all.len() == 11 && all[0] == 20 && all[10] == 40 }
+            // The sound of a preview is of the whole video too, or it would play at the wrong time.
+            if verb == "studio" { assert all.len() == 90 && all[0] == 0 && all[89] == 89 && j.n == 0 && j.first == 0 && j.last == 90 } else { assert all.len() == 11 && all[0] == 20 && all[10] == 40 }
         }
+    }
+}
+
+/// A whole page as numbers, to compare two.
+fn drawn_page(mut w: Web, src: str) -> u64 needs { Native, std.sys.Fs } fails { Refused } { let f = Frame.new(100, 100); f.html(mut w, src)?; std.hash.wyhash(f.px.view_of(), 1) }
+/// A drawing with a mark on its left and others on its right.
+fn links_to(colour: str, others: Vec<str>) -> str {
+    let o = "$SVG<rect width='50' height='100' fill='$colour'/>"
+    for i in 0..others.len() { o = "$o<image href='${others[i]}' x='50' y='${i * 50}' width='50' height='50'/>" }
+    "$o</svg>"
+}
+
+test "a drawing is known by one name, however it's written" {
+    provide { Native, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/one/sub")?
+        for n in ["./self.svg", "/one/./self.svg", "sub/../self.svg", "/one/sub/../self.svg"] {
+            std.sys.write_text("/one/self.svg", links_to("white", [n.clone()]))?
+            let w = Web.new()
+            w.root = "/one"
+            assert seen_at(mut w, shown("./self.svg"), 0.0, 10, 50)? > 230
+            // Not even once more inside itself.
+            assert seen_at(mut w, shown("./self.svg"), 0.0, 55, 20)? < 20
+        }
+    }
+}
+
+test "drawings in a ring look the same whichever comes first" {
+    provide { Native, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ord")?
+        std.sys.write_text("/ord/a.svg", links_to("white", ["b.svg", "c.svg"]))?
+        std.sys.write_text("/ord/b.svg", links_to("#999", ["c.svg"]))?
+        std.sys.write_text("/ord/c.svg", links_to("#555", ["b.svg"]))?
+        let first: Vec<u64> = []
+        for order in [["a.svg", "b.svg", "c.svg"], ["c.svg", "b.svg", "a.svg"], ["b.svg", "a.svg", "c.svg"]] {
+            let w = Web.new()
+            w.root = "/ord"
+            for n in order { let _ = drawn_page(mut w, shown(n))? }
+            for i in 0..3u64 { let h = drawn_page(mut w, shown(["a.svg", "b.svg", "c.svg"][i]))?; if first.len() < 3 { first.push(h) } else { assert first[i] == h } }
+            // `c` as the second picture of `a` still shows `b`.
+            assert seen_at(mut w, shown("a.svg"), 0.0, 78, 60)? > 100
+        }
+    }
+}
+
+test "a drawing that fails half-way leaves nothing half-drawn behind" {
+    provide { Native, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bad")?
+        std.sys.write_text("/bad/a.svg", links_to("white", ["b.svg", "gone.qoi"]))?
+        std.sys.write_text("/bad/b.svg", links_to("#999", ["c.svg"]))?
+        std.sys.write_text("/bad/c.svg", links_to("white", ["b.svg"]))?
+        let w = Web.new()
+        w.root = "/bad"
+        let failed = try { let _ = drawn_page(mut w, shown("a.svg"))?; false } catch { Refused { .. } => true }
+        let v = Web.new()
+        v.root = "/bad"
+        assert failed && drawn_page(mut w, shown("c.svg"))? == drawn_page(mut v, shown("c.svg"))?
+    }
+}
+
+test "drawings that all show each other come to an end" {
+    provide { Native, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/all")?
+        let names: Vec<str> = ["n$i.svg" for i in 0..12u64]
+        for n in names { std.sys.write_text("/all/$n", links_to("white", [o.clone() for o in names if o != n]))? }
+        let w = Web.new()
+        w.root = "/all"
+        assert seen_at(mut w, shown("n0.svg"), 0.0, 10, 50)? > 230
+        assert !w.stirs(shown("n0.svg"))
+    }
+}
+
+test "drawings are found in capitals and behind spaces" {
+    provide { Native, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cap")?
+        let bar = "$SVG<rect width='20' height='100' fill='white'><animate attributeName='x' from='0' to='80' dur='1s' fill='freeze'/></rect></svg>"
+        std.sys.write_text("/cap/BAR.SVG", bar)?
+        let w = Web.new()
+        w.root = "/cap"
+        assert w.stirs(shown("BAR.SVG")) && seen_at(mut w, shown("BAR.SVG"), 1.0, 90, 50)? > 230 && seen_at(mut w, shown("BAR.SVG"), 0.0, 90, 50)? < 20
+        // A rectangle with a `<set>` in it.
+        let code = "PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnPjxyZWN0PjxzZXQgYXR0cmlidXRlTmFtZT0neCcgdG89JzUnLz48L3JlY3Q+PC9zdmc+"
+        assert w.stirs("<div style=\"background:url( data:image/svg+xml;base64,$code )\"></div>") && w.stirs("<div style=\"background:url(data:image/svg+xml;base64,$code)\"></div>")
     }
 }

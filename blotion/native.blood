@@ -3,6 +3,7 @@ namespace blotion
 /// ffmpeg, FreeType, HarfBuzz and worker processes, through `native.c`. Provide it once, in `main`.
 pub extern service Native {
     fn why(mut out: [u8]) -> u64 = "blot_why"
+    fn may_open(path: [u8]) -> i32 = "blot_may_open"
     fn video_open(path: [u8], threads: i32) -> i64 = "blot_video_open"
     fn video_info(h: i64, mut out: [i64]) -> i32 = "blot_video_info"
     fn video_key(h: i64, t: f64) -> f64 = "blot_video_key"
