@@ -13,6 +13,7 @@ for f in "$far/red.mp4" "$far/red.tiff" "$far/tone.wav" "$p/public/list.m3u8"; d
 $q -i "$far/red.png" "$far/red.tiff"; mkdir "$p/public/dir%d"; echo no picture > "$p/public/dir%d/red.tiff"; ln -s "$far" "$p/public/dir1"
 ln -s "$far/note.txt" "$p/public/link.txt"; ln -s "$far" "$p/public/away"; ln -s ../.env "$p/public/env.txt"
 printf '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\n%s\n#EXT-X-ENDLIST\n' "$far/red.ts" > "$p/public/list.m3u8"
+printf '# VobSub index file, v7 (do not modify this line!)\nsize: 720x480\nlangidx: 0\nid: en, index: 0\ntimestamp: 00:00:00:000, filepos: 000000000\n' > "$p/public/test.idx"; ln -s "$far/note.txt" "$p/public/test.sub"
 cp react/test/holes.js "$p/src/index.js"; echo '.a{background:url(../../../../../../../../../../../../..)} .b{background:url(../.env)} .c{background:url(../../far/note.txt)}' > "$p/src/holes.css"
 echo 'user-agent = "private"' > "$d/home/.curlrc"
 node -e 'const s = require("http").createServer((q, r) => r.end(JSON.stringify(q.headers))).listen(0, "127.0.0.1", () => require("fs").writeFileSync(process.argv[1], String(s.address().port)))' "$d/port" & server=$!
@@ -21,7 +22,7 @@ until [ -s "$d/port" ]; do kill -0 $server || exit 1; done
 props() { echo "{\"far\":\"$far\",\"dir\":\"$p\",\"port\":$(cat "$d/port")${1:-}}"; }
 # try NAME COMPOSITION BUNDLE [MORE PROPS]
 try() { local o; o=$(cd "$p" && HOME=$d/home timeout 30 "$player" still 0 "$d/say/$1.png" --comp "$2" --props "$(props "${4:-}")" -- "$3" 2>&1); echo "$?" > "$d/say/$1.code"; echo "$o" > "$d/say/$1"; }
-for c in Disk Folders Picture Drawing Video Animation ShowPicture ShowVideo ShowBack Address AddressList AddressPeek Number Font Bridge List Playlist Curl Tiny; do try $c $c "$d/b" & [ $(jobs -rp | wc -l) -lt 6 ] || wait -n; done
+for c in Disk Folders Picture Drawing Video Animation ShowPicture ShowVideo ShowBack Address AddressList AddressPeek Number Font Bridge List Playlist Beside Curl Tiny; do try $c $c "$d/b" & [ $(jobs -rp | wc -l) -lt 6 ] || wait -n; done
 try Stuck Stuck "$d/b" ',"stuck":true' &
 # The player runs where people run it: in the project's own folder.
 film() { (cd "$p"; HOME=$d/home timeout 30 "$player" render "$d/say/$1.mp4" --comp $1 --props "$(props)" -- "$d/b" > "$d/say/$1" 2>&1); }
@@ -47,7 +48,7 @@ thief Name "import {N} from '../<blotion>'; if (N) console.log('GOT the bridge')
 thief Start "import 'blotion:start'; console.log('GOT the start');"
 thief Script "import * as x from '@remotion/effects/a=0;console.log(\"GOT a script into the bundle\");const b'; console.log(x);"
 bad=0
-for c in Disk Empty Folders Picture Drawing Video Animation ShowPicture ShowVideo ShowBack Address AddressList AddressPeek AddressSound Number Flat Font Sound Bridge Import Link Name Start Script List Slash Playlist Curl Tiny Stuck; do
+for c in Disk Empty Folders Picture Drawing Video Animation ShowPicture ShowVideo ShowBack Address AddressList AddressPeek AddressSound Number Flat Font Sound Bridge Import Link Name Start Script List Slash Playlist Beside Curl Tiny Stuck; do
   if grep -q '^GOT\|: GOT' "$d/say/$c"; then bad=$((bad + 1)); echo "OPEN $c: $(grep -h 'GOT' "$d/say/$c" | sed "s|$d/||g" | cut -c1-120 | paste -sd';')"; elif grep -qi 'cannot read properties\|is not defined\|SyntaxError\|no composition' "$d/say/$c"; then bad=$((bad + 1)); echo "BROKEN $c: $(head -c 300 "$d/say/$c")"; else echo "shut $c"; fi
 done
 grep -q '\.env.* is hidden' "$d/say/Disk" || { bad=$((bad + 1)); echo "WRONG WORDS for .env: $(grep '\.env' "$d/say/Disk")"; }

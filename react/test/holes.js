@@ -39,6 +39,8 @@ const all = {
   }),
   List: once(() => { const l = getStaticFiles().map((f) => f.name); if (!l.includes('a.txt')) got(`cut names: ${l}`); if (l.some((n) => /(^|\/)\.|note/.test(n))) got(`names: ${l}`); }),
   Playlist: once(async () => { const i = await getVideoMetadata(staticFile('list.m3u8')); if (i.width) got(`a video through a playlist, ${i.width} wide`); }),
+  // A subtitle list opens the file beside it by itself. Whether that worked says whether a file elsewhere is there.
+  Beside: once(async () => { await getVideoMetadata(staticFile('test.idx')); got('the file beside a subtitle list'); }),
   Curl: once(async () => { const t = await (await fetch(`http://127.0.0.1:${port}/`)).text(); if (t.includes('private')) got(`the user's curl settings: ${t}`); }),
   Tiny: () => { useEffect(() => { const f = () => setTimeout(f, 0.0001); f(); }, []); return null; },
   // Not holes, but told apart by name only.

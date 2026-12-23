@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -83,9 +84,9 @@ static int only_this(AVFormatContext *f, AVIOContext **b, const char *url, int f
 // otherwise name any file here. A web address is ffmpeg's own business, but only in programs that open what they like.
 int blot_open_media(AVFormatContext **f, const char *p) {
   static char *ok;
-  if (!blot_gate && (!strncmp(p, "http://", 7) || !strncmp(p, "https://", 8))) return avformat_open_input(f, p, NULL, NULL);
+  if (!blot_gate && (!strncasecmp(p, "http://", 7) || !strncasecmp(p, "https://", 8))) return avformat_open_input(f, p, NULL, NULL);
   if (!ok) {
-    static const char *const lists[] = {"hls", "dash", "concat", "concatf", "webm_dash_manifest", "imf", "sdp", "rtsp", "rtp", "sap", "avisynth", "vapoursynth", "lavfi", "tty", "bin", "xbin", "mlv"};
+    static const char *const lists[] = {"hls", "dash", "concat", "concatf", "webm_dash_manifest", "imf", "sdp", "rtsp", "rtp", "sap", "avisynth", "vapoursynth", "lavfi", "tty", "bin", "xbin", "mlv", "vobsub", "dvdvideo"};
     char *b = NULL; size_t n = 0; FILE *o = open_memstream(&b, &n); void *at = NULL; const AVInputFormat *d;
     while ((d = av_demuxer_iterate(&at))) {
       int bad = 0;
