@@ -26,6 +26,9 @@ s.lay(mut f, blotion.ink(0xe9ebe6), 1.0)
 | Drawing itself, crumbling | `SpaceInk.drawn`, `SpaceInk.gone` |
 | Dust into a shape | `art.dust(count, spread, seed)` gives a cloud, `sheet.dust(cam, from, to, SpaceDust { p, about, .. })` moves it |
 | Dust that does something else | `sheet.grains(cam, n, size, light, rest) { i => (now, before) }` |
+| A solid body of dust | `SpaceBody.load("body.dust")?`, then `sheet.body(mut warm, cam, body, body.pose_at(frame), SpaceBodyLook { .. }) { i, p => (p, p, 1.0) }`. Near grains hide far ones, edges shine, bones carry it. The closure lets grains fly. `warm` is a second sheet for light of another colour |
+| Powder lit by the room | `sheet.lay_lit(mut f, white, rgb, opacity)` |
+| Things in front | `sheet.keep(mask)` |
 | Water | Draw the same with `cam.mirrored(z).sized(0.25)` on a small sheet, then `sheet.water(mut small, seconds, shore, light)` |
 | Solid chalk | `space_stick(mut f, cam, SpaceStick { a, b, r })`, straight on the frame. `SpaceSketch` draws one with lines, and `at(p)` says where the tip is |
 | A wiped board | `sheet.smudge(..)`, `sheet.grit(k)` |
@@ -40,7 +43,7 @@ What isn't physics: the disc's texture, its glow and its smoke. `beam` tones dow
 
 ## Speed
 
-A 1080p frame on one core of an 8-core cloud machine: the black hole takes 115 to 150 ms, everything in it included. Lines and dust take 40 to 110 ms, and up to 200 ms when 200,000 grains fly at once.
+A 1080p frame on one core of an 8-core cloud machine: the black hole takes 115 to 150 ms, everything in it included. A body of 430,000 grains takes about 60 ms. Lines and dust take 40 to 110 ms, and up to 200 ms when 200,000 grains fly at once.
 
 ## Limits
 

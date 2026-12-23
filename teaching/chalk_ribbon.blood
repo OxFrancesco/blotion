@@ -59,11 +59,16 @@ fn ChalkMask.rail(mut m: ChalkMask, a: ChalkRail, b: ChalkRail, look: ChalkLook,
         let p0 = q0 + (q1 - q0) * j.to_f64() / cuts.to_f64()
         let p1 = q0 + (q1 - q0) * (j + 1).to_f64() / cuts.to_f64()
         let half = (a.wide + (b.wide - a.wide) * (p0 + p1) * 0.5) * look.width * 0.5
+        // Seen flat from far away, a line across the picture is thinner than a pixel. It's drawn a pixel wide there, and fainter, so it doesn't break up.
+        let g = c.slopes(long * (p0 + p1) * 0.5, 0.0)
+        let across = std.f64.abs(g[0] * g[3] - g[1] * g[2]) / std.num.max(std.f64.hypot(g[0], g[2]), 0.000001)
+        let thick = std.num.max(half, 0.72 / std.num.max(across, 0.000001))
+        let faint = std.num.max(0.62, half / thick)
         let s = a.s + (b.s - a.s) * p0
         let w = s / half
         let wave = chalk_noise(m.tile.view_of(), (w * 0.09).to_f32(), (look.seed % 97).to_f32() + 0.5).to_f64()
         let slow = chalk_noise(m.tile.view_of(), (w * 0.021).to_f32(), (look.seed % 97).to_f32() + 60.5).to_f64()
-        m.piece(c, ChalkPiece { u0: long * p0, v0: 0.0, u1: long * p1, v1: 0.0, r: half * (0.97 + 0.12 * wave + 0.08 * slow), s, force: 0.95 + 0.13 * wave + 0.14 * slow }, if half * c.scale(long * p0, 0.0) > 2.2 { 2.7 } else { 1.7 })
+        m.piece(c, ChalkPiece { u0: long * p0, v0: 0.0, u1: long * p1, v1: 0.0, r: thick * (0.97 + 0.12 * wave + 0.08 * slow), s, force: (0.95 + 0.13 * wave + 0.14 * slow) * faint }, if half * c.scale(long * p0, 0.0) > 2.2 { 2.7 } else { 1.7 })
     }
 }
 
@@ -119,4 +124,9 @@ fn ChalkMask.ribbon_grain(mut m: ChalkMask, look: ChalkLook, px: f64, width: f64
             m.b[i] = m.b[i] + c * (1.0 - m.b[i])
         }
     }
+}
+
+/// Keeps the chalk only where `m` is white, a byte a pixel: for grass, hands or anything else that stands in front.
+pub fn ChalkMask.keep(mut m: ChalkMask, k: [u8]) requires k.len >= m.w * m.h {
+    for i in 0..m.w * m.h { let e = k[i].to_f32() * 0.003921569; m.a[i] = m.a[i] * e; m.b[i] = m.b[i] * e }
 }

@@ -142,7 +142,8 @@ pub fn SpaceSheet.body(mut s: SpaceSheet, mut warm: SpaceSheet, cam: SpaceCam, b
         was.push(if q.z > 0.03 { p3(q.x * iq, q.y * iq, q.z) } else { p3(x, y, c.z) })
         let v = eye.sub(now)
         let facing = d.dot(v) / std.f32.max(v.len() * d.len(), 0.000001)
-        let rim = 1.0 - std.f32.abs(facing)
+        // Rounding can take `facing` just past 1, and the root of a number below 0 would spoil the whole picture.
+        let rim = std.f32.max(1.0 - std.f32.abs(facing), 0.0)
         let front = if facing > 0.0 { facing } else { 0.0 }
         let cool = k.flat
         let hot = k.flat * k.warm * 0.35

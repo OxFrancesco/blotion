@@ -176,3 +176,45 @@ test "a sketch ends where it began, and stays near its stick" {
     assert k.at(0.0).sub(k.at(1.0)).len() < 0.05
     for i in 0..101u64 { let p = k.at(i.to_f32() / 100.0); assert std.f32.abs(p.z) < 0.41 && p.x > -0.2 && p.x < 4.2 }
 }
+
+test "a body whose grains face the camera exactly has no broken light" {
+    let g: Vec<SpaceGrain> = []
+    let eye = p3(0.3, -5.0, 0.7)
+    for i in 0..20000u64 {
+        let p = p3(space_random(i, 1) - 0.5, space_random(i, 2) - 0.5, space_random(i, 3) - 0.5)
+        g.push(SpaceGrain { p, n: eye.sub(p).unit(), area: 0.0001, light: 1.0, w: 1.0, a: 0, b: 0, kind: 0 })
+    }
+    let b = SpaceBody { grains: move g, bones: 0, frames: 0, from: 0, moves: [] }
+    let s = SpaceSheet.new(320, 180)
+    let warm = SpaceSheet.new(320, 180)
+    let cam = space_cam(eye, p3(0.0, 0.0, 0.0), 30.0, 320.0, 180.0)
+    let q = cam.eye().sub(eye).len()
+    assert q < 0.001
+    s.body(mut warm, cam, b, [], SpaceBodyLook { pose: space_pose(), moon: eye, fire: eye, warm: 1.0 }) { i, p => (p, p, 1.0) }
+    let sum: f32 = 0.0
+    for x in s.px { sum += x }
+    for x in warm.px { sum += x }
+    // A number that isn't one is never above 0.
+    assert sum > 10.0
+}
+
+test "a traced stroke keeps its places and its thick and thin parts" {
+    let t = ChalkTrace { w: 100.0, h: 100.0, strokes: [ChalkTraceStroke { group: "a", p: [10.0, 10.0, 2.0, 1.0, 50.0, 10.0, 6.0, 1.0] }, ChalkTraceStroke { group: "b", p: [0.0, 0.0, 4.0, 1.0, 0.0, 9.0, 4.0, 1.0] }] }
+    let l = t.lines("a", 10.0, 10.0, 1.0, 2.0, 0.01, 0.0, 1)
+    assert l.at.len() == 2
+    assert std.f64.abs(l.at[1].u - 1.4) < 0.000001 && std.f64.abs(l.at[1].v - 2.0) < 0.000001
+    assert l.at[1].wide > l.at[0].wide
+    assert t.lines("", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1).at.len() == 4
+}
+
+test "a line on the ground stays whole where it is far away and seen flat" {
+    let m = ChalkMask.new(320, 180)
+    let path: Vec<ChalkRail> = []
+    // Across the view, 25 metres away. x is ahead of the camera, which is a metre above the ground.
+    for i in 0..41u64 { let y = (i.to_f64() - 20.0) * 0.5; path.push(ChalkRail { at: [25.0, y, 0.0], up: [0.0, 0.0, 1.0], s: i.to_f64() * 0.5, wide: 0.04 }) }
+    let c: [f64; 12] = [160.0, 280.0, 0.0, 0.0, 90.0, 0.0, -280.0, 280.0, 1.0, 0.0, 0.0, 0.0]
+    m.ribbon(path, ChalkLook { width: 1.0 }, c, 0.0, 20.0)
+    let holes: u64 = 0
+    for x in 60..260u64 { let most: f64 = 0.0; for y in 90..115u64 { most = std.f64.max(most, m.at(x, y)) }; if most < 0.12 { holes += 1 } }
+    assert holes == 0
+}

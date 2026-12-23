@@ -26,6 +26,9 @@ if !f.custom([t]) {
 |---|---|
 | Write | `ChalkLines.text`, `written`, `ChalkHand.width`, `fit` |
 | Draw | `line`, `arrow`, `rect`, `circle`, `oval`, `tally`, `scribble`, `swirl`, `path` with any `blotion.Path`, `dashed` |
+| Draw a picture you have | `ChalkTrace.load("drawing.json")?.lines(...)`, made by [`tools/trace.py`](tools/trace.py). Lines keep their thick and thin parts. `ChalkLines.moved` bends or turns them |
+| Follow the ground or a corner | `ribbon(path, look, camera, from, to)` with `ChalkRail` points in space, each with the way out of its surface |
+| Let things stand in front | `keep(mask)` |
 | Set the pace | `last(seconds)`, or `paced([(letter, second), ...])`. Without them the hand is quick on straights and slow in curves, and lifts between strokes |
 | Follow the chalk | `pen(t)`: where it is, how far from the board, and which way it's going |
 | Put it on the picture | `ChalkView.flat` for a zoom, `ChalkView.board` or `wall` for a 3x4 camera. `ChalkCamera.load` reads a camera file |
