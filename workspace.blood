@@ -8,6 +8,7 @@ Workspace {
         "bench/mix", "bench/page",
         "bench/match",
         "bench/lottie",
+        "react",
         "pkg/svg",
         "pkg/xml",
         "pkg/color",

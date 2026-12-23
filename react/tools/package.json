@@ -1,0 +1,13 @@
+{
+  "name": "blotion-react-tools",
+  "private": true,
+  "description": "What bundle.mjs builds with, and React for projects that bring none. All MIT.",
+  "dependencies": {
+    "@tailwindcss/node": "4.3.3",
+    "@tailwindcss/oxide": "4.3.3",
+    "esbuild": "0.28.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.3"
+  }
+}

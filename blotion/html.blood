@@ -81,6 +81,9 @@ fn Tree.read(src: str, w: f64, h: f64) -> Tree {
         let (tag, attrs) = read_tag(if shut { "${inner[0..inner.len() - 1]}" } else { inner })
         if tag == "style" || tag == "svg" {
             let end = src.find_from("</$tag>", i) catch { _ => b.len() }
+            // A drawing may hold others.
+            if tag == "svg" { let at = src.find_from("<svg", next) catch { _ => b.len() }; while at < end && end < b.len() { end = src.find_from("</svg>", end + 6) catch { _ => b.len() }; at = src.find_from("<svg", at + 4) catch { _ => b.len() } } }
+            if tag == "svg" && shut { t.add(top, tag, attrs, rules); i = next; continue }
             if tag == "style" { read_rules("${src[next..std.num.max(next, end)]}", mut rules) }
             else {
                 let stop = std.num.min(end + 6, b.len())

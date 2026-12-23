@@ -3,23 +3,30 @@ namespace blotion
 // Lays a tree out: blocks under each other, words into lines, flex and grid containers, and what's placed absolutely.
 
 /// Fonts by family name, and everything drawn once and used again. Keep one for the whole video.
-pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, spots: Map<str, (f64, f64, f64)>, pub root: str }
-struct Family { name: str, slot: u64, weight: f64, slant: bool, color: bool }
+pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, spots: Map<str, (f64, f64, f64)>, lotties: Map<str, Lottie>, pub root: str
+    /// Seconds spent laying pages out and painting them, counted when `clocked` is on.
+    pub clocked: bool, pub took: [f64; 2], fleeting: bool
+}
+struct Family { name: str, slot: u64, weight: f64, slant: bool, color: bool, path: str }
 
-pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), root: "" } }
+pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), lotties: Map.new(), root: "", clocked: false, took: [0.0, 0.0], fleeting: false } }
 
 /// The widths, words and shapes kept so far go once there are too many, as when a size changes on every frame.
 fn Web.tidy(mut w: Web) {
     if w.stamps.len() > 3000 { w.stamps.clear() }
     if w.widths.len() > 60000 { w.widths.clear() }
     if w.paints.len() > 200 { w.paints.clear() }
+    // Pictures a script made for one frame (`px-…`) aren't needed again.
+    if w.fleeting { let keep: Vec<str> = [k.clone() for k in w.pics.keys_view() if k.contains("/px-")]; for k in keep { let _ = w.pics.remove(k) }; w.fleeting = false }
 }
 
 /// Names a font file. `weight` of 0 means the file holds a range of weights.
 pub fn Web.font(mut w: Web, family: str, path: str, weight: f64) needs { Native } fails { Refused } {
     let slot = w.type.font(path)?
-    w.fonts.push(Family { name: family.clone(), slot, weight, slant: path.contains("Italic") || path.contains("Oblique"), color: Native.in_color(w.type.faces[slot]) != 0 })
+    w.fonts.push(Family { name: family.clone(), slot, weight, slant: path.contains("Italic") || path.contains("Oblique"), color: Native.in_color(w.type.faces[slot]) != 0, path: path.clone() })
 }
+/// The same for a file whose name doesn't say whether it slants.
+pub fn Web.font_styled(mut w: Web, family: str, path: str, weight: f64, italic: bool) needs { Native } fails { Refused } { w.font(family, path, weight)?; let n = w.fonts.len() - 1; w.fonts[n].slant = italic }
 
 /// The font for a style and a character: the first family that has it, in the nearest weight, then any font at all.
 fn Web.pick(w: Web, s: Style, c: u32) -> Font needs { Native } {
@@ -152,7 +159,7 @@ fn Style.clamp_y(s: Style, v: f64, whole: f64, across: f64) -> f64 {
     std.num.max(o, std.num.max(s.outer(s.min_h, whole, fr), fr))
 }
 
-fn Node.is_media(n: Node) -> bool { n.tag == "img" || n.tag == "Img" || n.tag == "video" || n.tag == "Video" || n.tag == "OffthreadVideo" || n.tag == "svg" }
+fn Node.is_media(n: Node) -> bool { n.tag == "img" || n.tag == "Img" || n.tag == "video" || n.tag == "Video" || n.tag == "OffthreadVideo" || n.tag == "svg" || n.tag == "blot-lottie" }
 fn Node.is_inline(n: Node) -> bool { n.tag == "#text" || n.tag == "br" || n.style.show == Show.Inline || n.style.show == Show.InlineBlock }
 fn Node.is_out(n: Node) -> bool { n.style.stand == Stand.Absolute || n.style.stand == Stand.Fixed }
 /// Whether what's placed absolutely inside it is placed against it.
@@ -162,7 +169,7 @@ fn Node.holds(n: Node) -> bool { n.tag == "#root" || n.style.stand != Stand.Stat
 fn Web.path_of(w: Web, src: str) -> str { if src.starts_with("/") || w.root == "" { src.clone() } else { "${w.root}/$src" } }
 
 fn Web.load(mut w: Web, src: str) -> (f64, f64) needs { Native, std.sys.Fs } fails { Refused } {
-    if w.pics.get_view(src) is .None { let at = w.path_of(src); let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(src.clone(), p) }
+    if w.pics.get_view(src) is .None { let at = w.path_of(src); let p = Pic.load(at) catch { _ => Pic.open(at)? }; w.pics.insert(src.clone(), p); if src.contains("/px-") { w.fleeting = true } }
     if w.pics.get_view(src) is .Some(p) { (p.w.to_f64(), p.h.to_f64()) } else { (0.0, 0.0) }
 }
 
@@ -175,6 +182,7 @@ fn Tree.natural(t: Tree, mut w: Web, mut f: Frame, i: u64) -> (f64, f64) needs {
         let v = css_split(n.attr("viewBox"), ' ')
         return if v.len() == 4 { (css_num(v[2], 300.0), css_num(v[3], 150.0)) } else { (300.0, 150.0) }
     }
+    if n.tag == "blot-lottie" { return (css_num(n.attr("width"), 300.0), css_num(n.attr("height"), 150.0)) }
     let src = n.attr("src")
     if src == "" { return (300.0, 150.0) }
     if n.tag == "img" || n.tag == "Img" { return w.load(src)? }

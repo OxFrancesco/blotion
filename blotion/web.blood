@@ -98,6 +98,7 @@ pub fn Frame.html(mut f: Frame, mut w: Web, src: str) needs { Native, std.sys.Fs
 /// The same in a box of the frame. Percentages, `vw` and `vh` count from the box.
 pub fn Frame.html_in(mut f: Frame, mut w: Web, src: str, to: Place) needs { Native, std.sys.Fs } fails { Refused } {
     w.tidy()
+    if w.clocked { let a = Native.clock(); let t = Tree.read(src, to.w, to.h); t.lay(mut w, mut f, 0, to.w, to.h, to.w, to.h)?; let b = Native.clock(); t.paint(mut w, mut f, 0, to.x, to.y, Brush {})?; w.took[0] += b - a; w.took[1] += Native.clock() - b; return }
     let t = Tree.read(src, to.w, to.h)
     t.lay(mut w, mut f, 0, to.w, to.h, to.w, to.h)?
     t.paint(mut w, mut f, 0, to.x, to.y, Brush {})?
@@ -733,6 +734,7 @@ fn clip_path(s: str, w: f64, h: f64, k: Units) -> Option<Path> {
 
 /// Everything inside an element: pictures and words, then children, those with a place of their own last.
 fn Tree.paint_kids(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    if t.nodes[i].tag.starts_with("blot-") && t.paint_part(mut w, mut f, i, x, y, b)? { return }
     if t.nodes[i].is_media() { t.paint_media(mut w, mut f, i, x, y, b)?; return }
     let late: Vec<u64> = []
     for c in t.nodes[i].kids {

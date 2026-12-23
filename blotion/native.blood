@@ -33,6 +33,7 @@ pub extern service Native {
     fn leave(code: i32) = "blot_leave"
     fn gather() -> i32 = "blot_gather"
     fn cores() -> u32 = "blot_cores"
+    fn clock() -> f64 = "blot_clock"
     fn me() -> i64 = "blot_me"
     fn workdir(near: [u8], mut out: [u8]) -> i64 = "blot_workdir"
     fn unlink(path: [u8]) = "blot_unlink"

@@ -2,3 +2,7 @@ pkg/
 .blood/
 out/
 *-bin
+react/quickjs/
+react/tools/node_modules/
+react/tools/fonts.json
+node_modules/

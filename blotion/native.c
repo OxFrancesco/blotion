@@ -12,6 +12,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <libavcodec/avcodec.h>
@@ -948,6 +949,7 @@ int32_t blot_gather(void) {
 
 uint32_t blot_cores(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? n : 1; }
 int64_t blot_me(void) { return getpid(); }
+double blot_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
 // A new directory for the parts, next to the output so nothing big lands in memory.
 int64_t blot_workdir(const uint8_t *near, size_t n, uint8_t *out, size_t cap) {

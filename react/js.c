@@ -1,0 +1,370 @@
+// Runs a project's JavaScript in QuickJS-ng, inside this process. The page, React and Remotion's API are JavaScript in js/;
+// this file holds the engine and the few things a script can't do alone: files, programs, fonts, sound, and asking Blood to lay out a page.
+//
+// The engine has a stack of its own. When a script needs the size of an element it stops half-way, Blood lays the page out, and it goes on.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+
+#include "quickjs/quickjs.h"
+
+#define STACK (64u << 20)
+
+extern char **environ;
+int rjs_gl_init(JSContext *ctx, JSValue native);
+
+static JSRuntime *rt;
+static JSContext *cx;
+static ucontext_t outside, inside;
+static int status;                       // 0 done, 1 asks, -1 failed
+static char *name_in, *arg_in;           // the call that waits
+static size_t arg_len;
+static char *out; static size_t out_len; // what the last call gave, or what it asks
+static char *answer; static size_t answer_len;
+
+static void set_out(const char *s, size_t n) { free(out); out = malloc(n + 1); memcpy(out, s, n); out[n] = 0; out_len = n; }
+static char *dup_n(const uint8_t *s, size_t n) { char *t = malloc(n + 1); memcpy(t, s, n); t[n] = 0; return t; }
+
+static void keep_error(void) {
+  JSValue e = JS_GetException(cx);
+  const char *m = JS_ToCString(cx, e);
+  JSValue st = JS_IsObject(e) ? JS_GetPropertyStr(cx, e, "stack") : JS_UNDEFINED;
+  const char *s = JS_IsUndefined(st) ? NULL : JS_ToCString(cx, st);
+  size_t n = (m ? strlen(m) : 0) + (s ? strlen(s) : 0) + 16;
+  char *b = malloc(n);
+  snprintf(b, n, "%s%s%s", m ? m : "unknown error", s && *s ? "\n" : "", s ? s : "");
+  set_out(b, strlen(b)); free(b);
+  if (m) JS_FreeCString(cx, m);
+  if (s) JS_FreeCString(cx, s);
+  JS_FreeValue(cx, st); JS_FreeValue(cx, e);
+}
+
+// Promises that are ready. -1 when one threw.
+static int run_jobs(void) {
+  JSContext *c; int r;
+  while ((r = JS_ExecutePendingJob(rt, &c)) > 0) {}
+  return r;
+}
+
+#define ARG_STR(v, i) const char *v = JS_ToCString(ctx, argv[i]); if (!v) return JS_EXCEPTION
+#define FN(name) static JSValue name(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+
+static uint8_t *slurp(const char *p, size_t *n) {
+  FILE *f = fopen(p, "rb");
+  struct stat s;
+  if (!f) return NULL;
+  if (fstat(fileno(f), &s) || !S_ISREG(s.st_mode)) { fclose(f); errno = EISDIR; return NULL; }
+  uint8_t *b = malloc(s.st_size + 1);
+  *n = fread(b, 1, s.st_size, f); b[*n] = 0; fclose(f);
+  return b;
+}
+static void *free_ab(JSRuntime *r, void *o, void *p, size_t n) { if (n) return realloc(p, n); free(p); return NULL; }
+
+FN(js_read_text) { ARG_STR(p, 0); size_t n; uint8_t *b = slurp(p, &n); JSValue v = b ? JS_NewStringLen(ctx, (char *)b, n) : JS_NULL; free(b); JS_FreeCString(ctx, p); return v; }
+FN(js_read_bytes) { ARG_STR(p, 0); size_t n; uint8_t *b = slurp(p, &n); JS_FreeCString(ctx, p); return b ? JS_NewArrayBuffer(ctx, b, n, 0, free_ab, NULL, false) : JS_NULL; }
+FN(js_exists) { ARG_STR(p, 0); struct stat s; int r = stat(p, &s); JS_FreeCString(ctx, p); return JS_NewInt32(ctx, r ? 0 : S_ISDIR(s.st_mode) ? 2 : 1); }
+
+static const uint8_t *bytes_of(JSContext *ctx, JSValueConst v, size_t *n) {
+  size_t off, len, el, whole;
+  JSValue ab = JS_GetTypedArrayBuffer(ctx, v, &off, &len, &el);
+  if (JS_IsException(ab)) { JS_FreeValue(ctx, JS_GetException(ctx)); return JS_GetArrayBuffer(ctx, n, v); }
+  uint8_t *p = JS_GetArrayBuffer(ctx, &whole, ab);
+  JS_FreeValue(ctx, ab);
+  *n = len;
+  return p ? p + off : NULL;
+}
+
+// Writes to a new name first, so another worker never reads half a file.
+FN(js_write_bytes) {
+  ARG_STR(p, 0);
+  size_t n; const uint8_t *b = bytes_of(ctx, argv[1], &n);
+  char t[4096]; snprintf(t, sizeof t, "%s.%d", p, getpid());
+  FILE *f = b ? fopen(t, "wb") : NULL;
+  int ok = f && fwrite(b, 1, n, f) == n;
+  if (f && fclose(f)) ok = 0;
+  ok = ok && !rename(t, p);
+  JS_FreeCString(ctx, p);
+  return JS_NewBool(ctx, ok);
+}
+
+// Runs a program with a list of arguments, no shell, and gives back what it prints. Null when it fails.
+FN(js_run) {
+  int64_t n = 0;
+  JSValue l = JS_GetPropertyStr(ctx, argv[0], "length"); JS_ToInt64(ctx, &n, l); JS_FreeValue(ctx, l);
+  if (n < 1 || n > 60) return JS_NULL;
+  char *a[64] = {0};
+  for (int i = 0; i < n; i++) { JSValue v = JS_GetPropertyUint32(ctx, argv[0], i); const char *s = JS_ToCString(ctx, v); a[i] = strdup(s ? s : ""); if (s) JS_FreeCString(ctx, s); JS_FreeValue(ctx, v); }
+  int fd[2]; pid_t pid; int st = 1; char *b = NULL; size_t len = 0, cap = 0;
+  if (!pipe2(fd, O_CLOEXEC)) {
+    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    int bad = posix_spawnp(&pid, a[0], &fa, NULL, a, environ);
+    posix_spawn_file_actions_destroy(&fa); close(fd[1]);
+    if (!bad) {
+      for (;;) { if (len + 65536 > cap) b = realloc(b, cap = cap * 2 + 65536); ssize_t r = read(fd[0], b + len, 65536); if (r < 0 && errno == EINTR) continue; if (r <= 0) break; len += r; }
+      while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    }
+    close(fd[0]);
+  }
+  for (int i = 0; i < n; i++) free(a[i]);
+  JSValue v = st == 0 ? JS_NewStringLen(ctx, b ? b : "", len) : JS_NULL;
+  free(b);
+  return v;
+}
+
+// Straight RGBA as a QOI file (https://qoiformat.org, a public domain format). `flip` when the first row is the lowest, as OpenGL has it.
+FN(js_write_qoi) {
+  ARG_STR(p, 0);
+  size_t n; const uint8_t *px = bytes_of(ctx, argv[1], &n); int32_t w, h;
+  JS_ToInt32(ctx, &w, argv[2]); JS_ToInt32(ctx, &h, argv[3]); int flip = JS_ToBool(ctx, argv[4]);
+  if (!px || w < 1 || h < 1 || (size_t)w * h * 4 > n) { JS_FreeCString(ctx, p); return JS_ThrowRangeError(ctx, "not enough pixels"); }
+  int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip);
+  int r = rjs_write_qoi(p, px, w, h, flip);
+  JS_FreeCString(ctx, p);
+  return JS_NewBool(ctx, r == 0);
+}
+int rjs_write_qoi(const char *p, const uint8_t *px, int w, int h, int flip) {
+  uint8_t *b = malloc((size_t)w * h * 5 + 22), *o = b; uint32_t seen[64] = {0}, last = 0xff000000u; int run = 0;
+  memcpy(o, "qoif", 4); o += 4;
+  for (int i = 0; i < 4; i++) *o++ = w >> (24 - i * 8);
+  for (int i = 0; i < 4; i++) *o++ = h >> (24 - i * 8);
+  *o++ = 4; *o++ = 0;
+  for (int y = 0; y < h; y++) {
+    const uint8_t *s = px + (size_t)(flip ? h - 1 - y : y) * w * 4;
+    for (int x = 0; x < w; x++, s += 4) {
+      uint32_t c; memcpy(&c, s, 4);
+      if (c == last) { if (++run == 62) { *o++ = 0xc0 | 61; run = 0; } continue; }
+      if (run) { *o++ = 0xc0 | (run - 1); run = 0; }
+      unsigned k = (s[0] * 3 + s[1] * 5 + s[2] * 7 + s[3] * 11) & 63;
+      const uint8_t *q = (const uint8_t *)&last;
+      if (seen[k] == c) *o++ = k;
+      else {
+        seen[k] = c;
+        if (s[3] == q[3]) {
+          int8_t r = s[0] - q[0], g = s[1] - q[1], u = s[2] - q[2], rg = r - g, bg = u - g;
+          if (r > -3 && r < 2 && g > -3 && g < 2 && u > -3 && u < 2) *o++ = 0x40 | (r + 2) << 4 | (g + 2) << 2 | (u + 2);
+          else if (rg > -9 && rg < 8 && g > -33 && g < 32 && bg > -9 && bg < 8) { *o++ = 0x80 | (g + 32); *o++ = (rg + 8) << 4 | (bg + 8); }
+          else { *o++ = 0xfe; *o++ = s[0]; *o++ = s[1]; *o++ = s[2]; }
+        } else { *o++ = 0xff; memcpy(o, s, 4); o += 4; }
+      }
+      last = c;
+    }
+  }
+  if (run) *o++ = 0xc0 | (run - 1);
+  memcpy(o, "\0\0\0\0\0\0\0\1", 8); o += 8;
+  FILE *f = fopen(p, "wb");
+  int ok = f && fwrite(b, 1, o - b, f) == (size_t)(o - b);
+  if (f && fclose(f)) ok = 0;
+  free(b);
+  return ok ? 0 : -1;
+}
+
+FN(js_log) { ARG_STR(s, 0); fprintf(stderr, "%s\n", s); JS_FreeCString(ctx, s); return JS_UNDEFINED; }
+FN(js_now) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return JS_NewFloat64(ctx, t.tv_sec * 1e3 + t.tv_nsec / 1e6); }
+FN(js_jobs) { return JS_NewInt32(ctx, run_jobs()); }
+FN(js_eval) {
+  size_t n; const char *s = JS_ToCStringLen(ctx, &n, argv[0]);
+  if (!s) return JS_EXCEPTION;
+  const char *f = JS_ToCString(ctx, argv[1]);
+  JSValue v = JS_Eval(ctx, s, n, f ? f : "script", JS_EVAL_TYPE_GLOBAL);
+  JS_FreeCString(ctx, s); if (f) JS_FreeCString(ctx, f);
+  return v;
+}
+
+// Stops the script and hands a question to Blood.
+FN(js_ask) {
+  size_t n; const char *s = JS_ToCStringLen(ctx, &n, argv[0]);
+  if (!s) return JS_EXCEPTION;
+  set_out(s, n); JS_FreeCString(ctx, s);
+  status = 1;
+  swapcontext(&inside, &outside);
+  return JS_NewStringLen(ctx, answer ? answer : "", answer_len);
+}
+
+// ---- fonts and files, through the same code that draws them
+
+int64_t blot_font_open(const uint8_t *path, size_t n);
+int32_t blot_font_box(int64_t h, double size, double weight, double *out, size_t n);
+int64_t blot_shape(int64_t h, double size, double weight, double tracking, const uint8_t *text, size_t n, double *out, size_t cap);
+int64_t blot_audio_open(const uint8_t *path, size_t n, const uint8_t *filter, size_t fn, double from, double len, int32_t rate);
+uint64_t blot_audio_len(int64_t h);
+void blot_audio_take(int64_t h, float *out, size_t n);
+uint64_t blot_why(uint8_t *out, size_t n);
+int32_t blot_covers(int64_t h, uint32_t c);
+
+static JSValue fail_native(JSContext *ctx) { char b[513]; b[blot_why((uint8_t *)b, 512)] = 0; return JS_ThrowInternalError(ctx, "%s", b); }
+
+FN(js_font) { ARG_STR(p, 0); int64_t h = blot_font_open((const uint8_t *)p, strlen(p)); JS_FreeCString(ctx, p); return h < 0 ? fail_native(ctx) : JS_NewInt64(ctx, h); }
+FN(js_covers) { int64_t h; uint32_t c; JS_ToInt64(ctx, &h, argv[0]); JS_ToUint32(ctx, &c, argv[1]); return JS_NewBool(ctx, blot_covers(h, c) != 0); }
+FN(js_font_box) {
+  int64_t h; double s, w, o[8] = {0};
+  JS_ToInt64(ctx, &h, argv[0]); JS_ToFloat64(ctx, &s, argv[1]); JS_ToFloat64(ctx, &w, argv[2]);
+  if (blot_font_box(h, s, w, o, 8) < 0) return fail_native(ctx);
+  JSValue a = JS_NewArray(ctx);
+  for (int i = 0; i < 8; i++) JS_SetPropertyUint32(ctx, a, i, JS_NewFloat64(ctx, o[i]));
+  return a;
+}
+// How wide a text is: font, size, weight, letter spacing, text.
+FN(js_text_width) {
+  int64_t h; double s, w, t; size_t n;
+  JS_ToInt64(ctx, &h, argv[0]); JS_ToFloat64(ctx, &s, argv[1]); JS_ToFloat64(ctx, &w, argv[2]); JS_ToFloat64(ctx, &t, argv[3]);
+  const char *x = JS_ToCStringLen(ctx, &n, argv[4]);
+  if (!x) return JS_EXCEPTION;
+  size_t cap = (n + 4) * 8; double *o = calloc(cap, sizeof *o);
+  int64_t r = blot_shape(h, s, w, t, (const uint8_t *)x, n, o, cap);
+  double wide = r < 0 ? 0 : o[cap - 1];
+  JS_FreeCString(ctx, x); free(o);
+  return r < 0 ? fail_native(ctx) : JS_NewFloat64(ctx, wide);
+}
+// A sound as stereo floats at 48000 a second.
+FN(js_sound) {
+  ARG_STR(p, 0);
+  int32_t rate = 48000; if (argc > 1) JS_ToInt32(ctx, &rate, argv[1]);
+  int64_t h = blot_audio_open((const uint8_t *)p, strlen(p), (const uint8_t *)"", 0, 0, 0, rate);
+  JS_FreeCString(ctx, p);
+  if (h < 0) return fail_native(ctx);
+  size_t n = blot_audio_len(h); float *b = malloc(n * 4 + 4);
+  blot_audio_take(h, b, n);
+  return JS_NewArrayBuffer(ctx, (uint8_t *)b, n * 4, 0, free_ab, NULL, false);
+}
+// What's in a media file, without decoding it.
+FN(js_probe) {
+  ARG_STR(p, 0);
+  AVFormatContext *f = NULL;
+  int e = avformat_open_input(&f, p, NULL, NULL);
+  JS_FreeCString(ctx, p);
+  if (e < 0 || avformat_find_stream_info(f, NULL) < 0) { avformat_close_input(&f); return JS_NULL; }
+  JSValue o = JS_NewObject(ctx);
+  int v = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0), a = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+  double d = f->duration > 0 ? f->duration / (double)AV_TIME_BASE : 0;
+  if (v >= 0) {
+    AVStream *s = f->streams[v];
+    JS_SetPropertyStr(ctx, o, "width", JS_NewInt32(ctx, s->codecpar->width)); JS_SetPropertyStr(ctx, o, "height", JS_NewInt32(ctx, s->codecpar->height));
+    JS_SetPropertyStr(ctx, o, "fps", JS_NewFloat64(ctx, av_q2d(s->avg_frame_rate)));
+    JS_SetPropertyStr(ctx, o, "codec", JS_NewString(ctx, avcodec_get_name(s->codecpar->codec_id)));
+    if (s->duration > 0) JS_SetPropertyStr(ctx, o, "videoDuration", JS_NewFloat64(ctx, s->duration * av_q2d(s->time_base)));
+  }
+  if (a >= 0) { AVStream *s = f->streams[a]; JS_SetPropertyStr(ctx, o, "sampleRate", JS_NewInt32(ctx, s->codecpar->sample_rate)); JS_SetPropertyStr(ctx, o, "channels", JS_NewInt32(ctx, s->codecpar->ch_layout.nb_channels)); if (s->duration > 0) JS_SetPropertyStr(ctx, o, "audioDuration", JS_NewFloat64(ctx, s->duration * av_q2d(s->time_base))); }
+  JS_SetPropertyStr(ctx, o, "duration", JS_NewFloat64(ctx, d));
+  JS_SetPropertyStr(ctx, o, "hasVideo", JS_NewBool(ctx, v >= 0)); JS_SetPropertyStr(ctx, o, "hasAudio", JS_NewBool(ctx, a >= 0));
+  avformat_close_input(&f);
+  return o;
+}
+
+static int start(void) {
+  rt = JS_NewRuntime();
+  JS_SetMaxStackSize(rt, STACK - (1u << 20));
+  JS_SetGCThreshold(rt, 64u << 20);
+  cx = JS_NewContext(rt);
+  JSValue g = JS_GetGlobalObject(cx), n = JS_NewObject(cx);
+  static const struct { const char *n; JSCFunction *f; int a; } all[] = {
+    {"readText", js_read_text, 1}, {"readBytes", js_read_bytes, 1}, {"writeBytes", js_write_bytes, 2}, {"exists", js_exists, 1}, {"writeQoi", js_write_qoi, 5}, {"run", js_run, 1}, {"log", js_log, 1}, {"now", js_now, 0},
+    {"jobs", js_jobs, 0}, {"evalScript", js_eval, 2}, {"ask", js_ask, 1}, {"font", js_font, 1}, {"covers", js_covers, 2}, {"fontBox", js_font_box, 3}, {"textWidth", js_text_width, 5}, {"sound", js_sound, 2}, {"probe", js_probe, 1}};
+  for (size_t i = 0; i < sizeof all / sizeof *all; i++) JS_SetPropertyStr(cx, n, all[i].n, JS_NewCFunction(cx, all[i].f, all[i].n, all[i].a));
+  rjs_gl_init(cx, n);
+  JS_SetPropertyStr(cx, g, "__native", n);
+  JS_FreeValue(cx, g);
+  return 0;
+}
+
+// Answers calls one after another, for as long as the program runs. A call named "load" runs a script file, and "eval" a script.
+static void loop(void) {
+  start();
+  for (;;) {
+    JS_UpdateStackTop(rt);
+    JSValue r;
+    if (!strcmp(name_in, "load")) {
+      size_t n; uint8_t *b = slurp(arg_in, &n);
+      if (!b) { char m[600]; snprintf(m, sizeof m, "cannot read %.500s", arg_in); set_out(m, strlen(m)); status = -1; swapcontext(&inside, &outside); continue; }
+      r = JS_Eval(cx, (char *)b, n, arg_in, JS_EVAL_TYPE_GLOBAL);
+      free(b);
+    } else if (!strcmp(name_in, "eval")) r = JS_Eval(cx, arg_in, arg_len, "blotion", JS_EVAL_TYPE_GLOBAL);
+    else {
+      JSValue g = JS_GetGlobalObject(cx), o = JS_GetPropertyStr(cx, g, "__blot"), f = JS_GetPropertyStr(cx, o, name_in), a = JS_NewStringLen(cx, arg_in, arg_len);
+      r = JS_Call(cx, f, o, 1, &a);
+      JS_FreeValue(cx, a); JS_FreeValue(cx, f); JS_FreeValue(cx, o); JS_FreeValue(cx, g);
+    }
+    if (JS_IsException(r)) { keep_error(); status = -1; }
+    else {
+      size_t n; const char *s = JS_IsUndefined(r) ? NULL : JS_ToCStringLen(cx, &n, r);
+      set_out(s ? s : "", s ? n : 0); if (s) JS_FreeCString(cx, s);
+      status = 0;
+    }
+    JS_FreeValue(cx, r);
+    swapcontext(&inside, &outside);
+  }
+}
+
+// 0 when it's done, 1 when the script asks something first, -1 when it failed. `rjs_take` has the words either way.
+int32_t rjs_call(const uint8_t *name, size_t n, const uint8_t *arg, size_t an) {
+  static int up;
+  free(name_in); free(arg_in);
+  name_in = dup_n(name, n); arg_in = dup_n(arg, an); arg_len = an;
+  if (!up) {
+    up = 1;
+    void *s = mmap(NULL, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (s == MAP_FAILED) return -1;
+    getcontext(&inside);
+    inside.uc_stack.ss_sp = s; inside.uc_stack.ss_size = STACK; inside.uc_link = NULL;
+    makecontext(&inside, loop, 0);
+  }
+  swapcontext(&outside, &inside);
+  return status;
+}
+int32_t rjs_answer(const uint8_t *s, size_t n) { free(answer); answer = dup_n(s, n); answer_len = n; swapcontext(&outside, &inside); return status; }
+uint64_t rjs_size(void) { return out_len; }
+void rjs_take(uint8_t *o, size_t n) { memcpy(o, out, n < out_len ? n : out_len); }
+
+// ---- the drawn-up frames, shared by all workers: each writes to a file of its own, and a table says where a frame is
+
+struct slot { int32_t who; int64_t at, len; };
+static struct slot *table; static uint64_t slots; static int files[256]; static int own = -1; static int64_t end_at;
+
+int32_t rjs_store_open(const uint8_t *dir, size_t n, uint32_t workers, uint64_t frames) {
+  if (workers > 256) return -1;
+  slots = frames;
+  table = mmap(NULL, (frames + 1) * sizeof *table, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (table == MAP_FAILED) return -1;
+  for (uint64_t i = 0; i < frames; i++) table[i].who = -1;
+  // Files without a name: they go when the last worker ends.
+  char *d = dup_n(dir, n);
+  for (uint32_t i = 0; i < workers; i++) if ((files[i] = open(d, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600)) < 0) {
+    char t[4200]; snprintf(t, sizeof t, "%s/.frames.XXXXXX", d);
+    if ((files[i] = mkostemp(t, O_CLOEXEC)) < 0) { free(d); return -1; }
+    unlink(t);
+  }
+  free(d);
+  return 0;
+}
+void rjs_store_own(uint32_t who) { own = who; end_at = lseek(files[who], 0, SEEK_END); }
+int32_t rjs_store_put(uint64_t i, const uint8_t *s, size_t n) {
+  static uint8_t *last; static size_t last_n; static int64_t last_at;
+  if (i >= slots || own < 0) return -1;
+  if (last && last_n == n && !memcmp(last, s, n)) { table[i] = (struct slot){own, last_at, n}; return 0; }
+  for (size_t k = 0; k < n;) { ssize_t r = pwrite(files[own], s + k, n - k, end_at + k); if (r < 0 && errno == EINTR) continue; if (r <= 0) return -1; k += r; }
+  free(last); last = (uint8_t *)dup_n(s, n); last_n = n; last_at = end_at;
+  table[i] = (struct slot){own, end_at, n};
+  end_at += n;
+  return 0;
+}
+int64_t rjs_store_len(uint64_t i) { return i < slots && table[i].who >= 0 ? table[i].len : -1; }
+int32_t rjs_store_get(uint64_t i, uint8_t *o, size_t n) {
+  if (i >= slots || table[i].who < 0) return -1;
+  for (size_t k = 0; k < n;) { ssize_t r = pread(files[table[i].who], o + k, n - k, table[i].at + k); if (r < 0 && errno == EINTR) continue; if (r <= 0) return -1; k += r; }
+  return 0;
+}

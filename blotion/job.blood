@@ -48,6 +48,18 @@ pub fn Cli.start(move c: Cli, move v: Video) -> Job needs { Native, std.sys.Stdi
     Job { video: move v, cli: move c, mode: move mode, n: first, first, last, going: false, keys: [], cues: [], sounds: [], plan: [], turn: 0, shared: 0, enc: 0, dir: "", small: [], desk: Desk { asked: .None, sound: [], ready: false } }
 }
 
+/// The numbers of the frames that will be asked for, so a program can get them ready first. All of them for a preview, none for `info`.
+pub fn Job.wanted(j: Job) -> Vec<u64> {
+    let o: Vec<u64> = []
+    if j.mode is .Done { return o }
+    if j.mode is .Still { o.push(j.cli.at); return o }
+    let n = j.first
+    while n < j.last { o.push(n); n += if j.mode is .Studio { 1 } else { j.cli.every } }
+    o
+}
+/// How many workers to use for that, as `--concurrency` says.
+pub fn Job.hands(j: Job) -> u64 needs { Native } { if j.cli.jobs > 0 { j.cli.jobs } else { Native.cores().to_u64() } }
+
 /// The frame to draw on. See-through when the output keeps transparency.
 pub fn Job.frame(j: Job) -> Frame {
     let glass = j.cli.clear || j.cli.pixels.starts_with("yuva")
