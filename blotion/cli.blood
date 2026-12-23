@@ -54,6 +54,8 @@ pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
     if c.verb == "still" { if a.len() < 3 { fail Refused { why: HELP } }; c.at = number(a[1], "still")?; c.out = a[2].clone(); i = 3 }
     else if c.verb == "render" || c.verb == "sequence" { if a.len() < 2 { fail Refused { why: HELP } }; c.out = a[1].clone(); i = 2 }
     else if c.verb != "info" && c.verb != "studio" { fail Refused { why: HELP } }
+    // The preview's key comes this way, because other accounts can read a program's arguments.
+    c.key = std.sys.Env.var("BLOTION_KEY") ?? ""
     while i < a.len() {
         let raw = a[i].clone()
         let k = raw.clone()
@@ -91,7 +93,6 @@ pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
         else if k == "--quality" || k == "--jpeg-quality" { c.quality = number(v, k)? }
         else if k == "--image-format" { c.kind = v.clone() }
         else if k == "--port" { c.port = number(v, k)? }
-        else if k == "--key" { c.key = v.clone() }
         else if k == "--width" { c.w = number(v, k)? }
         else if k == "--height" { c.h = number(v, k)? }
         else if k == "--fps" { c.fps = number(v, k)? }

@@ -58,10 +58,10 @@ case $verb in
     pid=; trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null' EXIT; trap 'exit 0' INT TERM
     # The same key after every rebuild, so the open page finds its way back.
     key=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
-    "$bin" studio --key "$key" "$@" & pid=$!; seen=$(stamp)
+    BLOTION_KEY=$key "$bin" studio "$@" & pid=$!; seen=$(stamp)
     while sleep 0.5; do
       now=$(stamp); [ "$now" != "$seen" ] || continue
-      seen=$now; if build; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; "$bin" studio --key "$key" "$@" & pid=$!; fi
+      seen=$now; if build; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; BLOTION_KEY=$key "$bin" studio "$@" & pid=$!; fi
     done ;;
   still|sequence|info) exec "$bin" "$verb" "$@" ;;
   *) die "unknown command $verb" ;;

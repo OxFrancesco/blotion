@@ -46,6 +46,8 @@ fn Frame.take_back(mut f: Frame, mut g: Frame) {
 
 fn Frame.keep(mut f: Frame, move g: Frame) {
     for i in 0..f.spare.len() { if f.spare[i].w == 2 { std.mem.swap(mut g, mut f.spare[i]); return } }
+    // Layers of changing sizes, as in a zoom, would pile up. The oldest one goes.
+    if f.spare.len() >= 24 { let _ = f.spare.remove(0) catch { _ => Frame.new(2, 2) } }
     f.spare.push(move g)
 }
 

@@ -358,13 +358,15 @@ int32_t blot_space(int32_t k) { space = k; return 0; }
 static enum AVColorSpace space_tag(int rgb) { return rgb ? AVCOL_SPC_RGB : space == 1 ? AVCOL_SPC_SMPTE170M : space == 2 ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709; }
 
 // Whether an encoder is there and starts, for hardware ones that need the right card.
-int32_t blot_enc_works(const uint8_t *name, size_t n, int32_t w, int32_t h) {
-  char *t = text_of(name, n);
+int32_t blot_enc_works(const uint8_t *name, size_t n, const uint8_t *pix, size_t pn, int32_t w, int32_t h) {
+  char *t = text_of(name, n), *pf = text_of(pix, pn);
+  enum AVPixelFormat fm = av_get_pix_fmt(pf);
+  free(pf);
   const AVCodec *k = avcodec_find_encoder_by_name(t);
   free(t);
   if (!k) return 0;
   AVCodecContext *c = avcodec_alloc_context3(k);
-  c->width = w; c->height = h; c->time_base = (AVRational){1, 30}; c->pix_fmt = AV_PIX_FMT_YUV420P;
+  c->width = w; c->height = h; c->time_base = (AVRational){1, 30}; c->pix_fmt = fm;
   int e = avcodec_open2(c, k, NULL);
   avcodec_free_context(&c);
   return e >= 0;
