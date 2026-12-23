@@ -54,4 +54,26 @@ const Mix = () => (
   </AbsoluteFill>
 );
 
-registerRoot(() => <Composition id="mix" component={Mix} width={1080} height={1920} fps={30} durationInFrames={600} />);
+// The same as ../../examples/titles.
+const Titles = () => {
+  const n = useCurrentFrame();
+  const card = Math.floor(n / 120);
+  const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.16, 1, 0.3, 1)};
+  const grow = interpolate(n % 120, [0, 40], [0, 1], clamp);
+  const rise = interpolate(n % 120, [10, 50], [200, 0], clamp);
+  return (
+    <AbsoluteFill style={{backgroundColor: '#111214'}}>
+      <div style={{position: 'absolute', left: 240, top: 640, width: 1440 * grow, height: 16, borderRadius: 8, backgroundColor: ['#dc1f3a', '#3a7bdc', '#e8b840'][card]}} />
+      <div style={{position: 'absolute', left: 200, top: 440, width: 1600, height: 196, overflow: 'hidden'}}>
+        <div style={{position: 'absolute', left: 40, fontFamily: 'Bold', fontSize: 150, lineHeight: '200px', letterSpacing: -3, whiteSpace: 'nowrap', color: '#eeeff1', transform: `translateY(${rise}px)`}}>{['Video from code', 'Drawn in Blood', 'On every core'][card]}</div>
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+registerRoot(() => (
+  <>
+    <Composition id="mix" component={Mix} width={1080} height={1920} fps={30} durationInFrames={600} />
+    <Composition id="titles" component={Titles} width={1920} height={1080} fps={60} durationInFrames={360} />
+  </>
+));
