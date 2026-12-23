@@ -202,7 +202,18 @@ fn Path.around_line(p: Path, width: f64, cap: str, join: str, miter: f64, fine: 
 }
 
 /// An SVG drawing in a box of the frame, sharp at any size.
-pub fn Frame.svg(mut f: Frame, mut w: Web, doc: str, to: Place) needs { Native, std.sys.Fs } fails { Refused } { w.tidy(); w.lay_svg(mut f, doc, to, Brush {}, Style.root())? }
+pub fn Frame.svg(mut f: Frame, mut w: Web, doc: str, to: Place) needs { Native, std.sys.Fs } fails { Refused } {
+    w.tidy()
+    if f.plan {
+        // As in `html_in`: the text says whether the picture changes.
+        let (mark, new) = w.glance(doc)
+        let was = f.mark
+        if new { w.lay_svg(mut f, doc, to, Brush {}, Style.root())?; f.mark = was }
+        let _ = f.noted(18, [(mark >> 32).to_f64(), (mark & 0xFFFF_FFFF).to_f64(), to.x, to.y, to.w, to.h])
+        return
+    }
+    w.lay_svg(mut f, doc, to, Brush {}, Style.root())?
+}
 
 fn Web.lay_svg(mut w: Web, mut f: Frame, doc: str, to: Place, brush: Brush, s: Style) needs { Native, std.sys.Fs } fails { Refused } {
     let d = Drawing.read(doc)

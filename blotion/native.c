@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -66,7 +67,7 @@ typedef struct {
   AVFrame *cur, *next;  // `cur` is on screen until `next` is due
   struct SwsContext *sws;
   AVFrame *conv;
-  int st, turn, alpha, have_cur, have_next, eof;
+  int st, turn, alpha, have_cur, have_next, eof, pic;
   int64_t start;
   double tb;
   AVFilterGraph *tone;  // HDR footage goes through here
@@ -246,7 +247,7 @@ static AVFrame *tone_map(Video *v, AVFrame *f) {
     char a[400];
     snprintf(a, sizeof a, "video_size=%dx%d:pix_fmt=%d:time_base=1/1000:pixel_aspect=1/1:colorspace=%d:range=%d", f->width, f->height, f->format, f->colorspace, f->color_range);
     v->tone = avfilter_graph_alloc();
-    v->tone->nb_threads = v->c->thread_count;
+    v->tone->nb_threads = v->c ? v->c->thread_count : 1;
     AVFilterInOut *in = avfilter_inout_alloc(), *out = avfilter_inout_alloc();
     if (avfilter_graph_create_filter(&v->in, avfilter_get_by_name("buffer"), "in", a, NULL, v->tone) < 0 || avfilter_graph_create_filter(&v->out, avfilter_get_by_name("buffersink"), "out", NULL, NULL, v->tone) < 0) goto bad;
     out->name = av_strdup("in"); out->filter_ctx = v->in; in->name = av_strdup("out"); in->filter_ctx = v->out;
@@ -290,16 +291,13 @@ static int32_t anim_frame(Video *v, double t, uint8_t *px, size_t n, uint8_t *al
   return 1;
 }
 
-// Copies the picture on screen at `t` seconds as planar 4:2:0, BT.709, limited range, plus its transparency when there's room for it.
-// Returns 1 for a new picture, 0 when it's the same one as last time and nothing was copied.
-int32_t blot_video_frame(int64_t h, double t, uint8_t *px, size_t n, uint8_t *al, size_t an) {
-  Video *v = P(h);
-  if (v->anim) return anim_frame(v, t, px, n, al, an);
+// Moves the decoder until `cur` is the picture on screen at `t` seconds. 1 when that's another one than before.
+static int video_reach(Video *v, double t) {
   const double slack = 1e-4;
   int fresh = 0;
   if (v->have_cur && t + slack < when(v, v->cur)) v->have_cur = v->have_next = 0, fresh = 2;
   else if (v->have_next && t > when(v, v->next) + 1.0) {
-    double k = blot_video_key(h, t);
+    double k = blot_video_key(H(v), t);
     if (k > when(v, v->next)) v->have_cur = v->have_next = 0, fresh = 2;
   } else if (!v->have_cur && !v->have_next && t > 0.5) fresh = 2;
   if (fresh == 2) {
@@ -317,9 +315,13 @@ int32_t blot_video_frame(int64_t h, double t, uint8_t *px, size_t n, uint8_t *al
     AVFrame *x = v->cur; v->cur = v->next; v->next = x;
     av_frame_unref(v->next); v->have_next = 0; fresh = 1;
   }
-  if (!fresh) return 0;
-  AVFrame *f = v->cur;
-  int w = v->c->width & ~1, g = v->c->height & ~1;
+  return fresh != 0;
+}
+
+// A decoded picture as planar 4:2:0, BT.709, limited range, plus its transparency when there's room for it.
+// `v` only needs its size, turn, transparency and converters here, not a decoder.
+static int32_t video_pixels(Video *v, AVFrame *f, int w, int g, uint8_t *px, size_t n, uint8_t *al, size_t an) {
+  w &= ~1; g &= ~1;
   if (n < (size_t)w * g * 3 / 2) FAIL("no room for the picture");
   int full = f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P;
   int rgb = (av_pix_fmt_desc_get(f->format)->flags & AV_PIX_FMT_FLAG_RGB) != 0;
@@ -348,6 +350,14 @@ int32_t blot_video_frame(int64_t h, double t, uint8_t *px, size_t n, uint8_t *al
   return 1;
 }
 
+// Copies the picture on screen at `t` seconds. Returns 1 for a new picture, 0 when it's the same one as last time and nothing was copied.
+int32_t blot_video_frame(int64_t h, double t, uint8_t *px, size_t n, uint8_t *al, size_t an) {
+  Video *v = P(h);
+  if (v->anim) return anim_frame(v, t, px, n, al, an);
+  int r = video_reach(v, t);
+  return r <= 0 ? r : video_pixels(v, v->cur, v->c->width, v->c->height, px, n, al, an);
+}
+
 void blot_video_close(int64_t h) { video_free(P(h)); }
 
 // ---------------------------------------------------------------- writing video
@@ -372,7 +382,7 @@ int32_t blot_enc_works(const uint8_t *name, size_t n, const uint8_t *pix, size_t
   return e >= 0;
 }
 
-typedef struct { AVCodecContext *c; AVFrame *f; AVPacket *p; struct SwsContext *sws; FILE *out; int w, h, alpha; } Enc;
+typedef struct { AVCodecContext *c; AVFrame *f; AVPacket *p; struct SwsContext *sws; FILE *out; int w, h, alpha; uint8_t *held; } Enc;
 
 static void put_nothing(void *o, uint8_t *d) { (void)o; (void)d; }
 
@@ -468,7 +478,7 @@ int32_t blot_enc_close(int64_t h) {
   avcodec_send_frame(e->c, NULL);
   int r = enc_flush(e);
   if (fclose(e->out)) { snprintf(why, sizeof why, "cannot finish the video: %s", strerror(errno)); r = -1; }
-  avcodec_free_context(&e->c); av_frame_free(&e->f); av_packet_free(&e->p); sws_freeContext(e->sws); free(e);
+  avcodec_free_context(&e->c); av_frame_free(&e->f); av_packet_free(&e->p); sws_freeContext(e->sws); free(e->held); free(e);
   return r;
 }
 
@@ -932,21 +942,197 @@ int64_t blot_shared(void) {
 }
 int64_t blot_add(int64_t h, uint32_t slot, int64_t by) { return slot < 512 ? __atomic_fetch_add((int64_t *)P(h) + slot, by, __ATOMIC_SEQ_CST) : -1; }
 
+static pid_t helper[1024]; static int helpers;
 // 0 in the child. A child dies with its parent.
 int64_t blot_fork(void) {
   fflush(NULL);
   pid_t me = getpid(), p = fork();
   if (p < 0) FAIL("no worker process: %s", strerror(errno));
   if (p == 0) { prctl(PR_SET_PDEATHSIG, SIGTERM); if (getppid() != me) _exit(1); }
+  else if (helpers < 1024) helper[helpers++] = p;
   return p;
 }
 void blot_leave(int32_t code) { fflush(NULL); _exit(code); }
+
+// ---------------------------------------------------------------- the line
+// Workers draw, one encoder takes their pictures in order, one reader decodes footage once for everybody.
+// An encoder keeps about twenty pictures, so one for each worker would hold most of the memory a render takes.
+
+enum { LANES = 8, SLOTS = 64, SHOWN = 16, PICS = 512, CLIPS = 512 };
+typedef struct { int32_t clip, pic; double at; } Shown;
+typedef struct { int32_t refs, w, h, format, cw, ch, turn, alpha, range, space, trc, prim; int64_t serial; } Shot;
+typedef struct {
+  int64_t from, to, draw, enc, read, seg; int32_t closed;
+  int64_t ready[SLOTS]; int32_t shows[SLOTS]; Shown shown[SLOTS][SHOWN]; Shot shot[PICS];
+} Lane;
+typedef struct {
+  pthread_mutex_t mu; pthread_cond_t cv[1 + 2 * LANES]; // for the workers, then each lane's encoder and reader
+  int32_t dead, lanes, slots, pics, reads; int64_t count, serial; size_t frame, pic, all;
+  Lane lane[LANES];
+} Line;
+static Line *line;
+static int lane_now = -1; static int64_t n_now = -1;
+static size_t page_up(size_t n) { return (n + 4095) & ~(size_t)4095; }
+static uint8_t *line_same(void) { return (uint8_t *)line + page_up(sizeof(Line)); }
+static uint8_t *line_slot(int l, int64_t n) { return line_same() + page_up(line->count + 1) + ((size_t)l * line->slots + n % line->slots) * line->frame; }
+static uint8_t *line_pic(int l, int k) { return line_same() + page_up(line->count + 1) + (size_t)line->lanes * line->slots * line->frame + ((size_t)l * line->pics + k) * line->pic; }
+// Waits a moment at `c`. Nobody is woken for nothing: a worker for each picture that can be drawn, the encoder for the one it needs.
+static int line_wait(int c) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  t.tv_nsec += 250000000; if (t.tv_nsec >= 1000000000) t.tv_nsec -= 1000000000, t.tv_sec++;
+  pthread_cond_timedwait(&line->cv[c], &line->mu, &t);
+  return line->dead;
+}
+#define LOCK pthread_mutex_lock(&line->mu)
+#define OPEN pthread_mutex_unlock(&line->mu)
+#define DRAWERS 0
+#define ENCODER(l) (1 + 2 * (l))
+#define READER(l) (2 + 2 * (l))
+#define TELL(c) pthread_cond_signal(&line->cv[c])
+#define WAIT_FOR(c, ok) while (!(ok)) if (line_wait(c)) { OPEN; FAIL("another worker stopped"); }
+
+// `frame` bytes for a drawn picture, `pic` for a decoded one, or 0 without footage. Memory is only taken once it's touched.
+int32_t blot_line_open(int32_t lanes, int32_t slots, int64_t count, int64_t frame, int32_t pics, int64_t pic) {
+  if (lanes < 1 || lanes > LANES || slots < 2 || slots > SLOTS || pics > PICS) FAIL("the line can't be that long");
+  frame = page_up(frame); pic = page_up(pic);
+  size_t all = page_up(sizeof(Line)) + page_up(count + 1) + (size_t)lanes * (slots * (size_t)frame + pics * (size_t)pic);
+  line = mmap(NULL, all, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (line == MAP_FAILED) { line = NULL; FAIL("no shared memory: %s", strerror(errno)); }
+  line->lanes = lanes; line->slots = slots; line->count = count; line->frame = frame; line->pics = pics; line->pic = pic; line->reads = pic > 0; line->all = all;
+  pthread_mutexattr_t m; pthread_mutexattr_init(&m); pthread_mutexattr_setpshared(&m, PTHREAD_PROCESS_SHARED); pthread_mutex_init(&line->mu, &m);
+  pthread_condattr_t c; pthread_condattr_init(&c); pthread_condattr_setpshared(&c, PTHREAD_PROCESS_SHARED); pthread_condattr_setclock(&c, CLOCK_MONOTONIC); for (int i = 0; i < 1 + 2 * LANES; i++) pthread_cond_init(&line->cv[i], &c);
+  return 0;
+}
+// Picture `n` looks just like the one before.
+void blot_line_same(int64_t n) { if (n >= 0 && n < line->count) line_same()[n] = 1; }
+
+// An encoder starts on a stretch.
+int32_t blot_line_begin(int32_t l, int64_t from, int64_t to) {
+  Lane *a = &line->lane[l];
+  LOCK; a->from = a->draw = a->enc = a->read = from; a->to = to; a->seg++; TELL(DRAWERS); TELL(READER(l)); OPEN;
+  return 0;
+}
+int32_t blot_line_close(int32_t l) { LOCK; line->lane[l].closed = 1; pthread_cond_broadcast(&line->cv[DRAWERS]); TELL(READER(l)); OPEN; return 0; }
+
+// A worker asks what to draw next, where the encoder will need it soonest. Below zero: -2 when all is drawn, -1 when something broke.
+int64_t blot_line_take(void) {
+  LOCK;
+  for (;;) {
+    int best = -1, open = 0; int64_t near = INT64_MAX;
+    for (int l = 0; l < line->lanes; l++) {
+      Lane *a = &line->lane[l];
+      while (a->draw < a->to && a->draw > a->from && line_same()[a->draw]) a->draw++;
+      if (!a->closed || a->draw < a->to) open = 1;
+      if (a->seg && a->draw < a->to && a->draw < a->enc + line->slots && (!line->reads || a->draw < a->read) && a->draw - a->enc < near) best = l, near = a->draw - a->enc;
+    }
+    if (best >= 0) { lane_now = best; n_now = line->lane[best].draw++; TELL(DRAWERS); OPEN; return n_now; }
+    if (!open) { pthread_cond_broadcast(&line->cv[DRAWERS]); OPEN; return -2; }
+    if (line_wait(DRAWERS)) { OPEN; FAIL("another worker stopped"); }
+  }
+}
+// The worker hands its picture over.
+int32_t blot_line_give(const uint8_t *px, size_t n) {
+  if (n > line->frame) FAIL("the picture is too large");
+  memcpy(line_slot(lane_now, n_now), px, n);
+  Lane *a = &line->lane[lane_now];
+  int s = n_now % line->slots;
+  LOCK;
+  a->ready[s] = n_now + 1;
+  if (line->reads) { for (int i = 0; i < a->shows[s]; i++) a->shot[a->shown[s][i].pic].refs--; a->shows[s] = 0; TELL(READER(lane_now)); }
+  if (n_now == a->enc) TELL(ENCODER(lane_now));
+  OPEN;
+  return 0;
+}
+
+// The reader waits for the encoder's next stretch. 0 when there's none left.
+int64_t blot_line_stretch(int32_t l, int64_t seen, int64_t *out, size_t n) {
+  Lane *a = &line->lane[l];
+  if (n < 2) return -1;
+  LOCK; WAIT_FOR(READER(l), a->seg > seen || a->closed);
+  int64_t r = a->seg > seen ? a->seg : 0; out[0] = a->from; out[1] = a->to;
+  OPEN; return r;
+}
+// The reader waits until picture `n` is close enough to the encoder.
+int32_t blot_line_room(int32_t l, int64_t n) { Lane *a = &line->lane[l]; LOCK; WAIT_FOR(READER(l), n < a->enc + line->slots); a->shows[n % line->slots] = 0; OPEN; return 0; }
+int32_t blot_line_read(int32_t l, int64_t n) { LOCK; line->lane[l].read = n + 1; TELL(DRAWERS); OPEN; return 0; }
+// Bytes one decoded picture takes, or 0 for files that every worker reads by itself, such as animated WebP.
+int64_t blot_video_size(int64_t h) { Video *v = P(h); return v->anim ? 0 : av_image_get_buffer_size(v->f->streams[v->st]->codecpar->format, v->c->width, v->c->height, 32); }
+// Decodes what `h` shows at `t` and gives it to picture `n`, as clip `clip` at `at`.
+int32_t blot_line_show(int32_t l, int64_t n, int32_t clip, double at, int64_t h, double t) {
+  Video *v = P(h); Lane *a = &line->lane[l];
+  int s = n % line->slots;
+  if (v->anim) return 0;
+  int r = video_reach(v, t > 0 ? t : 0);
+  if (r < 0) return -1;
+  AVFrame *f = v->cur;
+  int size = av_image_get_buffer_size(f->format, f->width, f->height, 32);
+  if (size < 0 || (size_t)size > line->pic || a->shows[s] >= SHOWN) return 0;
+  int k = v->pic - 1;
+  if (r || k < 0) {
+    LOCK;
+    if (k >= 0) { a->shot[k].refs--; v->pic = 0; }
+    for (;;) { for (k = 0; k < line->pics && a->shot[k].refs; k++) {} if (k < line->pics) break; if (line_wait(READER(l))) { OPEN; FAIL("another worker stopped"); } }
+    Shot *q = &a->shot[k];
+    *q = (Shot){1, f->width, f->height, f->format, v->c->width, v->c->height, v->turn, v->alpha, f->color_range, f->colorspace, f->color_trc, f->color_primaries, ++line->serial};
+    OPEN;
+    av_image_copy_to_buffer(line_pic(l, k), line->pic, (const uint8_t *const *)f->data, f->linesize, f->format, f->width, f->height, 32);
+    v->pic = k + 1;
+  }
+  LOCK; a->shot[k].refs++; a->shown[s][a->shows[s]++] = (Shown){clip, k, at}; OPEN;
+  return 1;
+}
+// The reader closes a clip, and lets go of the picture it kept.
+void blot_line_shut(int32_t l, int64_t h) { Video *v = P(h); if (v->pic) { LOCK; line->lane[l].shot[v->pic - 1].refs--; OPEN; } video_free(v); }
+
+// The decoded picture of clip `clip` at `at` for the picture being drawn. 1 new, 0 the same as last time, -2 nobody read it.
+int32_t blot_line_clip(int32_t clip, double at, uint8_t *px, size_t n, uint8_t *al, size_t an) {
+  static Video *own[CLIPS]; static int64_t had[CLIPS];
+  if (!line || !line->reads || lane_now < 0 || clip < 0 || clip >= CLIPS) return -2;
+  Lane *a = &line->lane[lane_now];
+  int s = n_now % line->slots;
+  // Nobody changes this entry until the picture is handed over.
+  for (int i = 0; i < a->shows[s]; i++) if (a->shown[s][i].clip == clip && a->shown[s][i].at == at) {
+    int k = a->shown[s][i].pic; Shot q = a->shot[k];
+    if (had[clip] == q.serial) return 0;
+    if (!own[clip]) { own[clip] = calloc(1, sizeof(Video)); own[clip]->conv = av_frame_alloc(); }
+    Video *v = own[clip];
+    v->turn = q.turn; v->alpha = q.alpha;
+    AVFrame *f = av_frame_alloc();
+    f->width = q.w; f->height = q.h; f->format = q.format; f->color_range = q.range; f->colorspace = q.space; f->color_trc = q.trc; f->color_primaries = q.prim;
+    av_image_fill_arrays(f->data, f->linesize, line_pic(lane_now, k), q.format, q.w, q.h, 32);
+    f->buf[0] = av_buffer_create(f->data[0], line->pic, put_nothing, NULL, AV_BUFFER_FLAG_READONLY);
+    int r = video_pixels(v, f, q.cw, q.ch, px, n, al, an);
+    av_frame_free(&f);
+    had[clip] = r > 0 ? q.serial : 0;
+    return r;
+  }
+  return -2;
+}
+
+// The encoder waits for picture `n` and encodes it where it lies.
+int32_t blot_line_encode(int32_t l, int64_t n, int64_t h) {
+  Enc *e = P(h); Lane *a = &line->lane[l];
+  size_t size = (size_t)e->w * e->h * 3 / 2;
+  const uint8_t *same = line_same(), *px;
+  if (n > a->from && same[n]) px = e->held;
+  else {
+    LOCK; WAIT_FOR(ENCODER(l), a->ready[n % line->slots] == n + 1); OPEN;
+    px = line_slot(l, n);
+    if (n + 1 < a->to && same[n + 1]) { if (!e->held && !(e->held = malloc(size))) FAIL("out of memory"); memcpy(e->held, px, size); }
+  }
+  int r = blot_enc_frame(h, px, size, NULL, 0, n);
+  LOCK; a->enc = n + 1; TELL(DRAWERS); if (line->reads) TELL(READER(l)); OPEN;
+  return r;
+}
 
 // Waits for every worker. The number that failed.
 int32_t blot_gather(void) {
   int s, bad = 0;
   pid_t p;
-  while ((p = waitpid(-1, &s, 0)) > 0 || errno == EINTR) if (p > 0 && !(WIFEXITED(s) && WEXITSTATUS(s) == 0)) bad++;
+  while ((p = waitpid(-1, &s, 0)) > 0 || errno == EINTR) if (p > 0 && !(WIFEXITED(s) && WEXITSTATUS(s) == 0)) { bad++; if (line && bad == 1) for (int i = 0; i < helpers; i++) kill(helper[i], SIGTERM); }
+  if (line) { munmap(line, line->all); line = NULL; }
+  helpers = 0;
   return bad;
 }
 

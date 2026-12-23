@@ -98,6 +98,40 @@ pub fn Frame.html(mut f: Frame, mut w: Web, src: str) needs { Native, std.sys.Fs
 /// The same in a box of the frame. Percentages, `vw` and `vh` count from the box.
 pub fn Frame.html_in(mut f: Frame, mut w: Web, src: str, to: Place) needs { Native, std.sys.Fs } fails { Refused } {
     w.tidy()
+    if f.plan && !src.contains("<video") {
+        // The dry run only has to know whether the picture changes, and the text says that. The first page of a kind is
+        // laid out all the same, which loads its fonts and pictures once for every worker.
+        let (mark, new) = w.glance(src)
+        let was = f.mark
+        if new { f.html_full(mut w, src, to)?; f.mark = was }
+        let _ = f.noted(17, [(mark >> 32).to_f64(), (mark & 0xFFFF_FFFF).to_f64(), to.x, to.y, to.w, to.h])
+        return
+    }
+    f.html_full(mut w, src, to)?
+}
+
+/// A number for the text, and whether it's the first of its kind: the same text but for its numbers counts as known.
+@overflow(wrap)
+fn Web.glance(mut w: Web, src: str) -> (u64, bool) {
+    let b: [u8] = src
+    let all: u64 = 0xCBF2_9CE4_8422_2325
+    let kind = all
+    // Inside the name of a file numbers count too: picture 2 isn't picture 1.
+    let until: u8 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        all = (all ^ c.to_u64()) * 0x0000_0100_0000_01B3
+        if until != 0 || c > 57 || c < 45 { kind = (kind ^ c.to_u64()) * 0x0000_0100_0000_01B3 }
+        if until != 0 { if c == until { until = 0 } }
+        else if c == 40 && i > 2 && b[i - 1] == 108 && b[i - 2] == 114 { until = 41 }
+        else if (c == 34 || c == 39) && i > 3 && b[i - 1] == 61 && (b[i - 2] == 99 && b[i - 3] == 114 || b[i - 2] == 102 && b[i - 3] == 101) { until = c }
+    }
+    for k in w.kinds { if k == kind { return (all, false) } }
+    if w.kinds.len() < 4096 { w.kinds.push(kind) }
+    (all, true)
+}
+
+fn Frame.html_full(mut f: Frame, mut w: Web, src: str, to: Place) needs { Native, std.sys.Fs } fails { Refused } {
     let t = Tree.read(src, to.w, to.h)
     t.lay(mut w, mut f, 0, to.w, to.h, to.w, to.h)?
     t.paint(mut w, mut f, 0, to.x, to.y, Brush {})?

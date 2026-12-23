@@ -3,10 +3,10 @@ namespace blotion
 // Lays a tree out: blocks under each other, words into lines, flex and grid containers, and what's placed absolutely.
 
 /// Fonts by family name, and everything drawn once and used again. Keep one for the whole video.
-pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, spots: Map<str, (f64, f64, f64)>, pub root: str }
+pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, spots: Map<str, (f64, f64, f64)>, kinds: Vec<u64>, pub root: str }
 struct Family { name: str, slot: u64, weight: f64, slant: bool, color: bool }
 
-pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), root: "" } }
+pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), kinds: [], root: "" } }
 
 /// The widths, words and shapes kept so far go once there are too many, as when a size changes on every frame.
 fn Web.tidy(mut w: Web) {

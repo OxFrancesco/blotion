@@ -59,7 +59,9 @@ pub fn Frame.video_info(mut f: Frame, path: str) -> VideoInfo needs { Native } f
 
 /// Lays the picture that `path` shows at `at` seconds over the box `to`. Any file, any moment, any number at once.
 pub fn Frame.video(mut f: Frame, path: str, at: f64, to: Place, look: Look) needs { Native } fails { Refused } {
-    let i = if f.plan { f.feed(path)? } else { f.feed_at(path, at)? }
+    let i = f.feed(path)?
+    let read = false
+    if !f.plan { read = f.feeds[i].take(i, at)?; if !read { i = f.feed_at(path, at)? } }
     if f.noted(6, [i.to_f64(), at, to.x, to.y, to.w, to.h]) {
         let _ = f.noted(5, look_notes(look))
         f.cues.push(Cue { feed: i, at })
@@ -68,7 +70,7 @@ pub fn Frame.video(mut f: Frame, path: str, at: f64, to: Place, look: Look) need
     if to.w <= 0.0 || to.h <= 0.0 { return }
     let d = Feed { path: "", h: 0, w: 0, hh: 0, clear: false, sound: false, seconds: 0.0, fps: 0.0, px: [], al: [], soft: [], small: [], small_ok: false, at: -1.0, turn: 0 }
     std.mem.swap(mut d, mut f.feeds[i])
-    let ok = d.step(at + f.lean)
+    let ok = read || d.step(at + f.lean)
     if ok {
         // Far smaller than it was filmed: average it down once, so fine detail doesn't shimmer.
         if to.w * 2.2 < d.w.to_f64() && look.matrix is .None {
@@ -83,16 +85,29 @@ pub fn Frame.video(mut f: Frame, path: str, at: f64, to: Place, look: Look) need
 }
 
 fn Feed.step(mut d: Feed, at: f64) -> bool needs { Native } {
+    d.make_room()
+    let r = Native.video_frame(d.h, if at > 0.0 { at } else { 0.0 }, mut d.px.items.slice_mut(0, d.px.len()), mut d.al.items.slice_mut(0, d.al.len()))
+    if r == 1 { d.renewed() }
+    r >= 0
+}
+
+/// Takes the picture from the reader, which decodes for every worker. False when it didn't read this one.
+fn Feed.take(mut d: Feed, i: u64, at: f64) -> bool needs { Native } fails { Refused } {
+    d.make_room()
+    let r = Native.line_clip(i.to_i32(), at, mut d.px.items.slice_mut(0, d.px.len()), mut d.al.items.slice_mut(0, d.al.len()))
+    if r == -1 { fail refused() }
+    if r == 1 { d.renewed() }
+    r >= 0
+}
+
+fn Feed.make_room(mut d: Feed) {
     let n = bytes_of(d.w, d.hh)
-    let a = if d.clear { d.w * d.hh } else { 0 }
-    if d.px.len() != n { d.px = std.Vec.filled<u8>(n, 0u8); d.al = std.Vec.filled<u8>(a, 255u8) }
-    let r = Native.video_frame(d.h, if at > 0.0 { at } else { 0.0 }, mut d.px.items.slice_mut(0, n), mut d.al.items.slice_mut(0, a))
-    if r < 0 { return false }
-    if r == 1 {
-        d.small_ok = false
-        if d.clear { premultiply(mut d.px, d.al.view_of(), d.w, d.hh); d.soft = halve_side(d.al.view_of(), d.w, d.hh) }
-    }
-    true
+    if d.px.len() != n { d.px = std.Vec.filled<u8>(n, 0u8); d.al = std.Vec.filled<u8>(if d.clear { d.w * d.hh } else { 0 }, 255u8) }
+}
+
+fn Feed.renewed(mut d: Feed) {
+    d.small_ok = false
+    if d.clear { premultiply(mut d.px, d.al.view_of(), d.w, d.hh); d.soft = halve_side(d.al.view_of(), d.w, d.hh) }
 }
 
 fn Feed.shrink(mut d: Feed) {

@@ -10,7 +10,7 @@ enum Mode { Plan, Work, Still, Studio, Done }
 struct Stretch { from: u64, to: u64, cost: u64 }
 
 /// Asks for one frame after another until the video is done. Behind it is a dry run, then a worker per share of the cores.
-pub struct Job { pub video: Video, cli: Cli, mode: Mode, n: u64, first: u64, last: u64, going: bool, keys: Vec<u64>, cues: Vec<Vec<Cue>>, sounds: Vec<Heard>, plan: Vec<Stretch>, turn: u64, shared: i64, enc: i64, dir: str, small: Vec<Frame>, desk: Desk }
+pub struct Job { pub video: Video, cli: Cli, mode: Mode, n: u64, first: u64, last: u64, going: bool, keys: Vec<u64>, cues: Vec<Vec<Cue>>, sounds: Vec<Heard>, plan: Vec<Stretch>, turn: u64, shared: i64, enc: i64, lined: bool, dir: str, small: Vec<Frame>, desk: Desk }
 
 /// Starts one of several videos that a program holds: the one `--comp` names, or the first. `Job.video.name` says which.
 /// `info` lists them all. Remotion's `<Composition>`s in one project.
@@ -45,7 +45,7 @@ pub fn Cli.start(move c: Cli, move v: Video) -> Job needs { Native, std.sys.Stdi
     if c.verb == "still" && c.at >= v.frames { fail Refused { why: "there are only ${v.frames} frames" } }
     if c.verb == "info" { v.tell() }
     let first = c.first
-    Job { video: move v, cli: move c, mode: move mode, n: first, first, last, going: false, keys: [], cues: [], sounds: [], plan: [], turn: 0, shared: 0, enc: 0, dir: "", small: [], desk: Desk { asked: .None, sound: [], ready: false } }
+    Job { video: move v, cli: move c, mode: move mode, n: first, first, last, going: false, keys: [], cues: [], sounds: [], plan: [], turn: 0, shared: 0, enc: 0, lined: false, dir: "", small: [], desk: Desk { asked: .None, sound: [], ready: false } }
 }
 
 /// The frame to draw on. See-through when the output keeps transparency.
@@ -144,38 +144,19 @@ fn Job.launch(mut j: Job, mut f: Frame) -> bool needs { Native, std.sys.Stdio, s
     j.dir = std.text.from_utf8_lossy(buf.view_of()[0..k.to_u64()])
     if j.cli.verb == "sequence" { std.sys.Fs.create_dir(j.cli.out) catch { _ => () } }
     let cores = Native.cores().to_u64()
-    // Decoding and encoding footage share the cores with drawing. Graphics alone keep every core busy by themselves.
-    let footage = false
-    for c in j.cues { if c.len() > 0 { footage = true; break } }
-    let jobs = if j.cli.jobs > 0 { j.cli.jobs } else if footage { (cores * 5 + 7) / 8 } else { cores }
-    jobs = std.num.min(jobs, j.plan.len())
-    if j.cli.jobs == 0 && !only_sound {
-        let clips: u64 = 0
-        for c in j.cues { clips = std.num.max(clips, c.len()) }
-        // Each worker has an encoder, which keeps many pictures at once: about 130 bytes for every pixel of the frame, and a decoder for every clip on screen.
-        // Where memory is short, fewer workers finish slower instead of not at all.
-        let one = (j.video.w * j.video.h).to_f64() * j.cli.scale * j.cli.scale * (if j.cli.verb == "sequence" { 25.0 } else { 130.0 }) + 15.0e6 + clips.to_f64() * 90.0e6
-        let room = Native.memory().to_f64() * 0.85 - 60.0e6
-        jobs = std.num.max(1, std.num.min(jobs, std.num.max(room / one, 1.0).to_u64()))
-        // The last bit: one worker with one thread.
-        if room < one * 1.6 && j.cli.threads == 0 { j.cli.threads = 1 }
-    }
-    if j.cli.threads == 0 { j.cli.threads = std.num.max(2, (cores + jobs - 1) / jobs) }
     if j.cli.space == "bt601" { let _ = Native.space(1) } else if j.cli.space == "bt2020-ncl" { let _ = Native.space(2) }
     j.pick_encoder()?
     j.shared = Native.shared()
     if j.shared < 0 { fail refused() }
-    let order = j.plan.clone()
-    order.sort_by { a, b => b.cost.cmp(a.cost) }
-    j.plan = move order
+    let jobs = if only_sound { 0 } else if j.lines_up(f) { j.start_line(mut f, cores)? } else { j.start_apart(cores) }
+    if jobs > 0 && j.cli.threads == 0 { j.cli.threads = std.num.max(2, (cores + jobs - 1) / jobs) }
     if !only_sound {
         for _ in 0..jobs {
             let p = Native.fork()
             if p < 0 { fail refused() }
             if p == 0 {
                 // Open files can't be shared between processes, so each worker opens its own.
-                for i in 0..f.feeds.len() { f.feeds[i].h = 0 }
-                f.plan = false
+                f.closed()
                 return true
             }
         }
@@ -186,6 +167,142 @@ fn Job.launch(mut j: Job, mut f: Frame) -> bool needs { Native, std.sys.Stdio, s
     Native.unlink(d.view_of())
     if done.why != "" { fail done }
     false
+}
+
+/// Open files can't be shared between processes, so each worker opens its own.
+fn Frame.closed(mut f: Frame) {
+    for i in 0..f.feeds.len() { f.feeds[i].h = 0; f.feeds[i].at = -1.0 }
+    f.plan = false
+}
+
+/// Whether one encoder can take everybody's pictures. x264, x265 and graphics cards share their work over many cores by themselves.
+/// The others would be slow alone, so there every worker encodes a piece of the video.
+fn Job.lines_up(j: Job, f: Frame) -> bool {
+    let c = codec_for(j.cli.codec, j.cli.out)
+    if j.cli.verb == "sequence" || f.alpha.len() > 0 || !(c == "h264" || c == "h265" || c.ends_with("_nvenc") || c.ends_with("_qsv") || c.ends_with("_amf")) { return false }
+    for q in j.cues { if q.len() > 16 { return false } }
+    f.feeds.len() <= 500
+}
+
+/// Every worker with an encoder and decoders of its own.
+fn Job.start_apart(mut j: Job, cores: u64) -> u64 needs { Native } {
+    let footage = false
+    let clips: u64 = 0
+    for c in j.cues { if c.len() > 0 { footage = true }; clips = std.num.max(clips, c.len()) }
+    // Decoding and encoding footage share the cores with drawing. Graphics alone keep every core busy by themselves.
+    let jobs = if j.cli.jobs > 0 { j.cli.jobs } else if footage { (cores * 5 + 7) / 8 } else { cores }
+    jobs = std.num.min(jobs, j.plan.len())
+    if j.cli.jobs == 0 {
+        // About 130 bytes for every pixel of the frame, and a decoder for every clip on screen. Where memory is short, fewer workers finish slower instead of not at all.
+        let one = (j.video.w * j.video.h).to_f64() * j.cli.scale * j.cli.scale * (if j.cli.verb == "sequence" { 25.0 } else { 130.0 }) + 15.0e6 + clips.to_f64() * 90.0e6
+        let room = Native.memory().to_f64() * 0.85 - 60.0e6
+        jobs = std.num.max(1, std.num.min(jobs, std.num.max(room / one, 1.0).to_u64()))
+        // The last bit: one worker with one thread.
+        if room < one * 1.6 && j.cli.threads == 0 { j.cli.threads = 1 }
+    }
+    let order = j.plan.clone()
+    order.sort_by { a, b => b.cost.cmp(a.cost) }
+    j.plan = move order
+    jobs
+}
+
+fn line_needs(pixels: f64, lanes: u64, threads: u64, jobs: u64) -> f64 { pixels * (lanes.to_f64() * (75.0 + 12.0 * threads.to_f64()) + jobs.to_f64() * 10.0) + jobs.to_f64() * 5.0e6 }
+
+/// Joins neighbours until there are `most` parts of about the same cost.
+fn in_parts(all: Vec<Stretch>, most: u64) -> Vec<Stretch> {
+    let sum: u64 = 0
+    for s in all { sum += s.cost }
+    let o: Vec<Stretch> = []
+    let from: u64 = 0
+    let cost: u64 = 0
+    let done: u64 = 0
+    for i in 0..all.len() {
+        cost += all[i].cost
+        done += all[i].cost
+        if i + 1 == all.len() || o.len() + 1 < most && done * most >= sum * (o.len() + 1) { o.push(Stretch { from, to: all[i].to, cost }); from = all[i].to; cost = 0 }
+    }
+    o
+}
+
+/// Workers that only draw, an encoder that takes their pictures in order, and a reader that decodes footage once for all of them.
+/// Gives the number of workers. The encoder and the reader never come back from here.
+fn Job.start_line(mut j: Job, mut f: Frame, cores: u64) -> u64 needs { Native, std.sys.Stdio } fails { Refused } {
+    let n = j.count()
+    // One encoder keeps about eight cores busy. Each more costs as much memory as all the workers together.
+    let lanes = std.num.min(if j.cli.encoders > 0 { j.cli.encoders } else { std.num.max(1, (cores + 4) / 8) }, 8)
+    j.plan = in_parts(j.plan, lanes)
+    lanes = j.plan.len()
+    let pic: i64 = 0
+    let most: u64 = 0
+    for c in j.cues { most = std.num.max(most, c.len()) }
+    if most > 0 { for i in 0..f.feeds.len() { if f.feeds[i].h != 0 { pic = std.num.max(pic, Native.video_size(f.feeds[i].h)) } } }
+    let w = if j.cli.scale == 1.0 { f.w } else { even(f.w.to_f64() * j.cli.scale) }
+    let h = if j.cli.scale == 1.0 { f.h } else { even(f.h.to_f64() * j.cli.scale) }
+    let jobs = if j.cli.jobs > 0 { j.cli.jobs } else { cores }
+    let threads = if j.cli.threads > 0 { j.cli.threads } else { std.num.max(1, std.num.min(cores * 3 / 4 / lanes, 12)) }
+    if j.cli.jobs == 0 && j.cli.threads == 0 {
+        // Where memory is short, fewer threads and workers finish slower instead of not at all. Measured: an encoder keeps
+        // about 75 bytes for every pixel and 12 more for each thread, a worker about 10, a reader about 15 decoded pictures for each clip.
+        let room = Native.memory().to_f64() * 0.85 - 40.0e6 - pic.to_f64() * 15.0 * (most * lanes).to_f64()
+        let one = (w * h).to_f64()
+        while threads > 1 && line_needs(one, lanes, threads, jobs) > room { threads -= 1 }
+        while jobs > 1 && line_needs(one, lanes, threads, jobs) > room { jobs -= 1 }
+    }
+    j.cli.threads = threads
+    let slots = std.num.max(3, std.num.min(jobs / lanes + 2, 64))
+    if Native.line_open(lanes.to_i32(), slots.to_i32(), n.to_i64(), bytes_of(w, h).to_i64(), std.num.min((slots + 2) * most + 2, 512).to_i32(), pic) < 0 { fail refused() }
+    for i in 1..n { if j.keys[i] == j.keys[i - 1] { Native.line_same(i.to_i64()) } }
+    for l in 0..lanes {
+        let p = Native.fork()
+        if p < 0 { fail refused() }
+        if p == 0 { f.closed(); try { j.encode_lane(l.to_i32(), w, h)? } catch { Refused { why } => { std.sys.Stdio.eprintln("blotion: $why"); Native.leave(1) } }; Native.leave(0) }
+        if pic == 0 { continue }
+        let q = Native.fork()
+        if q < 0 { fail refused() }
+        if q == 0 { f.closed(); try { j.read_lane(mut f, l.to_i32())? } catch { Refused { why } => { std.sys.Stdio.eprintln("blotion: $why"); Native.leave(1) } }; Native.leave(0) }
+    }
+    j.lined = true
+    jobs
+}
+
+fn Job.encode_lane(mut j: Job, l: i32, w: u64, h: u64) needs { Native } fails { Refused } {
+    loop {
+        let t = Native.add(j.shared, 0, 1).to_u64()
+        if t >= j.plan.len() { let _ = Native.line_close(l); return }
+        j.n = j.plan[t].from
+        j.open_encoder(w, h, false)?
+        let _ = Native.line_begin(l, j.n.to_i64(), j.plan[t].to.to_i64())
+        while j.n < j.plan[t].to { if Native.line_encode(l, j.n.to_i64(), j.enc) < 0 { fail refused() }; j.n += 1 }
+        if Native.enc_close(j.enc) < 0 { fail refused() }
+    }
+}
+
+fn Job.read_lane(j: Job, mut f: Frame, l: i32) needs { Native } fails { Refused } {
+    let seen: i64 = 0
+    let part: Vec<i64> = [0, 0]
+    loop {
+        seen = Native.line_stretch(l, seen, mut part.items.slice_mut(0, 2))
+        if seen < 0 { fail refused() }
+        if seen == 0 { return }
+        for n in part[0].to_u64()..part[1].to_u64() {
+            if Native.line_room(l, n.to_i64()) < 0 { fail refused() }
+            f.turn += 1
+            if n.to_i64() == part[0] || j.keys[n] != j.keys[n - 1] {
+                for i in 0..j.cues[n].len() {
+                    let c = j.cues[n][i]
+                    let twice = false
+                    for k in 0..i { if j.cues[n][k].feed == c.feed && j.cues[n][k].at == c.at { twice = true } }
+                    if twice { continue }
+                    let path = f.feeds[c.feed].path.clone()
+                    let d = f.feed_at(path, c.at)?
+                    if Native.line_show(l, n.to_i64(), c.feed.to_i32(), c.at, f.feeds[d].h, c.at + f.lean) < 0 { fail refused() }
+                }
+                // A decoder keeps many pictures too, so it closes when its clip has been off screen for a while.
+                for i in 0..f.feeds.len() { if f.feeds[i].h != 0 && f.feeds[i].turn + 20 < f.turn { Native.line_shut(l, f.feeds[i].h); f.feeds[i].h = 0; f.feeds[i].at = -1.0 } }
+            }
+            if Native.line_read(l, n.to_i64()) < 0 { fail refused() }
+        }
+    }
 }
 
 /// The codec asked for, or the usual one for the kind of file.
@@ -259,6 +376,15 @@ fn Job.work(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Std
 }
 
 fn Job.step(mut j: Job, mut f: Frame) -> u64 needs { Native, std.sys.Stdio } fails { Refused } {
+    if j.lined {
+        if j.going { j.put(mut f)? }
+        let n = Native.line_take()
+        if n == -2 { Native.leave(0) }
+        if n < 0 { fail refused() }
+        j.going = true
+        j.n = n.to_u64()
+        return j.n
+    }
     if j.going { j.put(mut f)?; j.n += 1 }
     loop {
         // The same picture again: no need to draw it.
@@ -269,16 +395,18 @@ fn Job.step(mut j: Job, mut f: Frame) -> u64 needs { Native, std.sys.Stdio } fai
         if j.turn >= j.plan.len() { Native.leave(0) }
         j.n = j.plan[j.turn].from
         j.going = true
-        if j.cli.verb != "sequence" { j.open_encoder(f)? }
+        if j.cli.verb != "sequence" {
+            let whole = j.cli.scale == 1.0
+            j.open_encoder(if whole { f.w } else { even(f.w.to_f64() * j.cli.scale) }, if whole { f.h } else { even(f.h.to_f64() * j.cli.scale) }, f.alpha.len() > 0)?
+        }
         return j.n
     }
 }
 
 fn even(x: f64) -> u64 { std.num.max(std.f64.floor(x / 2.0 + 0.5).to_u64() * 2, 16) }
 
-fn Job.open_encoder(mut j: Job, f: Frame) needs { Native } fails { Refused } {
+fn Job.open_encoder(mut j: Job, w: u64, h: u64, glass: bool) needs { Native } fails { Refused } {
     let c = codec_for(j.cli.codec, j.cli.out)
-    let glass = f.alpha.len() > 0
     let name = ""
     let pix = "yuv420p"
     let opts = ""
@@ -299,9 +427,6 @@ fn Job.open_encoder(mut j: Job, f: Frame) needs { Native } fails { Refused } {
     let nb = std.bytes.of_str(name)
     let pb = std.bytes.of_str(pix)
     let ob = std.bytes.of_str(opts)
-    let w = even(f.w.to_f64() * j.cli.scale)
-    let h = even(f.h.to_f64() * j.cli.scale)
-    if j.cli.scale == 1.0 { w = f.w; h = f.h }
     let e = Native.enc_open(part.view_of(), nb.view_of(), pb.view_of(), ob.view_of(), w.to_i32(), h.to_i32(), j.video.fps.to_i32(), j.cli.every.to_i32(), j.cli.threads.to_i32(), if glass { 1 } else { 0 })
     if e < 0 { fail refused() }
     j.enc = e
@@ -340,6 +465,7 @@ fn Job.put_one(mut j: Job, f: Frame) needs { Native } fails { Refused } {
         write_still(f, "${j.cli.out}/$name", kind, j.cli.quality)?
         return
     }
+    if j.lined { if Native.line_give(f.px.view_of()) < 0 { fail refused() }; return }
     let whole = f.alpha.len() > 0
     if whole { let c = f.whole(); if Native.enc_frame(j.enc, c.view_of(), f.alpha.view_of(), j.n.to_i64()) < 0 { fail refused() } }
     else if Native.enc_frame(j.enc, f.px.view_of(), f.alpha.view_of(), j.n.to_i64()) < 0 { fail refused() }

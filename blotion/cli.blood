@@ -10,6 +10,7 @@ pub struct Cli {
     at: u64
     jobs: u64
     threads: u64
+    encoders: u64
     codec: str
     crf: str
     preset: str
@@ -41,7 +42,7 @@ pub struct Cli {
     bitrate: str
 }
 
-const HELP: str = "render OUT | still FRAME OUT | sequence FOLDER | studio | info   [--frames A-B] [--props JSON|FILE] [--comp NAME] [--codec h264|h265|vp8|vp9|av1|prores] [--crf N] [--preset NAME] [--pixel-format NAME] [--encoder-options k=v:k=v] [--jobs N] [--threads N] [--every-nth-frame N] [--scale N] [--quality N] [--image-format png|jpeg|webp] [--transparent] [--width N] [--height N] [--fps N] [--duration FRAMES] [--video-bitrate N] [--max-rate N] [--buffer-size N] [--gop N] [--prores-profile NAME] [--color-space bt709|bt601|bt2020-ncl] [--hardware-acceleration disable|if-possible|required] [--image-sequence-pattern element-[frame].[ext]] [--metadata key=value] [--separate-audio-to FILE] [--sample-rate N] [--enforce-audio-track] [--muted] [--audio FILE] [--audio-codec NAME] [--audio-bitrate N] [--port N] [-- PROGRAM'S OWN ARGUMENTS]"
+const HELP: str = "render OUT | still FRAME OUT | sequence FOLDER | studio | info   [--frames A-B] [--props JSON|FILE] [--comp NAME] [--codec h264|h265|vp8|vp9|av1|prores] [--crf N] [--preset NAME] [--pixel-format NAME] [--encoder-options k=v:k=v] [--jobs N] [--threads N] [--encoders N] [--every-nth-frame N] [--scale N] [--quality N] [--image-format png|jpeg|webp] [--transparent] [--width N] [--height N] [--fps N] [--duration FRAMES] [--video-bitrate N] [--max-rate N] [--buffer-size N] [--gop N] [--prores-profile NAME] [--color-space bt709|bt601|bt2020-ncl] [--hardware-acceleration disable|if-possible|required] [--image-sequence-pattern element-[frame].[ext]] [--metadata key=value] [--separate-audio-to FILE] [--sample-rate N] [--enforce-audio-track] [--muted] [--audio FILE] [--audio-codec NAME] [--audio-bitrate N] [--port N] [-- PROGRAM'S OWN ARGUMENTS]"
 
 fn number(s: str, what: str) -> u64 fails { Refused } { std.num.parse_u64(s) catch { _ => fail Refused { why: "$what needs a whole number, not $s" } } }
 
@@ -49,7 +50,7 @@ fn number(s: str, what: str) -> u64 fails { Refused } { std.num.parse_u64(s) cat
 pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
     let a = std.os.args()
     if a.len() == 0 { fail Refused { why: HELP } }
-    let c = Cli { verb: a[0].clone(), out: "", args: [], props: "{}", comp: "", at: 0, jobs: 0, threads: 0, codec: "", crf: "", preset: "", pixels: "", extra: "", audio: "", audio_codec: "", audio_bits: 320000, first: 0, last: .None, every: 1, scale: 1.0, quality: 90, clear: false, muted: false, port: 3000, kind: "", key: "", w: 0, h: 0, fps: 0, frames: 0, pattern: "", silence: false, apart: "", notes: "", space: "", hardware: "", bitrate: "" }
+    let c = Cli { verb: a[0].clone(), out: "", args: [], props: "{}", comp: "", at: 0, jobs: 0, threads: 0, encoders: 0, codec: "", crf: "", preset: "", pixels: "", extra: "", audio: "", audio_codec: "", audio_bits: 320000, first: 0, last: .None, every: 1, scale: 1.0, quality: 90, clear: false, muted: false, port: 3000, kind: "", key: "", w: 0, h: 0, fps: 0, frames: 0, pattern: "", silence: false, apart: "", notes: "", space: "", hardware: "", bitrate: "" }
     let i: u64 = 1
     if c.verb == "still" { if a.len() < 3 { fail Refused { why: HELP } }; c.at = number(a[1], "still")?; c.out = a[2].clone(); i = 3 }
     else if c.verb == "render" || c.verb == "sequence" { if a.len() < 2 { fail Refused { why: HELP } }; c.out = a[1].clone(); i = 2 }
@@ -80,6 +81,7 @@ pub fn cli() -> Cli needs { std.sys.Env, std.sys.Fs } fails { Refused } {
         else if k == "--comp" { c.comp = v.clone() }
         else if k == "--jobs" || k == "--concurrency" { c.jobs = number(v, k)? }
         else if k == "--threads" { c.threads = number(v, k)? }
+        else if k == "--encoders" { c.encoders = number(v, k)? }
         else if k == "--codec" { c.codec = v.clone() }
         else if k == "--crf" { c.crf = v.clone() }
         else if k == "--preset" || k == "--x264-preset" { c.preset = v.clone() }
