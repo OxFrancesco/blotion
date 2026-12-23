@@ -25,6 +25,19 @@ Bars grow at 4x real speed. Blotion beat Remotion 4.0.550 on all eight videos, 2
 
 Numbers are medians of 10 random alternating runs per side on one 8-processor cloud machine without a graphics card, 23 December 2026. Both matched size, frame rate, H.264 encoder, and quality. The kernel measured all render processes, excluding build and bundle time. Blotion used defaults. Remotion was tuned per video for processes, concurrent pages, video tag, and drawing backend, keeping defaults when faster.
 
+The table below compares the same eight videos across four machines. The [GitHub Actions run](https://github.com/OxFrancesco/blotion/actions/runs/51400942697) is public. Across all 31 counted comparisons, Blotion ran faster and used less memory. On the 1,200 moving dots video, Blotion was 1.5 to 2.6 times faster. On every other video, it was 3.1 to 10.9 times faster. Each speed comparison uses whichever Remotion setup ran faster for that video. Even the Remotion setup that needed the least memory still used 1.7 to 6.6 times as much as Blotion.
+
+| Video | 4 processors | 8 processors | 16 processors | GitHub, 4 processors |
+|---|---|---|---|---|
+| Titles | 5.5× faster, 2.9× less memory | 4.7× faster, 3.5× less memory | 7.9× faster, 2.6× less memory | 5.2× faster, 2.9× less memory |
+| Web page | 4.9× faster, 2.3× less memory | 5.0× faster, 2.6× less memory | 6.3× faster, 2.3× less memory | 4.4× faster, 2.2× less memory |
+| 1,200 dots | 1.9× faster, 4.2× less memory | 2.2× faster, 4.5× less memory | 2.6× faster, 2.7× less memory | 1.5× faster, 4.1× less memory |
+| Credits | 3.3× faster, 2.9× less memory | 3.2× faster, 3.5× less memory | 6.1× faster, 2.6× less memory | 3.1× faster, 2.9× less memory |
+| Slides | 3.6× faster, 4.1× less memory | 3.4× faster, 5.0× less memory | 6.3× faster, 3.1× less memory | 3.5× faster, 3.5× less memory |
+| Footage | 3.4× faster, 5.7× less memory | 5.0× faster, 6.7× less memory | 7.0× faster, 8.6× less memory | 3.6× faster, 3.6× less memory |
+| Effects | 6.8× faster, 3.0× less memory | 6.8× faster, 3.5× less memory | 10.9× faster, 3.4× less memory | 6.9× faster, 2.9× less memory |
+| Mixed | not counted | 6.7× faster, 12.6× less memory | 6.8× faster, 7.6× less memory | 9.0× faster, 13.0× less memory |
+
 Your video may differ. Some Remotion effects can use a graphics card. Method, limits, and raw data are in [bench/duel/README.md](bench/duel/README.md). Fork and run "Benchmark against Remotion" under Actions on GitHub's machines.
 
 ## Try it

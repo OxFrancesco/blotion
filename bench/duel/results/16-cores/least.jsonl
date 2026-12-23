@@ -1,0 +1,12 @@
+{"scene": "titles", "side": "blotion", "megabytes": 365, "tries": [[1021, true], [181, false], [430, true], [279, false], [346, false], [386, true], [365, true]]}
+{"scene": "titles", "side": "remotion-best", "megabytes": 1852, "tries": [[1021, false], [5770, true], [2427, true], [1574, false], [1955, true], [1754, false], [1852, true]]}
+{"scene": "titles", "side": "remotion-one-page", "megabytes": 968, "tries": [[1021, true], [181, false], [430, false], [663, false], [823, false], [917, false], [968, true]]}
+{"scene": "page", "side": "blotion", "megabytes": 407, "tries": [[1021, true], [181, false], [430, true], [279, false], [346, false], [386, false], [407, true]]}
+{"scene": "page", "side": "remotion-best", "megabytes": 2178, "tries": [[1021, false], [5770, true], [2427, true], [1574, false], [1955, false], [2178, true], [2063, false]]}
+{"scene": "page", "side": "remotion-one-page", "megabytes": 968, "tries": [[1021, true], [181, false], [430, false], [663, false], [823, false], [917, false], [968, true]]}
+{"scene": "footage", "side": "blotion", "megabytes": 663, "tries": [[1021, true], [181, false], [430, false], [663, true], [534, false], [595, false], [628, false]]}
+{"scene": "footage", "side": "remotion-best", "megabytes": 10465, "tries": [[1021, false], [5770, false], [13717, true], [8896, false], [11047, true], [9913, false], [10465, true]]}
+{"scene": "footage", "side": "remotion-one-page", "megabytes": 9913, "tries": [[1021, false], [5770, false], [13717, true], [8896, false], [11047, true], [9913, true], [9391, false]]}
+{"scene": "mix", "side": "blotion", "megabytes": 595, "tries": [[1021, true], [181, false], [430, false], [663, true], [534, false], [595, true], [564, false]]}
+{"scene": "mix", "side": "remotion-best", "megabytes": 9391, "tries": [[1021, false], [5770, false], [13717, true], [8896, false], [11047, true], [9913, true], [9391, true]]}
+{"scene": "mix", "side": "remotion-one-page", "megabytes": 6091, "tries": [[1021, false], [5770, false], [13717, true], [8896, true], [7164, true], [6429, true], [6091, true]]}

@@ -1,0 +1,12 @@
+{"scene": "mix", "settings": {"multi": false, "tag": "media"}, "seconds": [64.608, 68.065], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media"}, "seconds": [61.33, 65.067], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread"}, "seconds": [90.419, 96.374], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "concurrency": 1}, "seconds": [71.391, 77.622], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "concurrency": 3}, "seconds": [70.415, 70.361], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "concurrency": 4}, "seconds": [71.182, 69.601], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "gl": "swangle"}, "seconds": [99.359, 101.462], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "gl": "swiftshader"}, "seconds": [70.248, 71.246], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "gl": "angle-egl"}, "seconds": [67.611, 65.204], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "gl": "egl"}, "seconds": [68.947, 69.089], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "gl": "vulkan"}, "seconds": [69.011, 68.095], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread"}, "seconds": [93.473, 100.117], "ok": true, "said": ""}

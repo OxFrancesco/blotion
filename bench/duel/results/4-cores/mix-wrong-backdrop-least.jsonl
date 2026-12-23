@@ -1,0 +1,3 @@
+{"scene": "mix", "side": "blotion", "megabytes": 344, "tries": [[507, true], [127, false], [254, false], [359, true], [302, false], [329, false], [344, true]]}
+{"scene": "mix", "side": "remotion-best", "megabytes": 2018, "tries": [[507, false], [2018, true], [1011, false], [1428, false], [1698, false], [1851, false], [1933, false]]}
+{"scene": "mix", "side": "remotion-one-page", "megabytes": 1428, "tries": [[507, false], [2018, true], [1011, false], [1428, true], [1202, false], [1310, false], [1368, false]]}

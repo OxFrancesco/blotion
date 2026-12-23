@@ -16,7 +16,9 @@ Or fork the repository and run **Benchmark against Remotion** under Actions. It 
 
 ## Results
 
-[`results/8-cores`](results/8-cores/report.md) is the machine in the README. [`results/github`](results/github) is a public run on GitHub's machines with 4 processors. Its `mix` scene is left out, because Remotion's newer video tag drew that backdrop smaller. The scene is fixed, and a new run replaces it. `python3 graphic.py OUT_DIR RUNS.jsonl` draws the picture in the README.
+`results/8-cores` has the run shown in the README graphic. `results/4-cores` and `results/16-cores` are the same cloud machine type in other sizes. `results/github` is the public run on GitHub's machines. `python3 lead.py` prints the table for all four runs, and `python3 graphic.py OUT_DIR RUNS.jsonl` draws the graphic.
+
+The table excludes the Mixed video on the 4-core machine because Remotion's newer video tag drew its backdrop smaller, so the two sides did not render the same image. Those measurements stay in the `mix-wrong-backdrop` files. The scene was fixed before the GitHub run. On the 16-core machine, one of Remotion's 160 renders failed. No Blotion render failed.
 
 ## What makes it fair
 

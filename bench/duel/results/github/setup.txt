@@ -1,12 +1,12 @@
-Blotion: setup.sh, compiler and libraries    35.8 s
-test pictures and clips                      35.8 s
-Blotion: building all four programs          74.5 s
-Remotion: npm install                        12.3 s
-Remotion: its Chrome                         3.9 s
-Remotion: bundling                           14.8 s
+Blotion: setup.sh, compiler and libraries    65.4 s
+test pictures and clips                      28.9 s
+Blotion: building all four programs          63.0 s
+Remotion: npm install                        12.1 s
+Remotion: its Chrome                         2.7 s
+Remotion: bundling                           12.6 s
 CPU(s):                                  4
-Model name:                              AMD EPYC 7763 64-Core Processor
-Mem:           15983        1251       10599          46        4525       14732
+Model name:                              AMD EPYC 9V74 80-Core Processor
+Mem:           15983        1104       10716          47        4556       14879
 7.0.0-1020-azure
 v22.23.5
 blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)

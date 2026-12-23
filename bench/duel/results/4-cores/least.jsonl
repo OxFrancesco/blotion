@@ -1,0 +1,9 @@
+{"scene": "titles", "side": "blotion", "megabytes": 188, "tries": [[507, true], [127, false], [254, true], [180, false], [214, true], [196, true], [188, true]]}
+{"scene": "titles", "side": "remotion-best", "megabytes": 781, "tries": [[507, false], [2018, true], [1011, true], [716, false], [851, true], [781, true], [748, false]]}
+{"scene": "titles", "side": "remotion-one-page", "megabytes": 553, "tries": [[507, false], [2018, true], [1011, true], [716, true], [603, true], [553, true], [530, false]]}
+{"scene": "page", "side": "blotion", "megabytes": 254, "tries": [[507, true], [127, false], [254, true], [180, false], [214, false], [233, false], [243, false]]}
+{"scene": "page", "side": "remotion-best", "megabytes": 815, "tries": [[507, false], [2018, true], [1011, true], [716, false], [851, true], [781, false], [815, true]]}
+{"scene": "page", "side": "remotion-one-page", "megabytes": 577, "tries": [[507, false], [2018, true], [1011, true], [716, true], [603, true], [553, false], [577, true]]}
+{"scene": "footage", "side": "blotion", "megabytes": 359, "tries": [[507, true], [127, false], [254, false], [359, true], [302, false], [329, false], [344, false]]}
+{"scene": "footage", "side": "remotion-best", "megabytes": 3107, "tries": [[507, false], [2018, false], [4026, true], [2850, false], [3387, true], [3107, true], [2976, false]]}
+{"scene": "footage", "side": "remotion-one-page", "megabytes": 1428, "tries": [[507, false], [2018, true], [1011, false], [1428, true], [1202, false], [1310, false], [1368, false]]}
