@@ -14,12 +14,13 @@ namespace teaching
 //   fall: the second it turns to dust                                  keep: true when the wiper doesn't touch it
 // A shot can have:
 //   view: [[second, x, y, pixels a metre], ..], where the board's corner is on the picture, for shots without a camera file
+//   puff: [[second, u, v, grains, size], ..] where the chalk hits the board and dust flies
 //   stick: {"thick", "long", "until": the second it leaves}, rest: [[second, u, v], ..] where the chalk waits, wipe: {"width", "path": [[second, u, v], ..]}
 
 struct ChalkItem { lines: ChalkLines, look: ChalkLook, size: f64, from: f64, to: f64, pen: bool, keep: bool, fall: f64, dust: bool }
 
 /// One shot of a script.
-pub struct ChalkShot { pub name: str, items: Vec<ChalkItem>, views: Vec<[f64; 4]>, stick: Option<ChalkStick>, until: f64, rest: Vec<[f64; 3]>, wipe: ChalkLines, wiped: ChalkWipe, clean: f64 }
+pub struct ChalkShot { pub name: str, items: Vec<ChalkItem>, views: Vec<[f64; 4]>, stick: Option<ChalkStick>, until: f64, rest: Vec<[f64; 3]>, puffs: Vec<[f64; 5]>, wipe: ChalkLines, wiped: ChalkWipe, clean: f64 }
 pub struct ChalkScript { pub shots: Vec<ChalkShot> }
 
 pub fn ChalkScript.load(path: str) -> ChalkScript needs { std.sys.Fs } fails { blotion.Refused } {
@@ -45,9 +46,10 @@ pub fn ChalkScript.parse(s: str) -> ChalkScript fails { blotion.Refused } {
     let r = ChalkScript { shots: [] }
     let seed: u64 = 1
     for q in chalk_parts(o, "shots") {
-        let shot = ChalkShot { name: q.text("name", ""), items: [], views: [], stick: .None, until: 1.0e18, rest: [], wipe: ChalkLines.new(0.3, 5), wiped: ChalkWipe { width: 0.15 }, clean: 1.0e18 }
+        let shot = ChalkShot { name: q.text("name", ""), items: [], views: [], stick: .None, until: 1.0e18, rest: [], puffs: [], wipe: ChalkLines.new(0.3, 5), wiped: ChalkWipe { width: 0.15 }, clean: 1.0e18 }
         for v in chalk_parts(q, "view") { let n = chalk_numbers(v); if n.len() == 4 { shot.views.push([n[0], n[1], n[2], n[3]]) } }
         for v in chalk_parts(q, "rest") { let n = chalk_numbers(v); if n.len() == 3 { shot.rest.push([n[0], n[1], n[2]]) } }
+        for v in chalk_parts(q, "puff") { let n = chalk_numbers(v); if n.len() == 5 { shot.puffs.push([n[0], n[1], n[2], n[3], n[4]]) } }
         if q.v.get_view("stick") is .Some(x) { let k = blotion.Options { v: x.to_owned() }; shot.stick = .Some(ChalkStick { thick: k.num("thick", 0.013), long: k.num("long", 0.08) }); shot.until = k.num("until", 1.0e18) }
         if q.v.get_view("wipe") is .Some(x) {
             let k = blotion.Options { v: x.to_owned() }
@@ -107,7 +109,7 @@ fn chalk_item(o: blotion.Options, hand: ChalkHand, seed: u64) -> ChalkItem {
     let end = l.seconds()
     ChalkItem {
         lines: move l, size, from: begin, to: end, pen: o.on("pen", true), keep: o.on("keep", false), fall: o.num("fall", 1.0e18), dust: o.on("dust", true),
-        look: ChalkLook { width: o.num("width", size * 0.047), press: o.num("press", 1.0), opacity: o.num("opacity", 1.0), rough: o.num("rough", 1.0), dust: o.num("haze", 1.0), seed },
+        look: ChalkLook { width: o.num("width", size * 0.043), press: o.num("press", 1.0), opacity: o.num("opacity", 1.0), rough: o.num("rough", 1.0), dust: o.num("haze", 1.0), seed },
     }
 }
 
@@ -207,6 +209,7 @@ pub fn ChalkShot.draw(s: ChalkShot, mut m: ChalkMask, c: ChalkView, t: f64, sun:
     if t > s.clean { m.wipe(s.wipe, s.wiped, c, t) }
     for q in s.items { if q.keep && q.from <= t && t < q.fall { m.draw(q.lines, q.look, c, t) } }
     for q in s.items { if q.dust && q.from <= t && t < q.to + 1.2 && t < q.fall { m.dust_from(q.lines, c, t, q.from, ChalkDust.of(q.size, q.lines.seed)) } }
+    for p in s.puffs { if t >= p[0] { m.burst(c, p[1], p[2], t - p[0], p[3].to_u64(), ChalkDust { life: 0.7, shutter: 0.03, spread: p[4] * 1.1, fall: p[4] * 3.0, size: p[4] * 0.0026, opacity: 0.7, seed: 77 }) } }
     if s.stick is .Some(k) { if s.pen(t) is .Some(p) { m.stick(c, p, ChalkStick { shadow: 0.88 * sun, ..k }, 0.0) } }
     if t > s.clean && t < s.wipe.seconds() + 0.05 {
         let p = s.wipe.pen(t)

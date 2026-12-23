@@ -122,7 +122,7 @@ pub fn chalk_sun(white: blotion.Frame, c: ChalkView, u: f64, v: f64) -> f64 {
 @derive(Copy)
 pub struct ChalkDust {
     /// Grains a second, and how many seconds one is seen.
-    pub rate: f64 = 1500.0
+    pub rate: f64 = 2000.0
     pub life: f64 = 1.0
     /// The size of a grain, in metres.
     pub size: f64
@@ -136,7 +136,7 @@ pub struct ChalkDust {
 }
 
 /// Dust that suits writing with capitals `size` metres high.
-pub fn ChalkDust.of(size: f64, seed: u64) -> ChalkDust { ChalkDust { size: size * 0.0022, fall: size * 4.6, spread: size * 0.42, seed } }
+pub fn ChalkDust.of(size: f64, seed: u64) -> ChalkDust { ChalkDust { size: size * 0.0016, fall: size * 4.6, spread: size * 0.42, seed } }
 
 /// The dust in the air at second `now` of the writing. `now` can go on after the last stroke, until all of it has fallen.
 pub fn ChalkMask.dust(mut m: ChalkMask, l: ChalkLines, c: ChalkView, now: f64, d: ChalkDust) { m.dust_from(l, c, now, 0.0, d) }
