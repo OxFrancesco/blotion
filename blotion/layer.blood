@@ -14,6 +14,7 @@ fn Frame.open_as(mut f: Frame, glass: bool) -> Frame {
     if !found { if f.plan { g.w = f.w; g.h = f.h; if glass { g.alpha = [0u8] } } else { g = if glass { Frame.glass(f.w, f.h) } else { Frame.new(f.w, f.h) } } }
     g.plan = f.plan
     g.lean = f.lean
+    g.turn = f.turn
     g.mark = 0
     // Decoders belong to whoever is drawing.
     std.mem.swap(mut g.feeds, mut f.feeds)
@@ -48,8 +49,31 @@ fn Frame.keep(mut f: Frame, move g: Frame) {
 /// Lays another frame over a box of this one.
 pub fn Frame.lay_frame(mut f: Frame, g: Frame, to: Place, look: Look) {
     if f.noted(8, [g.mark.to_f64(), to.x, to.y, to.w, to.h]) { let _ = f.noted(5, look_notes(look)); return }
-    let soft: Vec<u8> = if g.alpha.len() > 0 { halve_side(g.alpha.view_of(), g.w, g.h) } else { [] }
-    f.lay_any(g.w, g.h, g.px.view_of(), g.alpha.view_of(), soft.view_of(), to, look)
+    if g.alpha.len() == 0 { f.lay_any(g.w, g.h, g.px.view_of(), g.alpha.view_of(), g.alpha.view_of(), to, look); return }
+    let .Some(part) = g.drawn() else { return }
+    let soft = halve_side(g.alpha.view_of(), g.w, g.h)
+    f.lay_part(g.w, g.h, g.px.view_of(), g.alpha.view_of(), soft.view_of(), .Some(part), to, look)
+}
+
+/// The box around everything on a see-through frame, or `.None` when it's empty.
+fn Frame.drawn(f: Frame) -> Option<Place> {
+    let w = f.w
+    let top = f.h
+    let end: u64 = 0
+    let seen: Vec<u8> = Vec.filled<u8>(w, 0u8)
+    for y in 0..f.h { if gather_row(mut seen.items.slice_mut(0, w), f.alpha.view_of()[y * w..y * w + w]) { if y < top { top = y }; end = y + 1 } }
+    if end == 0 { return .None }
+    let left: u64 = 0
+    while seen[left] == 0 { left += 1 }
+    let right = w
+    while seen[right - 1] == 0 { right -= 1 }
+    .Some(place(left, top, right - left, end - top))
+}
+/// Adds a row to what's been seen of every column. Whether the row holds anything.
+fn gather_row(mut seen: [u8], a: [u8]) -> bool requires a.len == seen.len {
+    let any: u8 = 0
+    for i in 0..a.len { seen[i] = seen[i] | a[i]; any = any | a[i] }
+    any != 0
 }
 
 /// Keeps only what lies under the mask, placed at (`x`, `y`). CSS `mask-image` and `clip-path`, for a frame from `open`.

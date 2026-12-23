@@ -1,0 +1,6 @@
+/// One page for each kind of thing Blotion draws. `gallery render OUT.mp4 -- FONT.ttf EMOJI.ttf CLIP`.
+Package {
+    name: "gallery"
+    entry: "gallery.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

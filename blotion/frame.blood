@@ -69,6 +69,8 @@ pub struct Frame {
     pub plan: bool
     /// How far ahead footage may look, in seconds: half a frame, so rounding never shows the picture before.
     lean: f64
+    /// The number of the frame being drawn, plus one.
+    turn: u64
     mark: u64
     cues: Vec<Cue>
     sounds: Vec<Heard>
@@ -79,7 +81,7 @@ pub struct Frame {
 pub fn bytes_of(w: u64, h: u64) -> u64 { w * h * 3 / 2 }
 
 pub fn Frame.new(w: u64, h: u64) -> Frame requires w % 2 == 0 && h % 2 == 0 {
-    let f = Frame { w, h, px: std.Vec.filled<u8>(bytes_of(w, h), 128u8), alpha: [], s: Scratch.new(), plan: false, lean: 0.0, mark: 0, cues: [], sounds: [], feeds: [], spare: [] }
+    let f = Frame { w, h, px: std.Vec.filled<u8>(bytes_of(w, h), 128u8), alpha: [], s: Scratch.new(), plan: false, lean: 0.0, turn: 0, mark: 0, cues: [], sounds: [], feeds: [], spare: [] }
     f.clear(ink(0))
     f
 }

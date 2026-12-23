@@ -56,7 +56,9 @@ pub fn Job.next(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys
     .None
 }
 
-fn Frame.start_over(mut f: Frame) { if f.alpha.len() > 0 { f.wipe() } }
+fn Frame.start_over(mut f: Frame) {
+    f.turn += 1
+    if f.alpha.len() > 0 { f.wipe() } }
 
 fn Job.take_notes(mut j: Job, mut f: Frame) {
     j.keys.push(f.mark)
@@ -75,6 +77,8 @@ fn Job.split(mut j: Job, f: Frame) needs { Native } {
     let fps = j.video.fps.to_f64() / j.cli.every.to_f64()
     let from: u64 = 0
     let cost: u64 = 0
+    // Graphics go in pieces of two seconds, or shorter when the video is, so every core has work to the end.
+    let piece = std.num.max(0.5, std.num.min(2.0, n.to_f64() / fps / 24.0))
     for i in 0..n {
         // A repeated picture costs almost nothing, footage has to be decoded too.
         let c: u64 = if i > 0 && j.keys[i] == j.keys[i - 1] { 1 } else { 6 + 3 * j.cues[i].len() }
@@ -91,7 +95,7 @@ fn Job.split(mut j: Job, f: Frame) needs { Native } {
                 }
             }
             let left = (n - i).to_f64() / fps
-            if cut && len > 0.4 || free && len >= 2.0 && left >= 1.0 || len >= 6.0 && left >= 2.0 {
+            if cut && len > 0.4 || free && len >= piece && left >= piece / 2.0 || len >= 6.0 && left >= 2.0 {
                 j.plan.push(Stretch { from, to: i, cost })
                 from = i
                 cost = 0

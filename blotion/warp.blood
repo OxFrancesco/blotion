@@ -75,7 +75,7 @@ fn blend(m: Blend, b: Rgb, s: Rgb) -> Rgb {
 }
 
 /// What a warp reads from: a picture, or one colour with or without a mask.
-struct Tex { w: u64, h: u64, px: [u8], al: [u8], ah: [u8], c: Ink, flat: bool }
+struct Tex { w: u64, h: u64, px: [u8], al: [u8], ah: [u8], c: Ink, flat: bool, part: Option<Place> }
 
 /// Bilinear, in samples counted from the middle of the first.
 @overflow(wrap)
@@ -96,8 +96,8 @@ fn peek(p: [u8], w: u64, h: u64, x: f32, y: f32) -> f32 {
     t * (1.0 - fy) + u * fy
 }
 
-fn Frame.warp_flat(mut f: Frame, at: Place, c: Ink, look: Look) { let e = f.px.view_of()[0..0].to_vec(); f.warp(Tex { w: 4, h: 4, px: e.view_of(), al: e.view_of(), ah: e.view_of(), c, flat: true }, at, look) }
-fn Frame.warp_stamp(mut f: Frame, s: Stamp, at: Place, c: Ink, look: Look) { f.warp(Tex { w: s.w, h: s.h, px: s.mask.view_of()[0..0], al: s.mask.view_of(), ah: s.half.view_of(), c, flat: true }, at, look) }
+fn Frame.warp_flat(mut f: Frame, at: Place, c: Ink, look: Look) { let e = f.px.view_of()[0..0].to_vec(); f.warp(Tex { w: 4, h: 4, px: e.view_of(), al: e.view_of(), ah: e.view_of(), c, flat: true, part: .None }, at, look) }
+fn Frame.warp_stamp(mut f: Frame, s: Stamp, at: Place, c: Ink, look: Look) { f.warp(Tex { w: s.w, h: s.h, px: s.mask.view_of()[0..0], al: s.mask.view_of(), ah: s.half.view_of(), c, flat: true, part: .None }, at, look) }
 
 fn byte(x: f32) -> u8 { (x + 0.5).to_u8() }
 
@@ -113,12 +113,20 @@ fn Frame.warp(mut f: Frame, t: Tex, to: Place, look: Look) {
     let cut = edge_of(shown ?? to, 0.0)
     // The corners say which rows and columns can change.
     let far = f.w.to_f64() + 1.0
-    let cs: [(f64, f64); 4] = [(to.x, to.y), (to.x + to.w, to.y), (to.x + to.w, to.y + to.h), (to.x, to.y + to.h)]
+    let sx = t.w.to_f64() / to.w
+    let sy = t.h.to_f64() / to.h
+    // Of a layer, only the part something was drawn on.
+    let full = if t.part is .Some(q) { Place { x: to.x + (q.x - 1.0) / sx, y: to.y + (q.y - 1.0) / sy, w: (q.w + 2.0) / sx, h: (q.h + 2.0) / sy } } else { to }
+    let cs: [(f64, f64); 4] = [(full.x, full.y), (full.x + full.w, full.y), (full.x + full.w, full.y + full.h), (full.x, full.y + full.h)]
     let (x0, y0, x1, y1) = (far, f.h.to_f64(), -1.0f64, -1.0f64)
     let behind = false
+    // The most source pixels that one step on the frame can cross. Deeper inside than that, nothing is an edge.
+    let step: f64 = 0.0
     for c in cs {
-        if m.g * c.0 + m.h * c.1 + m.i <= 0.01 { behind = true }
         let (x, y) = m.at(c.0, c.1)
+        let z = k.g * x + k.h * y + k.i
+        step = std.num.max(step, std.num.max(std.f64.hypot((k.a - k.g * c.0) / z, (k.b - k.h * c.0) / z), std.f64.hypot((k.d - k.g * c.1) / z, (k.e - k.h * c.1) / z)))
+        if m.g * c.0 + m.h * c.1 + m.i <= 0.01 { behind = true }
         x0 = std.num.min(x0, x); y0 = std.num.min(y0, y); x1 = std.num.max(x1, x); y1 = std.num.max(y1, y)
     }
     if behind { x0 = 0.0; y0 = 0.0; x1 = far; y1 = f.h.to_f64() }
@@ -127,9 +135,10 @@ fn Frame.warp(mut f: Frame, t: Tex, to: Place, look: Look) {
     let by0 = (std.num.max(y0 - 1.0, 0.0)).to_u64() / 2
     let bx1 = std.num.min(std.num.max(x1 + 3.0, 0.0).to_u64() / 2, f.w / 2)
     let by1 = std.num.min(std.num.max(y1 + 3.0, 0.0).to_u64() / 2, f.h / 2)
-    let sx = t.w.to_f64() / to.w
-    let sy = t.h.to_f64() / to.h
     let n = t.w * t.h
+    let rim = if behind { 1.0e9 } else { e.r + 2.0 * step }
+    let (dx0, dx1, dy0, dy1) = (e.x0 + rim, e.x1 - rim, e.y0 + rim, e.y1 - rim)
+    let flat = k.g == 0.0 && k.h == 0.0
     let (u0, v0) = (f.at_u(), f.at_v())
     let plain = look.blend is .Normal
     let glass = f.alpha.len() > 0
@@ -144,13 +153,15 @@ fn Frame.warp(mut f: Frame, t: Tex, to: Place, look: Look) {
             for q in 0..4u64 {
                 let px = (bx * 2 + (q & 1)).to_f64() + 0.5
                 let py = (by * 2 + (q >> 1)).to_f64() + 0.5
-                let z = k.g * px + k.h * py + k.i
+                let z = if flat { k.i } else { k.g * px + k.h * py + k.i }
                 let x = (k.a * px + k.b * py + k.c) / z
                 let y = (k.d * px + k.e * py + k.f) / z
+                let deep = x > dx0 && x < dx1 && y > dy0 && y < dy1
+                if !deep && (x < e.x0 - rim || x > e.x1 + rim || y < e.y0 - rim || y > e.y1 + rim) { continue }
                 // How many source pixels one step on the frame crosses, for clean edges at any size.
-                let gx = std.f64.hypot((k.a - k.g * x) / z, (k.b - k.h * x) / z)
-                let gy = std.f64.hypot((k.d - k.g * y) / z, (k.e - k.h * y) / z)
-                let c = if e.r > 0.25 {
+                let gx = if deep { 1.0 } else { std.f64.hypot((k.a - k.g * x) / z, (k.b - k.h * x) / z) }
+                let gy = if deep { 1.0 } else { std.f64.hypot((k.d - k.g * y) / z, (k.e - k.h * y) / z) }
+                let c = if deep { 1.0 } else if e.r > 0.25 {
                     let dx = std.num.max(e.x0 + e.r - x, x - e.x1 + e.r)
                     let dy = std.num.max(e.y0 + e.r - y, y - e.y1 + e.r)
                     if dx > 0.0 && dy > 0.0 { unit((e.r - std.f64.hypot(dx, dy)) / std.num.max(gx, gy) + 0.5) }
@@ -185,6 +196,7 @@ fn Frame.warp(mut f: Frame, t: Tex, to: Place, look: Look) {
                 let i = (by * 2 + (q >> 1)) * w + bx * 2 + (q & 1)
                 let sa: f32 = if t.al.len > 0 { peek(t.al, t.w, t.h, lx[q], ly[q]) / 255.0 } else { 1.0 }
                 let a = sa * cov[q]
+                if a <= 0.0 && plain { continue }
                 let l: f32 = if t.flat { 16.0 + (t.c.y.to_f32() - 16.0) * sa } else { peek(t.px[0..n], t.w, t.h, lx[q], ly[q]) }
                 let d = f.px[i].to_f32()
                 if plain { f.px[i] = byte(16.0 + (d - 16.0) * (1.0 - a) + (l - 16.0) * cov[q]) }

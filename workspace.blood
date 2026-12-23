@@ -3,6 +3,7 @@ Workspace {
         "blotion",
         "examples/titles",
         "examples/footage",
+        "examples/gallery",
         "bench/mix",
         "pkg/svg",
         "pkg/xml",

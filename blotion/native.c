@@ -44,6 +44,8 @@ static char *text_of(const uint8_t *s, size_t n) {
   return t;
 }
 
+__attribute__((constructor)) static void hush(void) { av_log_set_level(AV_LOG_FATAL); }
+
 // Why the last call failed.
 uint64_t blot_why(uint8_t *out, size_t n) {
   size_t k = strlen(why);
@@ -79,7 +81,6 @@ static void video_free(Video *v) {
 }
 
 int64_t blot_video_open(const uint8_t *path, size_t n, int32_t threads) {
-  av_log_set_level(AV_LOG_FATAL);
   char *p = text_of(path, n);
   Video *v = calloc(1, sizeof *v);
   const AVCodec *dec = NULL;
@@ -248,7 +249,6 @@ static int enc_flush(Enc *e) {
 // Opens an encoder whose packets go to `part`, to be joined by `blot_join`. `opts` is ffmpeg's own `key=value:key=value`.
 int64_t blot_enc_open(const uint8_t *part, size_t pn, const uint8_t *codec, size_t cn, const uint8_t *pix, size_t xn, const uint8_t *opts, size_t on,
                       int32_t w, int32_t h, int32_t fps, int32_t threads, int32_t alpha) {
-  av_log_set_level(AV_LOG_ERROR);
   char *path = text_of(part, pn), *name = text_of(codec, cn), *pf = text_of(pix, xn), *o = text_of(opts, on);
   Enc *e = calloc(1, sizeof *e);
   const AVCodec *k = avcodec_find_encoder_by_name(name);
@@ -506,7 +506,6 @@ static int sink_all(AVFilterContext *sink, AVFrame *o, Sound *out) {
 
 // Reads sound from `from` for `len` seconds (all of it when below zero) as stereo floats at `rate`, through ffmpeg's `filter` when it isn't empty.
 int64_t blot_audio_open(const uint8_t *path, size_t n, const uint8_t *filter, size_t fn, double from, double len, int32_t rate) {
-  av_log_set_level(AV_LOG_FATAL);
   char *p = text_of(path, n), *fl = text_of(filter, fn);
   AVFormatContext *f = NULL;
   const AVCodec *d = NULL;

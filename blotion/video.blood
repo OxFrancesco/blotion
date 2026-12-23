@@ -1,7 +1,7 @@
 namespace blotion
 
 /// A decoder and the picture it last gave. Opened again in every worker.
-struct Feed { path: str, h: i64, w: u64, hh: u64, clear: bool, sound: bool, seconds: f64, fps: f64, px: Vec<u8>, al: Vec<u8>, soft: Vec<u8>, small: Vec<Frame>, small_ok: bool }
+struct Feed { path: str, h: i64, w: u64, hh: u64, clear: bool, sound: bool, seconds: f64, fps: f64, px: Vec<u8>, al: Vec<u8>, soft: Vec<u8>, small: Vec<Frame>, small_ok: bool, at: f64, turn: u64 }
 
 /// Footage a frame shows, noted on the dry run.
 @derive(Copy)
@@ -12,14 +12,34 @@ struct Cue { feed: u64, at: f64 }
 pub struct VideoInfo { pub w: u64, pub h: u64, pub seconds: f64, pub fps: f64, pub has_sound: bool, pub is_clear: bool }
 
 fn Frame.feed(mut f: Frame, path: str) -> u64 needs { Native } fails { Refused } {
-    for i in 0..f.feeds.len() { if f.feeds[i].path == path {
-        if f.feeds[i].h == 0 { f.feeds[i].h = open_video(path)? }
-        return i
-    } }
+    for i in 0..f.feeds.len() { if f.feeds[i].path == path { return i } }
+    f.add_feed(path)?
+}
+
+/// The decoder best placed to give `path` at `at`: one that's just behind, else one nobody needs on this frame, else a new one.
+/// Two scenes can so play the same file at different moments without sending one decoder back and forth.
+fn Frame.feed_at(mut f: Frame, path: str, at: f64) -> u64 needs { Native } fails { Refused } {
+    let best: Option<u64> = .None
+    let idle: Option<u64> = .None
+    let near: f64 = 1.0
+    for i in 0..f.feeds.len() {
+        if f.feeds[i].path != path { continue }
+        let d = at - f.feeds[i].at
+        if f.feeds[i].at >= 0.0 && d >= -0.0001 && d < near { best = .Some(i); near = d }
+        if f.feeds[i].turn != f.turn { idle = .Some(i) }
+    }
+    let i = if best is .Some(b) { b } else if idle is .Some(b) { b } else { f.add_feed(path)? }
+    if f.feeds[i].h == 0 { f.feeds[i].h = open_video(path)? }
+    f.feeds[i].at = at
+    f.feeds[i].turn = f.turn
+    i
+}
+
+fn Frame.add_feed(mut f: Frame, path: str) -> u64 needs { Native } fails { Refused } {
     let h = open_video(path)?
     let n: Vec<i64> = Vec.filled<i64>(6, 0i64)
     let _ = Native.video_info(h, mut n.items.slice_mut(0, 6))
-    f.feeds.push(Feed { path: path.clone(), h, w: n[0].to_u64(), hh: n[1].to_u64(), clear: n[2] != 0, sound: n[3] != 0, seconds: n[4].to_f64() / 1.0e6, fps: n[5].to_f64() / 1000.0, px: [], al: [], soft: [], small: [], small_ok: false })
+    f.feeds.push(Feed { path: path.clone(), h, w: n[0].to_u64(), hh: n[1].to_u64(), clear: n[2] != 0, sound: n[3] != 0, seconds: n[4].to_f64() / 1.0e6, fps: n[5].to_f64() / 1000.0, px: [], al: [], soft: [], small: [], small_ok: false, at: -1.0, turn: 0 })
     f.feeds.len() - 1
 }
 
@@ -39,14 +59,14 @@ pub fn Frame.video_info(mut f: Frame, path: str) -> VideoInfo needs { Native } f
 
 /// Lays the picture that `path` shows at `at` seconds over the box `to`. Any file, any moment, any number at once.
 pub fn Frame.video(mut f: Frame, path: str, at: f64, to: Place, look: Look) needs { Native } fails { Refused } {
-    let i = f.feed(path)?
+    let i = if f.plan { f.feed(path)? } else { f.feed_at(path, at)? }
     if f.noted(6, [i.to_f64(), at, to.x, to.y, to.w, to.h]) {
         let _ = f.noted(5, look_notes(look))
         f.cues.push(Cue { feed: i, at })
         return
     }
     if to.w <= 0.0 || to.h <= 0.0 { return }
-    let d = Feed { path: "", h: 0, w: 0, hh: 0, clear: false, sound: false, seconds: 0.0, fps: 0.0, px: [], al: [], soft: [], small: [], small_ok: false }
+    let d = Feed { path: "", h: 0, w: 0, hh: 0, clear: false, sound: false, seconds: 0.0, fps: 0.0, px: [], al: [], soft: [], small: [], small_ok: false, at: -1.0, turn: 0 }
     std.mem.swap(mut d, mut f.feeds[i])
     let ok = d.step(at + f.lean)
     if ok {

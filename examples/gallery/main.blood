@@ -1,0 +1,167 @@
+namespace gallery
+
+const W: u64 = 1280
+const H: u64 = 720
+const FPS: u64 = 30
+/// Frames a page lasts.
+const PAGE: u64 = 60
+
+struct Kit { type: blotion.Setter, font: u64, emoji: blotion.Pic, clip: str, titles: Vec<blotion.Stamp>, sunset: blotion.Pic, word: blotion.Pic, glow: blotion.Stamp, card: blotion.Stamp, edge: blotion.Stamp, solid: blotion.Stamp }
+
+const NAMES: [str; 8] = ["Shapes", "Lines that draw themselves", "Gradients and glow", "Blend modes", "Filters", "Turned and tilted", "Text", "Motion blur"]
+
+fn ink(rgb: u32) -> blotion.Ink { blotion.ink(rgb) }
+
+fn shapes(mut f: blotion.Frame, t: f64) {
+    let all: Vec<blotion.Path> = [blotion.circle(70.0), blotion.star(5, 35.0, 75.0), blotion.polygon(6, 70.0), blotion.triangle(140.0, .Up, 16.0), blotion.heart(130.0), blotion.pie(70.0, t / 60.0, 0.0, true, false), blotion.arrow(140.0, 100.0, 60.0, 40.0, .Right), blotion.callout(140.0, 90.0, 30.0, 40.0, 16.0, .Down), blotion.spark(140.0, 140.0), blotion.rect_path(140.0, 100.0, 24.0)]
+    let hues: [u32; 5] = [0xdc1f3a, 0xe8b840, 0x3a7bdc, 0x3fb27f, 0xeeeff1]
+    for i in 0..all.len() {
+        let s = blotion.Spring { delay: i.to_f64() * 2.0, damping: 12.0 }.at(t, FPS.to_f64())
+        let x = 160.0 + 240.0 * (i % 5).to_f64()
+        let y = 300.0 + 220.0 * (i / 5).to_f64()
+        f.stamp(all[i].center(x, y).fill(), 0.0, 0.0, ink(hues[i % 5]), blotion.Look { matrix: .Some(blotion.Matrix {}.scale(s, s).around(x, y)) })
+    }
+}
+
+fn lines(mut f: blotion.Frame, k: Kit, t: f64) needs { blotion.Native } fails { blotion.Refused } {
+    let p = blotion.track(t, [0.0, 50.0], [0.0, 1.0], blotion.ease(.Cubic).in_out())
+    let wave: Vec<(f64, f64)> = [(80.0 + i.to_f64() * 112.0, 260.0 + (if i % 2 == 0 { 50.0 } else { -50.0 })) for i in 0..11u64]
+    let w = blotion.smooth(wave)
+    f.stamp(w.evolve(p).stroke(blotion.Pen { width: 10.0 }), 0.0, 0.0, ink(0x3a7bdc), blotion.Look {})
+    let dot = w.along(w.length() * p)
+    f.stamp(blotion.circle(16.0).center(dot.x, dot.y).fill(), 0.0, 0.0, ink(0xe8b840), blotion.Look {})
+    f.stamp(blotion.Path.parse("M 80 400 L 1200 400").dash(30.0, 20.0, t * 4.0).stroke(blotion.Pen { width: 6.0, round: false }), 0.0, 0.0, ink(0x9a9ca3), blotion.Look {})
+    let line = k.type.set("marked by hand", blotion.Font { slot: k.font, size: 72.0 }, 90.0, 0.0)?
+    let wide = k.type.width("marked by hand", blotion.Font { slot: k.font, size: 72.0 })?
+    let at = blotion.Place { x: 640.0 - wide / 2.0, y: 500.0, w: wide, h: 90.0 }
+    f.stamp(blotion.rough(.Highlight, at, 3).evolve(p).stroke(blotion.Pen { width: 60.0, round: false }), 0.0, 0.0, ink(0x8a6a10), blotion.Look {})
+    f.stamp(line, at.x, at.y, ink(0xeeeff1), blotion.Look {})
+    f.stamp(blotion.rough(.Circle, at.inset(-30.0), 5).evolve(p).stroke(blotion.Pen { width: 5.0 }), 0.0, 0.0, ink(0xdc1f3a), blotion.Look {})
+}
+
+fn glows(mut f: blotion.Frame, k: Kit, t: f64) {
+    f.picture(k.sunset, blotion.place(0, 0, W, H), blotion.Look {})
+    f.stamp(k.glow, 390.0, 260.0, ink(0xdc1f3a), blotion.Look { opacity: 0.5 + 0.5 * std.f64.sin(t / 10.0) })
+    f.picture(k.word, blotion.Place { x: 390.0, y: 260.0, w: k.word.w.to_f64(), h: k.word.h.to_f64() }, blotion.Look {})
+    f.frost(blotion.place(80, 470, 300, 180), 14.0, 24.0)
+    f.rect(blotion.place(80, 470, 300, 180), ink(0xffffff), blotion.Look { opacity: 0.18, radius: 24.0 })
+    f.stamp(k.card, 860.0, 484.0, ink(0), blotion.Look { opacity: 0.6 })
+    f.rect(blotion.place(860, 470, 300, 180), ink(0xeeeff1), blotion.Look { radius: 24.0 })
+    f.picture(k.emoji, blotion.place(950, 500, 120, 120), blotion.Look {})
+}
+
+fn blends(mut f: blotion.Frame, k: Kit) {
+    let all: Vec<blotion.Blend> = [.Multiply, .Screen, .Overlay, .Darken, .Lighten, .ColorDodge, .ColorBurn, .HardLight, .SoftLight, .Difference, .Exclusion, .Hue, .Saturation, .Color, .Luminosity, .PlusLighter]
+    for i in 0..all.len() {
+        let b = blotion.place(90 + (i % 8) * 140, 200 + (i / 8) * 230, 120, 200)
+        f.picture(k.sunset, b, blotion.Look {})
+        f.rect(blotion.Place { x: b.x + 20.0, y: b.y + 40.0, w: 80.0, h: 120.0 }, ink(0x3a7bdc), blotion.Look { radius: 40.0, blend: all[i] })
+    }
+}
+
+fn filters(mut f: blotion.Frame, k: Kit, t: f64) needs { blotion.Native } fails { blotion.Refused } {
+    let all: Vec<blotion.Tone> = [blotion.Tone {}, blotion.Tone {}.grayscale(1.0), blotion.Tone {}.sepia(1.0), blotion.Tone {}.invert(1.0), blotion.Tone {}.hue(120.0), blotion.Tone {}.saturate(3.0), blotion.Tone {}.contrast(1.8), blotion.Tone {}.brightness(0.5)]
+    for i in 0..all.len() {
+        let b = blotion.place(100 + (i % 4) * 280, 190 + (i / 4) * 240, 240, 200)
+        f.video(k.clip, t / FPS.to_f64(), b.fit(16, 9, true), blotion.Look { inside: .Some(b), radius: 18.0 })?
+        f.tone(all[i], .Some(b))
+    }
+}
+
+fn turned(mut f: blotion.Frame, k: Kit, t: f64) needs { blotion.Native } fails { blotion.Refused } {
+    let b = blotion.place(60, 260, 480, 270)
+    f.video(k.clip, t / FPS.to_f64(), b, blotion.Look { radius: 24.0, matrix: .Some(blotion.Matrix {}.turn(-12.0 + t / 5.0).around(300.0, 395.0)) })?
+    let c = blotion.place(700, 230, 480, 330)
+    let g = f.open()
+    g.rect(c, ink(0xeeeff1), blotion.Look { radius: 24.0 })
+    g.video(k.clip, t / FPS.to_f64(), c.inset(20.0), blotion.Look { radius: 12.0, inside: .Some(c.inset(20.0)) })?
+    f.close(move g, blotion.Look { matrix: .Some(blotion.Matrix {}.tilt(10.0, -40.0 + t, 900.0).around(940.0, 395.0)) })
+}
+
+fn text(mut f: blotion.Frame, k: Kit, t: f64) needs { blotion.Native } fails { blotion.Refused } {
+    let s = "Lines wrap where they should, and long ones shrink to fit the box they are given."
+    let base = blotion.Font { slot: k.font, size: 60.0 }
+    let (size, rows) = k.type.fit_lines(s, base, 520.0, 4, 80.0)?
+    f.stamp(k.type.block(rows, blotion.Font { slot: k.font, size }, size * 1.3, 520.0, 0.0)?, 70.0, 200.0, ink(0xeeeff1), blotion.Look { opacity: blotion.track(t, [0.0, 15.0], [0.0, 1.0], blotion.linear()) })
+    f.stamp(k.edge, 700.0, 200.0, ink(0xdc1f3a), blotion.Look {})
+    f.stamp(k.solid, 700.0, 200.0, ink(0xffffff), blotion.Look {})
+    let lines: Vec<str> = ["A box that", "hugs every line", "of its text"]
+    let small = blotion.Font { slot: k.font, size: 44.0 }
+    let wide: Vec<f64> = []
+    for l in lines { wide.push(k.type.width(l, small)?) }
+    let box = blotion.text_box(wide, 64.0, 22.0, 18.0, 0.5)
+    let b = box.bounds()
+    f.stamp(box.fill(), 720.0, 420.0, ink(0xeeeff1), blotion.Look {})
+    f.stamp(k.type.block(lines, small, 64.0, b.w, 0.5)?, 720.0, 420.0, ink(0x111214), blotion.Look {})
+}
+
+fn moving(mut f: blotion.Frame, t: f64) {
+    let e = f.expose()
+    for i in 0..12u64 {
+        let q = t + i.to_f64() / 12.0 * 0.6
+        f.clear(ink(0x111214))
+        for r in 0..3u64 {
+            let x = 640.0 + 480.0 * std.f64.sin(q / (4.0 + r.to_f64() * 2.0))
+            f.stamp(blotion.circle(50.0).center(x, 270.0 + 150.0 * r.to_f64()).fill(), 0.0, 0.0, ink([0xdc1f3au32, 0xe8b840, 0x3a7bdc][r]), blotion.Look {})
+        }
+        e.add(f)
+    }
+    e.develop(mut f)
+}
+
+fn draw(mut f: blotion.Frame, k: Kit, page: u64, t: u64) needs { blotion.Native } fails { blotion.Refused } {
+    let q = t.to_f64()
+    f.clear(ink(0x111214))
+    match page {
+        0 => shapes(mut f, q)
+        1 => lines(mut f, k, q)?
+        2 => glows(mut f, k, q)
+        3 => blends(mut f, k)
+        4 => filters(mut f, k, q)?
+        5 => turned(mut f, k, q)?
+        6 => text(mut f, k, q)?
+        _ => moving(mut f, q)
+    }
+    f.stamp(k.titles[page], 60.0, 50.0, ink(0xffffff), blotion.Look {})
+}
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    if c.args.len() != 3 { fail blotion.Refused { why: "usage: gallery render OUT.mp4 -- FONT.ttf EMOJI.ttf CLIP" } }
+    let clip = c.args[2].clone()
+    let type = blotion.Setter.new()
+    let font = type.font(c.args[0])?
+    let pics = type.font(c.args[1])?
+    let big = blotion.Font { slot: font, size: 120.0 }
+    let word = type.set("Gradient", big, 150.0, 0.0)?
+    let edged = blotion.Font { slot: font, size: 96.0 }
+    let kit = Kit {
+        font, clip: clip.clone(),
+        emoji: type.emoji("🔥", pics)?,
+        titles: [type.set(s, blotion.Font { slot: font, size: 56.0 }, 80.0, 0.0)? for s in NAMES],
+        sunset: blotion.linear_gradient(W, H, 160.0, [blotion.Stop { at: 0.0, rgb: 0x2b1055 }, blotion.Stop { at: 0.55, rgb: 0xdc1f3a }, blotion.Stop { at: 1.0, rgb: 0xe8b840 }]),
+        glow: word.blur(18.0),
+        word: word.paint(blotion.linear_gradient(400, 100, 90.0, [blotion.Stop { at: 0.0, rgb: 0xffd27a }, blotion.Stop { at: 1.0, rgb: 0xff6fae }])),
+        card: blotion.shadow(300.0, 180.0, 24.0, 50.0),
+        edge: type.letters("Outlined", edged, 120.0)?.stroke(blotion.Pen { width: 18.0 }),
+        solid: type.set("Outlined", edged, 120.0, 0.0)?,
+        type: move type,
+    }
+    let ways: Vec<blotion.Transition> = [.Fade, .Slide(.Right), .Cube(.Left), .Iris, .Crosswarp, .Flip(.Left), .Wipe(.TopLeft)]
+    let show = blotion.Series.new(FPS)
+    for i in 0..NAMES.len() { if i > 0 { show.transition(ways[i - 1], blotion.even_timing(12)) }; show.scene(PAGE) }
+    let j = c.start(blotion.Video { w: W, h: H, fps: FPS, frames: show.frames(), name: "gallery" })?
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) {
+        for s in show.at(n) {
+            if s.into is .Some(how) { let g = f.open_solid(); draw(mut g, kit, s.index, s.frame)?; f.transition(move g, how, s.progress) }
+            else { draw(mut f, kit, s.index, s.frame)? }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}

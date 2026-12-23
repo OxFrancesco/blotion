@@ -102,14 +102,23 @@ pub fn Frame.picture(mut f: Frame, p: Pic, to: Place, look: Look) {
 }
 
 /// The straight way when the look allows it, pixel by pixel when it doesn't.
-fn Frame.lay_any(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8], to: Place, look: Look) {
+fn Frame.lay_any(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8], to: Place, look: Look) { f.lay_part(w, h, px, al, ah, .None, to, look) }
+
+/// The same when only `part` of the picture holds anything.
+fn Frame.lay_part(mut f: Frame, w: u64, h: u64, px: [u8], al: [u8], ah: [u8], part: Option<Place>, to: Place, look: Look) {
     let at = to
     if look.matrix is .Some(m) {
-        if !m.is_plain() { f.warp(Tex { w, h, px, al, ah, c: ink(0), flat: false }, to, look); return }
+        if !m.is_plain() { f.warp(Tex { w, h, px, al, ah, c: ink(0), flat: false, part }, to, look); return }
         at = Place { x: to.x * m.a + m.c, y: to.y * m.e + m.f, w: to.w * m.a, h: to.h * m.e }
     }
-    if !(look.blend is .Normal) { f.warp(Tex { w, h, px, al, ah, c: ink(0), flat: false }, to, look); return }
+    if !(look.blend is .Normal) { f.warp(Tex { w, h, px, al, ah, c: ink(0), flat: false, part }, to, look); return }
     let e = edge_of(at, if look.inside is .Some(_) { 0.0 } else { look.radius })
     if look.inside is .Some(p) { e = edge_of(p, look.radius).within(e) }
+    if part is .Some(q) {
+        let kx = at.w / w.to_f64()
+        let ky = at.h / h.to_f64()
+        let p = Edge { x0: std.f64.floor(at.x + q.x * kx) - 1.0, y0: std.f64.floor(at.y + q.y * ky) - 1.0, x1: std.f64.ceil(at.x + (q.x + q.w) * kx) + 1.0, y1: std.f64.ceil(at.y + (q.y + q.h) * ky) + 1.0, r: 0.0 }
+        if e.r <= 0.25 { e = e.within(p) }
+    }
     f.lay_picture(w, h, px, al, ah, at, e, faint(look.opacity))
 }
