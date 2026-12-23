@@ -109,9 +109,23 @@ esbuild turns the project into one script. QuickJS-ng, a small JavaScript engine
 
 | Seconds, three runs, by turns | Blotion | Remotion 4.0.550, concurrency 8 | Middle run | SSIM, whole video |
 |---|---|---|---|---|
-@@TABLE@@
+| **Titles**: words and shapes. 360 frames, 1920 × 1080 | 0.80, 0.79, 1.31 | 7.0, 6.6, 7.5 | **9 times faster** | 0.998 |
+| **Dashboard**: cards and a chart. 300 frames, 1920 × 1080 | 1.1, 1.1, 1.0 | 6.3, 5.9, 6.2 | **6 times faster** | 0.998 |
+| **Mixed**: footage, blurred backdrops, transitions, captions, sound. 600 frames, 1080 × 1920 | 10.1, 8.2, 7.9 | 44.2, 46.5, 42.5 | **5 times faster** | 0.992 |
+| **3D phone**: three.js with lights and a video on the screen. 300 frames, 1280 × 720 | 4.9, 5.0, 5.1 | 19.9, 19.8, 19.2 | **4 times faster** | 1.000 |
+| **Promo**: large soft glows and blended grain. 450 frames, 1920 × 1080 | 13.8, 13.6, 17.2 | 25.1, 27.1, 27.5 | **2 times faster** | 0.995 |
 
-@@SCORES@@
+Same machine as above, H.264 at CRF 14, `veryfast`. Bundling isn't counted for either. The first three are [our own scenes](bench/remotion/src/index.jsx), unchanged. The others are by [`remotion-dev/template-three`](https://github.com/remotion-dev/template-three) and [`claude-remotion-skill`](https://github.com/haidrrrry/claude-remotion-skill), both MIT. Remotion drew the 3D scene with `--gl=swangle`. For the dashboard a frame takes about 2 ms of JavaScript, 1 ms of layout and 8 ms of painting, each on one core.
+
+How alike the pictures are, at three to five moments of each video:
+
+| Projects | Videos | At 0.98 or better | Mean SSIM |
+|---|---|---|---|
+| Ten projects by other people: product promos, explainers, talk trailers, Tailwind templates, 3D ([list](bench/react/projects.txt)) | 33 | 31 | 0.990 |
+| Hand-drawn looks: chalk, crayon, watercolour | 7 | 1 | 0.831 |
+| [The lab](bench/react/lab/src): a scene for each library and feature | 58 | 54 | 0.993 |
+
+The hand-drawn looks are close to the eye, but their paper and pencil grain falls in other places. The rest is in [PORTING.md](PORTING.md#react-projects).
 
 Works: hooks, context, class components, portals, Suspense, effects with `delayRender`, CSS, CSS modules, Tailwind 3 and 4, pictures and data that are imported or fetched, Google Fonts, sound with a volume for each frame, D3, Recharts, Chart.js, GSAP, framer-motion, styled-components, date-fns, lodash, zod, icon sets, `<canvas>` in 2D, and three.js with `@remotion/three`, shaders included. WebGL is drawn by Mesa, in software when there is no graphics card.
 

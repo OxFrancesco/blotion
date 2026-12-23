@@ -80,7 +80,9 @@ Most of what falls short is noise. Paper, contour lines, white noise, shatter, s
 | `Sequence`, `Series`, `Loop`, `Freeze`, `interpolate`, `interpolateColors`, `spring`, `Easing`, `random` | Ported | Numbers checked against Remotion's. `premountFor` does nothing |
 | `Img`, `Video`, `OffthreadVideo`, `Audio`, `AnimatedImage`, `@remotion/media` | Ported | Trims, speed, loops, `volume` as a number or a function, `toneFrequency`, `onVideoFrame`. For style sheets a video is always a `<video>`, where Remotion also uses `<img>` and `<canvas>`, so rules for those tags may size it differently |
 | `transitions` | Ported | Fade, slide, wipe, flip, clock wipe, iris and custom ones are styles. The others use Blotion's own transitions, over black |
-@@PACKAGES@@
+| `paths`, `shapes`, `noise`, `captions`, `layout-utils`, `media-utils`, `animation-utils`, `motion-blur`, `google-fonts` | Ported | Paths, shapes, noise, captions and audio spectra are checked against 185 recorded values |
+| `gif`, `lottie`, `effects` | Ported | Drawn by Blotion, with the limits given for them below. Four scenes scored |
+| `fonts`, `animated-emoji`, `rounded-text-box`, `light-leaks`, `starburst`, `zod-types`, `preload` | Partly | Written from the documentation, not compared yet |
 | Style sheets, CSS modules, Tailwind 3 and 4 | Ported | Selectors, layers, media queries, variables, `oklch()`, `color-mix()`, `::before` and `::after`. Sass and Less are written but not tried |
 | `<canvas>` 2D | Ported | Drawn with Blotion's paths. Reading pixels back works, and is slow |
 | WebGL 1 and 2, three.js, `@remotion/three` | Partly | OpenGL ES 3 from Mesa, in software without a graphics card. No transform feedback |
@@ -90,7 +92,22 @@ Most of what falls short is noise. Paper, contour lines, white noise, shatter, s
 | Mapbox and MapLibre | No | They need Web Workers |
 | Web Workers, Web Audio, `<IFrame>`, `player` | No | |
 
-@@SCORETABLE@@
+Scored against Remotion 4.0.550 with [`bench/react/stills.mjs`](bench/react/stills.mjs), on 23 December 2026:
+
+| Project | Videos | Mean | Lowest | What differs |
+|---|---|---|---|---|
+| `template-three` | 1 | 1.000 | 1.000 | |
+| `Mockoops`, three projects | 5 | 0.984 | 0.926 | `<br>` straight inside a flex box takes no room |
+| `remotion-studio-monorepo`, 3D | 2 | 0.991 | 0.990 | |
+| `claude-remotion-skill` | 5 | 0.993 | 0.991 | |
+| `claude-faceless-shorts-creator` | 4 | 0.996 | 0.995 | |
+| `SwiftClip`, Tailwind 3 | 7 | 0.992 | 0.984 | |
+| `weilanx-claude-videos`, in Chinese | 4 | 0.987 | 0.986 | |
+| `shortvid.io` | 5 | 0.989 | 0.964 | |
+| `animation-styles`, hand-drawn | 7 | 0.831 | 0.586 | Grain from `feTurbulence` in other places, crayon a little less bright |
+| The lab, libraries and features | 58 | 0.993 | 0.882 | `cube()` at 1280 × 720 folds differently: 0.65 at its middle. Footage without a width sits in another box in three scenes |
+
+Sound was compared too: a talk 1.000, loops 0.997, and a changing volume with a clip at 1.25 times the speed 0.93 as correlation. Volumes follow the same curve, about a frame earlier.
 
 ## HTML and CSS
 
