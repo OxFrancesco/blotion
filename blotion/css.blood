@@ -82,7 +82,7 @@ fn Style.root() -> Style {
 
 /// What percentages and `em`, `vw` and `vh` are measured against.
 @derive(Copy)
-struct Scale { em: f64, rem: f64, vw: f64, vh: f64 }
+struct Units { em: f64, rem: f64, vw: f64, vh: f64 }
 
 /// Splits at `sep` outside brackets, trims, and drops empty pieces.
 fn css_split(s: str, sep: u8) -> Vec<str> {
@@ -129,7 +129,7 @@ fn css_unit(s: str) -> Option<(f64, str)> {
 
 fn css_num(s: str, other: f64) -> f64 { if css_unit(s.trim()) is .Some(v) { if v.1 == "%" { v.0 / 100.0 } else { v.0 } } else { other } }
 
-fn css_len(raw: str, k: Scale) -> Len {
+fn css_len(raw: str, k: Units) -> Len {
     let s = raw.trim()
     if s == "auto" || s == "none" || s == "normal" || s == "" || s == "max-content" || s == "fit-content" || s == "min-content" { return auto_len() }
     let (name, args) = css_call(s)
@@ -150,7 +150,7 @@ fn css_len(raw: str, k: Scale) -> Len {
 }
 
 /// `calc()`: sums of products, left to right.
-fn css_sum(s: str, k: Scale) -> Len {
+fn css_sum(s: str, k: Units) -> Len {
     let o = Len {}
     let sign: f64 = 1.0
     let term: Option<Len> = .None
@@ -192,7 +192,7 @@ fn css_is_color(s: str) -> bool {
 }
 
 /// One to four values around a box, as CSS spreads them: top, right, bottom, left.
-fn css_four(s: str, k: Scale) -> [Len; 4] {
+fn css_four(s: str, k: Units) -> [Len; 4] {
     let p = css_split(s, ' ')
     let v: Vec<Len> = [css_len(q, k) for q in p]
     let n = v.len()
@@ -205,7 +205,7 @@ fn css_pack(s: str) -> Pack {
     else if s == "space-around" { .Around } else if s == "space-evenly" { .Evenly } else if s == "baseline" { .Baseline } else if s == "auto" || s == "normal" { .Auto } else { .Start }
 }
 
-fn css_shades(s: str, k: Scale, current: Px) -> Vec<Shade> {
+fn css_shades(s: str, k: Units, current: Px) -> Vec<Shade> {
     let o: Vec<Shade> = []
     if s == "none" { return o }
     for one in css_split(s, ',') {
@@ -219,7 +219,7 @@ fn css_shades(s: str, k: Scale, current: Px) -> Vec<Shade> {
     o
 }
 
-fn css_steps(s: str, k: Scale) -> Vec<Step> {
+fn css_steps(s: str, k: Units) -> Vec<Step> {
     let o: Vec<Step> = []
     for one in css_split(s, ' ') {
         let (name, args) = css_call(one)
@@ -261,7 +261,7 @@ fn css_name(s: str) -> str {
 }
 
 /// Applies `name: value; name: value`.
-fn Style.apply(mut s: Style, text: str, base: Scale) {
+fn Style.apply(mut s: Style, text: str, base: Units) {
     // The font size first: everything in `em` depends on it.
     let all: Vec<(str, str)> = []
     for d in css_split(text, ';') {
@@ -272,11 +272,11 @@ fn Style.apply(mut s: Style, text: str, base: Scale) {
         if n == "font" { for w in css_split(v, ' ') { if css_unit(w) is .Some(u) { if u.1 != "" { s.size = css_len(w.split("/")[0], base).of(base.em) } } } }
         all.push((n, "$v"))
     }
-    let k = Scale { em: s.size, ..base }
+    let k = Units { em: s.size, ..base }
     for d in all { s.set(d.0, d.1, k) }
 }
 
-fn Style.set(mut s: Style, n: str, v: str, k: Scale) {
+fn Style.set(mut s: Style, n: str, v: str, k: Units) {
     if n == "display" { s.show = if v == "flex" || v == "inline-flex" { .Flex } else if v == "grid" { .Grid } else if v == "inline" { .Inline } else if v == "inline-block" { .InlineBlock } else if v == "none" { .None } else { .Block } }
     else if n == "position" { s.stand = if v == "relative" { .Relative } else if v == "absolute" { .Absolute } else if v == "fixed" { .Fixed } else { .Static } }
     else if n == "width" { s.width = css_len(v, k) }
@@ -439,7 +439,7 @@ fn css_tracks(v: str) -> Vec<str> {
 fn css_span(v: str) -> u64 { let p = css_split(v.replace("/", " "), ' '); if p.len() > 1 && p[0] == "span" { css_num(p[1], 1.0).to_u64() } else if p.len() == 2 { std.num.max(1, (css_num(p[1], 2.0) - css_num(p[0], 1.0)).to_u64()) } else { 1 } }
 
 /// `50% 20px`, `top right` and so on.
-fn css_spot(v: str, k: Scale) -> [Len; 2] {
+fn css_spot(v: str, k: Units) -> [Len; 2] {
     let o: [Len; 2] = [Len { part: 0.5 }, Len { part: 0.5 }]
     let i: u64 = 0
     for p in css_split(v, ' ') {

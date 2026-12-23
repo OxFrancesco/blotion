@@ -259,10 +259,10 @@ fn Tree.paint(t: Tree, mut w: Web, mut f: Frame, i: u64, x0: f64, y0: f64, brush
     f.close(move g, Look { opacity: op, inside: b.clip, radius: b.round, blend: s.blend })
 }
 
-fn Tree.scale_of(t: Tree, i: u64) -> Scale { Scale { em: t.nodes[i].style.size, ..t.k } }
+fn Tree.scale_of(t: Tree, i: u64) -> Units { Units { em: t.nodes[i].style.size, ..t.k } }
 
 /// One step of `filter`. Returns what's left of the opacity.
-fn Frame.css_filter(mut g: Frame, name: str, args: str, k: Scale, zoom: f64) -> f64 {
+fn Frame.css_filter(mut g: Frame, name: str, args: str, k: Units, zoom: f64) -> f64 {
     let one = Tone {}
     let v = css_num(args, if name == "blur" { 0.0 } else { 1.0 })
     if name == "blur" { g.blur(css_len(args, k).px * zoom) }
@@ -575,9 +575,9 @@ fn Tree.paint_back(t: Tree, mut w: Web, mut f: Frame, layer: Back, i: u64, at: P
 /// A colour of a gradient with its place, when one is given.
 struct Mark2 { c: Px, at: Option<Len> }
 
-fn stop_len(s: str, k: Scale) -> Len { if s.ends_with("deg") || s.ends_with("turn") || s.ends_with("rad") { Len { part: css_angle(s) / 360.0 } } else { css_len(s, k) } }
+fn stop_len(s: str, k: Units) -> Len { if s.ends_with("deg") || s.ends_with("turn") || s.ends_with("rad") { Len { part: css_angle(s) / 360.0 } } else { css_len(s, k) } }
 
-fn css_gradient(kind: str, args: str, w: f64, h: f64, k: Scale, current: u32) -> Pic {
+fn css_gradient(kind: str, args: str, w: f64, h: f64, k: Units, current: u32) -> Pic {
     let p = css_split(args, ',')
     let first: u64 = 0
     let head = ""
@@ -676,10 +676,10 @@ fn settle(m: Vec<Mark2>, whole: f64) -> (Vec<Stop>, f64, f64) {
     (move o, a, z)
 }
 
-fn reach_side(v: str, k: Scale, across: f64, a: f64, z: f64) -> f64 { if v == "closest-side" { std.num.min(a, z - a) } else if v == "farthest-side" { std.num.max(a, z - a) } else { css_len(v, k).of(across) } }
+fn reach_side(v: str, k: Units, across: f64, a: f64, z: f64) -> f64 { if v == "closest-side" { std.num.min(a, z - a) } else if v == "farthest-side" { std.num.max(a, z - a) } else { css_len(v, k).of(across) } }
 
 /// The shapes of `clip-path`, from the corner of the box.
-fn clip_path(s: str, w: f64, h: f64, k: Scale) -> Option<Path> {
+fn clip_path(s: str, w: f64, h: f64, k: Units) -> Option<Path> {
     let (name, args) = css_call(s)
     let o = Path.new()
     if name == "polygon" {
@@ -907,7 +907,7 @@ fn Web.lay_emoji(mut w: Web, mut f: Frame, text: str, fo: Font, x: f64, y: f64, 
 }
 
 /// Where a picture goes in its box, by `object-fit` and `object-position`.
-fn fitted(at: Place, w: f64, h: f64, fit: str, spot: str, k: Scale) -> Place {
+fn fitted(at: Place, w: f64, h: f64, fit: str, spot: str, k: Units) -> Place {
     if w <= 0.0 || h <= 0.0 || fit == "fill" { return at }
     let least = std.num.min(at.w / w, at.h / h)
     let z = if fit == "cover" { std.num.max(at.w / w, at.h / h) } else if fit == "none" { 1.0 } else if fit == "scale-down" { std.num.min(1.0, least) } else { least }

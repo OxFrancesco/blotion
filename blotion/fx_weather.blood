@@ -22,7 +22,7 @@ fn Sheet.take_layer(mut s: Sheet, v: Vec<f32>, with: bool, lighten: bool) {
     } }
 }
 /// How far from a place to the line from `a` to `b`.
-fn off_line(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+fn off_segment(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let l = (bx - ax) * (bx - ax) + (by - ay) * (by - ay)
     let t = if l > 0.0 { sat(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l) } else { 0.0 }
     std.f32.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay))
@@ -62,7 +62,7 @@ pub fn Sheet.rain_fall(mut s: Sheet, o: RainFall) {
         let wide = std.num.max(r, 0.5)
         for j in y0..y1 {
             for q in x0..x1 {
-                let k = sat(wide + 0.5 - off_line(q.to_f32() + 0.5, j.to_f32() + 0.5, x - lx, y - ly, x + lx, y + ly)) * thin
+                let k = sat(wide + 0.5 - off_segment(q.to_f32() + 0.5, j.to_f32() + 0.5, x - lx, y - ly, x + lx, y + ly)) * thin
                 if k > 0.0 { lay_over(mut v.items.slice_mut(0, len), (j * s.w + q) * 4, c, k * fade) }
             }
         }
@@ -126,7 +126,7 @@ pub fn Sheet.lightning(mut s: Sheet, o: Lightning) {
         let (y0, y1) = span_in(std.num.min(b.ay, b.by) - m, std.num.max(b.ay, b.by) + m, s.h)
         for y in y0..y1 {
             for x in x0..x1 {
-                let d = off_line(x.to_f32() + 0.5, y.to_f32() + 0.5, b.ax, b.ay, b.bx, b.by)
+                let d = off_segment(x.to_f32() + 0.5, y.to_f32() + 0.5, b.ax, b.ay, b.bx, b.by)
                 let i = y * row + x
                 core[i] = std.num.max(core[i], sat(r + 0.5 - d) * b.k)
                 if d < g { let q = d / g * 2.0; glow[i] = std.num.max(glow[i], std.f32.exp(0.0 - q * q) * b.k) }

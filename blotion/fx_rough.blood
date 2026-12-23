@@ -192,8 +192,8 @@ pub fn Sheet.roughen_edges(mut s: Sheet, o: RoughenEdges) {
 }
 
 /// `filmBurn`: holes with charred rims and glowing edges eat into the picture.
-pub struct FilmBurn { pub progress: f64 = 0.0, pub center: [f64; 2] = [0.5, 0.5], pub seed: f64 = 0.0 }
-pub fn Sheet.film_burn(mut s: Sheet, o: FilmBurn) {
+pub struct FilmBurnEffect { pub progress: f64 = 0.0, pub center: [f64; 2] = [0.5, 0.5], pub seed: f64 = 0.0 }
+pub fn Sheet.film_burn(mut s: Sheet, o: FilmBurnEffect) {
     if s.noted("filmBurn", "${o.progress} ${o.center[0]} ${o.center[1]} ${o.seed}") { return }
     if o.progress <= 0.0 { return }
     if o.progress >= 1.0 { s.clear(); return }
@@ -221,7 +221,7 @@ fn Sheet.rough_effect(mut s: Sheet, name: str, o: Options) -> bool {
     if name == "noise-displacement" { let d = NoiseDisplacement {}; s.noise_displacement(NoiseDisplacement { center: o.pair("center", d.center), radius: o.num("radius", d.radius), strength: o.num("strength", d.strength), seed: o.num("seed", 0.0), grainSize: o.num("grainSize", d.grainSize), passes: o.num("passes", d.passes), blur: o.num("blur", 0.0), feather: o.num("feather", d.feather), biasDirection: o.num("biasDirection", 0.0), biasAmount: o.num("biasAmount", 0.0) }) }
     else if name == "turbulent-displace" { let d = TurbulentDisplace {}; s.turbulent_displace(TurbulentDisplace { displacement: o.text("displacement", d.displacement), amount: o.num("amount", d.amount), size: o.num("size", d.size), offset: o.pair("offset", d.offset), complexity: o.num("complexity", 1.0), evolution: o.num("evolution", 0.0), cycleEvolution: o.on("cycleEvolution", false), cycle: o.num("cycle", 1.0), seed: o.num("seed", 0.0), pinning: o.text("pinning", d.pinning) }) }
     else if name == "roughen-edges" { let d = RoughenEdges {}; s.roughen_edges(RoughenEdges { amount: o.num("amount", d.amount), border: o.num("border", d.border), scale: o.num("scale", d.scale), seed: o.num("seed", d.seed) }) }
-    else if name == "film-burn" { let d = FilmBurn {}; s.film_burn(FilmBurn { progress: o.num("progress", d.progress), center: o.pair("center", d.center), seed: o.num("seed", d.seed) }) }
+    else if name == "film-burn" { let d = FilmBurnEffect {}; s.film_burn(FilmBurnEffect { progress: o.num("progress", d.progress), center: o.pair("center", d.center), seed: o.num("seed", d.seed) }) }
     else { return false }
     true
 }

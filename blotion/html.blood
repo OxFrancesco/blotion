@@ -8,7 +8,7 @@ struct TextRow { y: f64, h: f64, base: f64, bits: Vec<TextBit> }
 /// A word, or an element that stands in the line, at `x`.
 struct TextBit { node: u64, text: str, x: f64, w: f64, lift: f64, atom: bool }
 
-struct Tree { nodes: Vec<Node>, k: Scale }
+struct Tree { nodes: Vec<Node>, k: Units }
 
 fn Node.attr(n: Node, name: str) -> str { for a in n.attrs { if a.0 == name { return a.1.clone() } }; "" }
 
@@ -44,7 +44,7 @@ fn sheet_for(tag: str) -> str {
 
 /// Reads markup into a tree. It's forgiving: unknown elements act like spans, and what isn't closed closes itself.
 fn Tree.read(src: str, w: f64, h: f64) -> Tree {
-    let k = Scale { em: 16.0, rem: 16.0, vw: w, vh: h }
+    let k = Units { em: 16.0, rem: 16.0, vw: w, vh: h }
     let root = Style.root()
     root.width = px_len(w)
     root.height = px_len(h)
@@ -137,7 +137,7 @@ fn read_rules(s: str, mut o: Vec<(str, str)>) {
 
 fn Tree.add(mut t: Tree, parent: u64, tag: str, attrs: Vec<(str, str)>, rules: Vec<(str, str)>) -> u64 {
     let s = t.nodes[parent].style.child()
-    let k = Scale { em: s.size, ..t.k }
+    let k = Units { em: s.size, ..t.k }
     let base = sheet_for(tag)
     if base != "" { s.apply(base, k) }
     if tag == "AbsoluteFill" { s.apply("position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column", k) }

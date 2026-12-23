@@ -230,8 +230,8 @@ pub fn Sheet.radial_progressive_pixelate(mut s: Sheet, o: RadialProgressivePixel
 }
 
 /// `zoomBlur`: smears away from a point. The height of that point counts from the bottom, as Remotion's does.
-pub struct ZoomBlur { pub amount: f64 = 40.0, pub center: [f64; 2] = [0.5, 0.5], pub samples: f64 = 24.0 }
-pub fn Sheet.zoom_blur(mut s: Sheet, o: ZoomBlur) {
+pub struct ZoomBlurEffect { pub amount: f64 = 40.0, pub center: [f64; 2] = [0.5, 0.5], pub samples: f64 = 24.0 }
+pub fn Sheet.zoom_blur(mut s: Sheet, o: ZoomBlurEffect) {
     if s.noted("zoomBlur", "${o.amount} ${o.center[0]} ${o.center[1]} ${o.samples}") { return }
     let n = std.num.clamp(o.samples, 1.0, 64.0).to_u64()
     if n < 2 || o.amount == 0.0 { return }
@@ -283,7 +283,7 @@ fn Sheet.blur_effect(mut s: Sheet, name: str, o: Options) -> bool {
     else if name == "radial-progressive-blur" { let d = RadialProgressiveBlur {}; s.radial_progressive_blur(RadialProgressiveBlur { center: o.pair("center", d.center), width: o.num("width", d.width), height: o.num("height", d.height), rotation: o.num("rotation", d.rotation), start: o.num("start", d.start), startBlur: o.num("startBlur", d.startBlur), endBlur: o.num("endBlur", d.endBlur) }) }
     else if name == "linear-progressive-pixelate" { let d = LinearProgressivePixelate {}; s.linear_progressive_pixelate(LinearProgressivePixelate { start: o.pair("start", d.start), end: o.pair("end", d.end), startBlockSize: o.num("startBlockSize", d.startBlockSize), endBlockSize: o.num("endBlockSize", d.endBlockSize) }) }
     else if name == "radial-progressive-pixelate" { let d = RadialProgressivePixelate {}; s.radial_progressive_pixelate(RadialProgressivePixelate { center: o.pair("center", d.center), width: o.num("width", d.width), height: o.num("height", d.height), rotation: o.num("rotation", d.rotation), start: o.num("start", d.start), startBlockSize: o.num("startBlockSize", d.startBlockSize), endBlockSize: o.num("endBlockSize", d.endBlockSize) }) }
-    else if name == "zoom-blur" { let d = ZoomBlur {}; s.zoom_blur(ZoomBlur { amount: o.num("amount", d.amount), center: o.pair("center", d.center), samples: o.num("samples", d.samples) }) }
+    else if name == "zoom-blur" { let d = ZoomBlurEffect {}; s.zoom_blur(ZoomBlurEffect { amount: o.num("amount", d.amount), center: o.pair("center", d.center), samples: o.num("samples", d.samples) }) }
     else if name == "light-trail" { let d = LightTrail {}; s.light_trail(LightTrail { direction: o.num("direction", d.direction), distance: o.num("distance", d.distance), intensity: o.num("intensity", d.intensity), decay: o.num("decay", d.decay), threshold: o.num("threshold", d.threshold), samples: o.num("samples", d.samples), color: o.text("color", d.color) }) }
     else { return s.lens_effect(name, o) }
     true

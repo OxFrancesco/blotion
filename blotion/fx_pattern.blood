@@ -15,7 +15,7 @@ fn cycle(i: f32, n: u64) -> u64 { let m = n.to_f32(); std.num.min(wrap(i, m).to_
 
 /// Lays `how`'s colour over each pixel. It gets the place from the middle with y going up, turned by `angle` degrees.
 /// With `mask`, nothing is drawn where the picture is clear.
-fn Sheet.pattern(mut s: Sheet, angle: f64, mask: bool, how: (f32, f32) -> Px) {
+fn Sheet.lay_marks(mut s: Sheet, angle: f64, mask: bool, how: (f32, f32) -> Px) {
     let (sn, cs) = std.f64.sin_cos(angle * PI / 180.0)
     let n = sn.to_f32()
     let c = cs.to_f32()
@@ -89,7 +89,7 @@ pub fn Sheet.checkerboard(mut s: Sheet, o: Checkerboard) {
     let one = cell + o.gap.to_f32()
     let ox = o.offsetX.to_f32()
     let oy = o.offsetY.to_f32()
-    s.pattern(o.angle, o.maskToSourceAlpha) { x, y => {
+    s.lay_marks(o.angle, o.maskToSourceAlpha) { x, y => {
         let i = std.f32.floor((x + ox) / one)
         let j = std.f32.floor((y + oy) / one)
         if x + ox - i * one >= cell || y + oy - j * one >= cell { Px {} } else { c[cycle(i + j, c.len())] }
@@ -105,7 +105,7 @@ pub fn Sheet.lines(mut s: Sheet, o: Lines) {
     let gap = o.gap.to_f32()
     let off = o.offset.to_f32()
     let tall = o.direction == "vertical"
-    s.pattern(o.angle, o.maskToSourceAlpha) { x, y => striped(c, (if tall { x } else { y }) + off, thick, gap) }
+    s.lay_marks(o.angle, o.maskToSourceAlpha) { x, y => striped(c, (if tall { x } else { y }) + off, thick, gap) }
 }
 
 /// `waves`: stripes that bend like a sine.
@@ -120,7 +120,7 @@ pub fn Sheet.waves(mut s: Sheet, o: Waves) {
     let k = (2.0 * PI / o.wavelength).to_f32()
     let phase = (o.phase * PI / 180.0).to_f32()
     let tall = o.direction == "vertical"
-    s.pattern(o.angle, o.maskToSourceAlpha) { x, y => {
+    s.lay_marks(o.angle, o.maskToSourceAlpha) { x, y => {
         let (a, b) = if tall { (x, y) } else { (y, x) }
         striped(c, a + std.f32.sin(b * k + phase) * far + off, thick, gap)
     } }
@@ -137,7 +137,7 @@ pub fn Sheet.zigzag(mut s: Sheet, o: Zigzag) {
     let far = o.amplitude.to_f32()
     let wide = o.wavelength.to_f32()
     let tall = o.direction == "vertical"
-    s.pattern(o.angle, o.maskToSourceAlpha) { x, y => {
+    s.lay_marks(o.angle, o.maskToSourceAlpha) { x, y => {
         let (a, b) = if tall { (x, y) } else { (y, x) }
         striped(c, a + (1.0 - 4.0 * std.f32.abs(fract(b / wide) - 0.5)) * far + off, thick, gap)
     } }
@@ -153,7 +153,7 @@ pub fn Sheet.rings(mut s: Sheet, o: Rings) {
     let off = o.offset.to_f32()
     let cx = (o.center[0] - 0.5).to_f32() * s.w.to_f32()
     let cy = (0.5 - o.center[1]).to_f32() * s.h.to_f32()
-    s.pattern(0.0, o.maskToSourceAlpha) { x, y => striped(c, std.f32.hypot(x - cx, y - cy) + off, thick, gap) }
+    s.lay_marks(0.0, o.maskToSourceAlpha) { x, y => striped(c, std.f32.hypot(x - cx, y - cy) + off, thick, gap) }
 }
 
 /// `starburst`: rays from a point, in place of the picture. It has no see-through colours.
@@ -265,7 +265,7 @@ pub fn Sheet.gridlines(mut s: Sheet, o: Gridlines) {
     let ox = o.offsetX.to_f32()
     let oy = o.offsetY.to_f32()
     let t = Tilted.of(o.rotation, o.rotationX, o.rotationY, o.perspective)
-    s.pattern(0.0, o.maskToSourceAlpha) { x, y => {
+    s.lay_marks(0.0, o.maskToSourceAlpha) { x, y => {
         let (u, v, near) = t.at(x, y)
         if !near { return Px {} }
         // Widths are in pixels of the picture, so the grid's own units are measured across one of them.
@@ -594,7 +594,7 @@ pub fn Sheet.contour_lines(mut s: Sheet, o: ContourLines) {
     let ox = o.offsetX.to_f32()
     let oy = o.offsetY.to_f32()
     let salt = seeded(o.seed)
-    s.pattern(0.0, o.maskToSourceAlpha) { x, y => {
+    s.lay_marks(0.0, o.maskToSourceAlpha) { x, y => {
         let h = land(x + ox, y + oy, scale, detail, smooth, salt)
         let gx = land(x + ox + 1.0, y + oy, scale, detail, smooth, salt) - h
         let gy = land(x + ox, y + oy + 1.0, scale, detail, smooth, salt) - h
@@ -617,7 +617,7 @@ pub fn Sheet.liquid_contours(mut s: Sheet, o: LiquidContours) {
     let oy = o.offsetY.to_f32()
     let phase = o.phase.to_f32()
     let salt = seeded(o.seed)
-    s.pattern(0.0, false) { x, y => {
+    s.lay_marks(0.0, false) { x, y => {
         let h = land(x + ox, y + oy, scale, detail, 0.0, salt)
         let gx = land(x + ox + 1.0, y + oy, scale, detail, 0.0, salt) - h
         let gy = land(x + ox, y + oy + 1.0, scale, detail, 0.0, salt) - h

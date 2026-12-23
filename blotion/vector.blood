@@ -88,7 +88,7 @@ fn Drawing.styles(d: Drawing, i: u64) -> Vec<(str, str)> {
 }
 fn style_of(s: Vec<(str, str)>, name: str) -> str { let o = ""; for a in s { if a.0 == name { o = a.1.clone() } }; if o == "none" { "" } else { o } }
 
-fn Coat.set(mut c: Coat, n: str, v: str, k: Scale) {
+fn Coat.set(mut c: Coat, n: str, v: str, k: Units) {
     if v == "inherit" { return }
     if n == "fill" { c.fill = v.clone() } else if n == "stroke" { c.stroke = v.clone() } else if n == "stroke-width" { c.width = css_len(v, k).of(k.vw) } else if n == "stroke-linecap" { c.cap = v.clone() } else if n == "stroke-linejoin" { c.join = v.clone() }
     else if n == "stroke-miterlimit" { c.miter = css_num(v, 4.0) } else if n == "stroke-dashoffset" { c.shift = css_len(v, k).of(k.vw) } else if n == "fill-opacity" { c.fill_a = unit(css_num(v, 1.0)) } else if n == "stroke-opacity" { c.stroke_a = unit(css_num(v, 1.0)) }
@@ -100,7 +100,7 @@ fn Coat.set(mut c: Coat, n: str, v: str, k: Scale) {
 }
 
 /// `transform` as SVG writes it: numbers with spaces or commas, `rotate` around a point, `matrix`.
-fn svg_turn(s: str, k: Scale) -> Matrix {
+fn svg_turn(s: str, k: Units) -> Matrix {
     let o = Matrix {}
     let all = css_split(s.replace(") ", ")\n").replace(")", ") "), ' ')
     let q = all.len()
@@ -121,7 +121,7 @@ fn svg_turn(s: str, k: Scale) -> Matrix {
 }
 
 /// The outline of a shape element, in its own units.
-fn Tag.path(m: Tag, k: Scale) -> Option<Path> {
+fn Tag.path(m: Tag, k: Units) -> Option<Path> {
     let o = Path.new()
     let t = m.tag
     if t == "path" { return .Some(Path.parse(m.get("d"))) }
@@ -210,7 +210,7 @@ fn Web.lay_svg(mut w: Web, mut f: Frame, doc: str, to: Place, brush: Brush, s: S
     for i in 0..d.marks.len() { if d.marks[i].tag == "svg" { root = i; break } }
     if root == 0 { return }
     let b = brush
-    let k = Scale { em: s.size, rem: 16.0, vw: to.w, vh: to.h }
+    let k = Units { em: s.size, rem: 16.0, vw: to.w, vh: to.h }
     let v = css_split(d.marks[root].get("viewBox").replace(",", " "), ' ')
     let m = Matrix {}
     if v.len() == 4 {
@@ -235,7 +235,7 @@ fn Web.lay_svg(mut w: Web, mut f: Frame, doc: str, to: Place, brush: Brush, s: S
 }
 
 /// Draws one element and what's inside it. `shape` draws it white and whole, to clip with.
-fn Web.lay_mark(mut w: Web, mut f: Frame, d: Drawing, i: u64, over: Coat, turn: Matrix, b: Brush, k: Scale, shape: bool) needs { Native, std.sys.Fs } fails { Refused } {
+fn Web.lay_mark(mut w: Web, mut f: Frame, d: Drawing, i: u64, over: Coat, turn: Matrix, b: Brush, k: Units, shape: bool) needs { Native, std.sys.Fs } fails { Refused } {
     let tag = d.marks[i].tag.clone()
     if tag == "defs" || tag == "linearGradient" || tag == "radialGradient" || tag == "clipPath" || tag == "mask" || tag == "filter" || tag == "symbol" || tag == "style" || tag == "title" || tag == "desc" || tag == "pattern" || tag == "marker" { return }
     let s = d.styles(i)
@@ -307,7 +307,7 @@ fn Web.lay_mark(mut w: Web, mut f: Frame, d: Drawing, i: u64, over: Coat, turn: 
     w.lay_inside(mut f, d, i, tag, path, c, m, part, k, shape)?
 }
 
-fn Web.lay_inside(mut w: Web, mut f: Frame, d: Drawing, i: u64, tag: str, path: Option<Path>, c: Coat, m: Matrix, b: Brush, k: Scale, shape: bool) needs { Native, std.sys.Fs } fails { Refused } {
+fn Web.lay_inside(mut w: Web, mut f: Frame, d: Drawing, i: u64, tag: str, path: Option<Path>, c: Coat, m: Matrix, b: Brush, k: Units, shape: bool) needs { Native, std.sys.Fs } fails { Refused } {
     if path is .Some(p) {
         if !c.seen { return }
         let r = p.bounds()
@@ -421,7 +421,7 @@ fn Drawing.shaded(d: Drawing, g: u64, s: Stamp, r: Place, m: Matrix, current: Px
     for i in 0..1025u64 { lut.push(plain_stop(stops.view_of(), i.to_f64() / 1024.0)) }
     let n = d.marks[g]
     let own = n.get("gradientUnits") == "userSpaceOnUse"
-    let u = if n.get("gradientTransform") == "" { Matrix {} } else { svg_turn(n.get("gradientTransform"), Scale { em: 16.0, rem: 16.0, vw: 1.0, vh: 1.0 }) }
+    let u = if n.get("gradientTransform") == "" { Matrix {} } else { svg_turn(n.get("gradientTransform"), Units { em: 16.0, rem: 16.0, vw: 1.0, vh: 1.0 }) }
     if !own { u = u.then(Matrix {}.scale(std.num.max(r.w, 0.0001), std.num.max(r.h, 0.0001)).move_by(r.x, r.y)) }
     let .Some(back) = u.then(m).back() else { return .None }
     let line = n.tag == "linearGradient"
@@ -505,7 +505,7 @@ fn Frame.light_as_alpha(mut f: Frame) {
 }
 
 /// A line of text, with its `tspan`s one after another. Returns where the pen ends.
-fn Web.lay_line_of_text(mut w: Web, mut f: Frame, d: Drawing, i: u64, c: Coat, m: Matrix, b: Brush, k: Scale, shape: bool) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
+fn Web.lay_line_of_text(mut w: Web, mut f: Frame, d: Drawing, i: u64, c: Coat, m: Matrix, b: Brush, k: Units, shape: bool) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
     let bits: Vec<(u64, f64, f64)> = []
     let coats: Vec<Coat> = []
     let x = d.marks[i].num("x", k.vw, 0.0) + d.marks[i].num("dx", k.vw, 0.0)
