@@ -7,9 +7,6 @@ on:
       runs:
         description: Renders of each scene by each side
         default: "10"
-  push:
-    branches: [bench-duel]
-    paths: [bench/duel/**, .github/workflows/duel.yml]
 permissions:
   contents: read
 concurrency:

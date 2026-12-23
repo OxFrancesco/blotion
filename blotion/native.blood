@@ -40,6 +40,7 @@ pub extern service Native {
     fn line_room(lane: i32, n: i64) -> i32 = "blot_line_room"
     fn line_read(lane: i32, n: i64) -> i32 = "blot_line_read"
     fn line_show(lane: i32, n: i64, clip: i32, at: f64, h: i64, t: f64) -> i32 = "blot_line_show"
+    fn line_drop(lane: i32, h: i64) = "blot_line_drop"
     fn line_shut(lane: i32, h: i64) = "blot_line_shut"
     fn line_clip(clip: i32, at: f64, mut px: [u8], mut al: [u8]) -> i32 = "blot_line_clip"
     fn video_size(h: i64) -> i64 = "blot_video_size"

@@ -49,3 +49,4 @@ The first four are the older benchmark's scenes, or close to them. The other fou
 - No graphics card was used. Remotion can use one for some effects, and either can encode on one.
 - It's a render from start to finish. Remotion's live editor, React and its libraries aren't part of it.
 - Blotion's author made this benchmark. That's why all of it is here.
+- Slides and effects score only 0.93 for likeness. Their test pictures are noise, where the smallest rounding difference counts everywhere. By eye they're the same.

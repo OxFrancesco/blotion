@@ -1108,8 +1108,9 @@ int32_t blot_line_show(int32_t l, int64_t n, int32_t clip, double at, int64_t h,
   LOCK; a->shot[k].refs++; a->shown[s][a->shows[s]++] = (Shown){clip, k, at}; OPEN;
   return 1;
 }
-// The reader closes a clip, and lets go of the picture it kept.
-void blot_line_shut(int32_t l, int64_t h) { Video *v = P(h); if (v->pic) { LOCK; line->lane[l].shot[v->pic - 1].refs--; OPEN; } video_free(v); }
+// The reader lets go of the picture it kept of a clip. Kept pictures would fill the pool when clips change fast.
+void blot_line_drop(int32_t l, int64_t h) { Video *v = P(h); if (v->pic) { LOCK; line->lane[l].shot[v->pic - 1].refs--; v->pic = 0; OPEN; } }
+void blot_line_shut(int32_t l, int64_t h) { blot_line_drop(l, h); video_free(P(h)); }
 
 // The decoded picture of clip `clip` at `at` for the picture being drawn. 1 new, 0 the same as last time, -2 nobody read it.
 int32_t blot_line_clip(int32_t clip, double at, uint8_t *px, size_t n, uint8_t *al, size_t an) {

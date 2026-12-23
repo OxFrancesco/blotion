@@ -305,6 +305,8 @@ fn Job.read_lane(j: Job, mut f: Frame, l: i32) needs { Native } fails { Refused 
             if Native.line_room(l, n.to_i64()) < 0 { fail refused() }
             f.turn += 1
             if n.to_i64() == part[0] || j.keys[n] != j.keys[n - 1] {
+                // Only what was on screen a moment ago may stay for this picture.
+                for i in 0..f.feeds.len() { if f.feeds[i].h != 0 && f.feeds[i].turn + 1 < f.turn { Native.line_drop(l, f.feeds[i].h) } }
                 for i in 0..j.cues[n].len() {
                     let c = j.cues[n][i]
                     let twice = false

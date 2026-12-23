@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."; export PATH=$HOME/.blood/bin:$PATH; o=${OUT:-out/duel}; mkdir -p "$o"; log=$o/setup.txt; : > "$log"
 t() { local n=$1 s; shift; s=$(date +%s.%N); "$@" > "$o/last.log" 2>&1 || { tail -20 "$o/last.log"; exit 1; }; awk -v n="$n" -v a="$s" -v b="$(date +%s.%N)" 'BEGIN { printf "%-44s %.1f s\n", n, b - a }' | tee -a "$log"; }
 t "Blotion: setup.sh, compiler and libraries" ./setup.sh
-[ -f out/clips/s9.png ] || t "test pictures and clips" bash bench/clips.sh out/clips
+[ -f out/clips/done ] || t "test pictures and clips" bash bench/clips.sh out/clips
 build() { for p in titles page mix; do blood build $p.main -o out/$p; done; blood build duel.main -o out/duel-scenes; }
 t "Blotion: building all four programs" build
 cd bench/remotion; mkdir -p public; cp ../../out/clips/* public/; o=../../$o log=../../$log

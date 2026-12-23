@@ -109,18 +109,26 @@ def tune():
         if scene in VIDEO: tryit(tag="media" if k["tag"] == "offthread" else "offthread")
         best[scene] = k; json.dump(best, open(out + "/best.json", "w"), indent=1); print(f"{scene}: best {t:.2f} s with {k}", flush=True)
 
+def fresh(name):
+    """A new file for this session. An older one keeps its data under another name, because its settings may differ."""
+    p = f"{out}/{name}.jsonl"
+    if os.path.exists(p): os.rename(p, f"{out}/{name}-until-{int(os.path.getmtime(p))}.jsonl")
+    return open(p, "a")
+
 def run(n):
-    ready(); best = json.load(open(out + "/best.json")); log = open(out + "/runs.jsonl", "a"); random.seed(int(time.time()))
+    ready(); best = json.load(open(out + "/best.json")); log = fresh("runs"); random.seed(int(time.time()))
     jobs = [(i, s, side) for i in range(n) for s in scenes for side in ("blotion", "blotion-fast", "remotion", "remotion-best")]
     # A new random order for every round, so that slow minutes on the machine hit everyone.
     for i in range(n):
         round_ = [j for j in jobs if j[0] == i]; random.shuffle(round_)
         for _, s, side in round_:
-            f = f"{out}/videos/{s}-{side}.mp4"; cmd = blotion(s, f, side == "blotion-fast") if side.startswith("blotion") else remotion(s, f, best[s] if side == "remotion-best" else {})
-            r = one(side, s, *cmd, f); r["round"] = i; log.write(json.dumps(r) + "\n"); log.flush(); print(f"{i} {s:8} {side:14} {r['seconds']:8.2f} s {r['cpu']:8.1f} s cpu {r['held'] / 2**20:7.0f} MB {'' if r['ok'] else 'FAILED ' + r['said'][-160:]}", flush=True)
+            f, now = f"{out}/videos/{s}-{side}.mp4", f"{out}/videos/now.mp4"; cmd = blotion(s, now, side == "blotion-fast") if side.startswith("blotion") else remotion(s, now, best[s] if side == "remotion-best" else {})
+            r = one(side, s, *cmd, now); r["round"] = i
+            if r["ok"]: os.replace(now, f) # the report compares the last good one
+            log.write(json.dumps(r) + "\n"); log.flush(); print(f"{i} {s:8} {side:14} {r['seconds']:8.2f} s {r['cpu']:8.1f} s cpu {r['held'] / 2**20:7.0f} MB {'' if r['ok'] else 'FAILED ' + r['said'][-160:]}", flush=True)
 
 def least():
-    ready(); best = json.load(open(out + "/best.json")); log = open(out + "/least.jsonl", "a"); f = out + "/videos/least.mp4"; full = int(read("/proc/meminfo").split()[1]) * 1024
+    ready(); best = json.load(open(out + "/best.json")); log = fresh("least"); f = out + "/videos/least.mp4"; full = int(read("/proc/meminfo").split()[1]) * 1024
     for s in [x for x in ("titles", "page", "footage", "mix") if x in scenes]:
         # Remotion also gets its thriftiest way: one page at a time.
         for side, make in (("blotion", lambda: blotion(s, f)), ("remotion-best", lambda: remotion(s, f, best[s])), ("remotion-one-page", lambda: remotion(s, f, {**best[s], "concurrency": 1}))):
@@ -165,8 +173,8 @@ def report():
     for s in scenes:
         a, b = (f"{out}/videos/{s}-{x}.mp4" for x in ("blotion", "remotion-best"))
         if not (os.path.exists(a) and os.path.exists(b)): continue
-        t = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-i", a, "-i", b, "-lavfi", "ssim", "-f", "null", "-"], capture_output=True, text=True).stderr; ssim = t.rsplit("All:", 1)[-1].split()[0] if "All:" in t else "?"
-        L.append(f"| {s} | {float(ssim):.4f} | {os.path.getsize(a) / 1000:.0f} KB | {os.path.getsize(b) / 1000:.0f} KB | {', '.join(f'{k}={v}' for k, v in best[s].items())} |")
+        t = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-i", a, "-i", b, "-lavfi", "ssim", "-f", "null", "-"], capture_output=True, text=True).stderr; ssim = float(t.rsplit("All:", 1)[-1].split()[0]) if "All:" in t else 0.0
+        L.append(f"| {s} | {ssim:.4f} | {os.path.getsize(a) / 1000:.0f} KB | {os.path.getsize(b) / 1000:.0f} KB | {', '.join(f'{k}={v}' for k, v in best[s].items())} |")
     text = "\n".join(L) + "\n"; open(out + "/report.md", "w").write(text); print(text)
 
 if __name__ == "__main__":
