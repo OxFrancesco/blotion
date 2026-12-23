@@ -218,3 +218,15 @@ test "a line on the ground stays whole where it is far away and seen flat" {
     for x in 60..260u64 { let most: f64 = 0.0; for y in 90..115u64 { most = std.f64.max(most, m.at(x, y)) }; if most < 0.12 { holes += 1 } }
     assert holes == 0
 }
+
+test "chalk is kept only where nothing stands in front" {
+    let m = ChalkMask.new(64, 64)
+    let l = ChalkLines.new(0.2, 1)
+    l.line(0.0, 0.5, 1.0, 0.5)
+    m.draw(l, ChalkLook { width: 0.2 }, ChalkView.flat(0.0, 0.0, 64.0, 6.0), 100.0)
+    assert m.at(16, 32) > 0.3 && m.at(48, 32) > 0.3
+    let k: Vec<u8> = []
+    for i in 0..4096u64 { k.push(if i % 64 < 32 { 255 } else { 0 }) }
+    m.keep(k)
+    assert m.at(16, 32) > 0.3 && m.at(48, 32) == 0.0
+}

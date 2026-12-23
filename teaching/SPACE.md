@@ -43,7 +43,7 @@ What isn't physics: the disc's texture, its glow and its smoke. `beam` tones dow
 
 ## Speed
 
-A 1080p frame on one core of an 8-core cloud machine: the black hole takes 115 to 150 ms, everything in it included. A body of 430,000 grains takes about 60 ms. Lines and dust take 40 to 110 ms, and up to 200 ms when 200,000 grains fly at once.
+A 1080p frame on one core of an 8-core cloud machine: the black hole takes 115 to 150 ms, everything in it included. A frame with a body of 430,000 grains takes about 120 ms at 1080p and 65 ms at 960x540, with everything else in it. Lines and dust take 40 to 110 ms, and up to 200 ms when 200,000 grains fly at once.
 
 ## Limits
 
