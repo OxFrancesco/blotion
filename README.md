@@ -78,7 +78,7 @@ Run a built program without arguments to see every option. `./blotion.sh font "I
 
 ## Blotion-Teaching
 
-[`teaching`](teaching/README.md) is a package for explainers. It has chalk that writes by itself, with a stick, dust and a wiper, on a board it draws or on your own pictures of one.
+[`teaching`](teaching/CHALK.md) is a package for explainers. It has chalk that writes by itself, with a stick, dust and a wiper, on a board it draws or on your own pictures of one.
 
 ```sh
 ./blotion.sh render board.main out/board.mp4

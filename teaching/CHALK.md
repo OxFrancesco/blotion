@@ -1,8 +1,7 @@
-# Blotion-Teaching
+# Chalk
 
-What explainers are made of, drawn with Blotion. This page covers chalk. See [`examples/board`](examples/board/main.blood) for a whole video: a title, a diagram, a tally and a wiper, with no picture files.
+Chalk writing for Blotion-Teaching. See [`examples/board`](examples/board/main.blood) for a whole video: a title, a diagram, a tally and a wiper, with no picture files.
 
-## Chalk
 
 Everything is in metres on the board: `u` to the right and `v` down from its top left corner. A **view** says how the board gets onto the picture. Chalk is drawn at the size it's seen, so it's as sharp close up as it is from far away.
 
