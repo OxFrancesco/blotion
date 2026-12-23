@@ -14,6 +14,10 @@ sudo python3 bench/duel/duel.py report
 
 Or fork the repository and run **Benchmark against Remotion** under Actions. It runs on GitHub's machines and attaches every single measurement.
 
+## Results
+
+[`results/8-cores`](results/8-cores/report.md) is the machine in the README. [`results/github`](results/github) is a public run on GitHub's machines with 4 processors. Its `mix` scene is left out, because Remotion's newer video tag drew that backdrop smaller. The scene is fixed, and a new run replaces it. `python3 graphic.py OUT_DIR RUNS.jsonl` draws the picture in the README.
+
 ## What makes it fair
 
 - **Remotion is tuned first, Blotion isn't.** For each scene and machine, `tune` tries one or many Chrome processes, both video tags, four numbers of pages at once and five drawing backends, and keeps the fastest. Remotion then runs both ways, tuned and as it comes, and Blotion is compared with whichever was faster. Blotion runs with its defaults, and once more with `--encoders`, which trades memory for speed on videos that are quick to draw.

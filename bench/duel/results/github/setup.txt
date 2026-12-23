@@ -1,0 +1,15 @@
+Blotion: setup.sh, compiler and libraries    35.8 s
+test pictures and clips                      35.8 s
+Blotion: building all four programs          74.5 s
+Remotion: npm install                        12.3 s
+Remotion: its Chrome                         3.9 s
+Remotion: bundling                           14.8 s
+CPU(s):                                  4
+Model name:                              AMD EPYC 7763 64-Core Processor
+Mem:           15983        1251       10599          46        4525       14732
+7.0.0-1020-azure
+v22.23.5
+blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)
+ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers
+777M	node_modules of Remotion on disk
+7.9M	total of Blotion programs

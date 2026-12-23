@@ -1,0 +1,84 @@
+{"scene": "titles", "settings": {"multi": false}, "seconds": [7.439, 6.766], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true}, "seconds": [6.837, 7.155], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true, "concurrency": 2}, "seconds": [12.746, 13.432], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true, "concurrency": 6}, "seconds": [5.651, 5.282], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true, "concurrency": 8}, "seconds": [5.223, 5.156], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true, "concurrency": 8, "gl": "swangle"}, "seconds": [5.614, 5.713], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true, "concurrency": 8, "gl": "swiftshader"}, "seconds": [5.391, 4.996], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true, "concurrency": 8, "gl": "angle-egl"}, "seconds": [4.689, 5.061], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true, "concurrency": 8, "gl": "egl"}, "seconds": [4.874, 4.934], "ok": true, "said": ""}
+{"scene": "titles", "settings": {"multi": true, "concurrency": 8, "gl": "vulkan"}, "seconds": [4.976, 4.788], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": false}, "seconds": [6.296, 6.349], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true}, "seconds": [6.226, 6.192], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true, "concurrency": 2}, "seconds": [10.923, 11.146], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true, "concurrency": 6}, "seconds": [5.472, 5.567], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true, "concurrency": 8}, "seconds": [4.847, 4.834], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true, "concurrency": 8, "gl": "swangle"}, "seconds": [5.436, 5.609], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true, "concurrency": 8, "gl": "swiftshader"}, "seconds": [5.917, 5.705], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true, "concurrency": 8, "gl": "angle-egl"}, "seconds": [5.227, 5.253], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true, "concurrency": 8, "gl": "egl"}, "seconds": [5.296, 4.901], "ok": true, "said": ""}
+{"scene": "page", "settings": {"multi": true, "concurrency": 8, "gl": "vulkan"}, "seconds": [5.308, 8.701], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media"}, "seconds": [28.718, 31.265], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": true, "tag": "media"}, "seconds": [29.743, 39.34], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "offthread"}, "seconds": [46.062, 49.495], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media", "concurrency": 2}, "seconds": [40.704, 38.112], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media", "concurrency": 6}, "seconds": [35.604, 32.949], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media", "concurrency": 8}, "seconds": [36.436, 34.839], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media", "gl": "swangle"}, "seconds": [52.725, 53.706], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media", "gl": "swiftshader"}, "seconds": [31.397, 30.464], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media", "gl": "angle-egl"}, "seconds": [29.29, 29.065], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media", "gl": "egl"}, "seconds": [31.156, 30.121], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "media", "gl": "vulkan"}, "seconds": [44.613, 32.461], "ok": true, "said": ""}
+{"scene": "footage", "settings": {"multi": false, "tag": "offthread", "gl": "angle-egl"}, "seconds": [49.567, 40.749], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": false, "tag": "media"}, "seconds": [52.417, 43.939], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media"}, "seconds": [43.705, 44.422], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread"}, "seconds": [37.991, 38.621], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread", "concurrency": 2}, "seconds": [57.024, 62.27], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread", "concurrency": 6}, "seconds": [33.716, 39.328], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread", "concurrency": 8}, "seconds": [35.551, 34.411], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread", "concurrency": 8, "gl": "swangle"}, "seconds": [36.441, 37.969], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread", "concurrency": 8, "gl": "swiftshader"}, "seconds": [33.115, 33.856], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread", "concurrency": 8, "gl": "angle-egl"}, "seconds": [33.545, 35.397], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread", "concurrency": 8, "gl": "egl"}, "seconds": [35.173, 36.929], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "offthread", "concurrency": 8, "gl": "vulkan"}, "seconds": [36.72, 36.697], "ok": true, "said": ""}
+{"scene": "mix", "settings": {"multi": true, "tag": "media", "concurrency": 8, "gl": "swiftshader"}, "seconds": [48.348, 50.33], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": false}, "seconds": [14.567, 11.623], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true}, "seconds": [12.819, 11.07], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true, "concurrency": 2}, "seconds": [22.797, 21.277], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true, "concurrency": 6}, "seconds": [9.775, 10.751], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true, "concurrency": 8}, "seconds": [8.292, 7.881], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true, "concurrency": 8, "gl": "swangle"}, "seconds": [8.905, 8.691], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true, "concurrency": 8, "gl": "swiftshader"}, "seconds": [10.934, 9.023], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true, "concurrency": 8, "gl": "angle-egl"}, "seconds": [9.024, 11.06], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true, "concurrency": 8, "gl": "egl"}, "seconds": [10.605, 9.41], "ok": true, "said": ""}
+{"scene": "credits", "settings": {"multi": true, "concurrency": 8, "gl": "vulkan"}, "seconds": [12.452, 10.455], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": false}, "seconds": [8.715, 10.228], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true}, "seconds": [9.14, 8.396], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true, "concurrency": 2}, "seconds": [18.916, 13.316], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true, "concurrency": 6}, "seconds": [7.531, 6.371], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true, "concurrency": 8}, "seconds": [6.186, 5.664], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true, "concurrency": 8, "gl": "swangle"}, "seconds": [8.551, 6.042], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true, "concurrency": 8, "gl": "swiftshader"}, "seconds": [5.107, 5.118], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true, "concurrency": 8, "gl": "angle-egl"}, "seconds": [5.107, 4.944], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true, "concurrency": 8, "gl": "egl"}, "seconds": [4.813, 4.808], "ok": true, "said": ""}
+{"scene": "dots", "settings": {"multi": true, "concurrency": 8, "gl": "vulkan"}, "seconds": [4.769, 4.81], "ok": true, "said": ""}
+{"scene": "effects", "settings": {"multi": false}, "seconds": [33.575, 34.402], "ok": true, "said": ""}
+{"scene": "effects", "settings": {"multi": true}, "seconds": [33.843, 40.242], "ok": true, "said": ""}
+{"scene": "effects", "settings": {"multi": false, "concurrency": 2}, "seconds": [38.459, 38.622], "ok": true, "said": ""}
+{"scene": "effects", "settings": {"multi": false, "concurrency": 6}, "seconds": [40.441, 37.007], "ok": true, "said": ""}
+{"scene": "effects", "settings": {"multi": false, "concurrency": 8}, "seconds": [35.484, 38.716], "ok": true, "said": ""}
+{"scene": "effects", "settings": {"multi": false, "gl": "swangle"}, "seconds": [38.871, 40.486], "ok": true, "said": ""}
+{"scene": "effects", "settings": {"multi": false, "gl": "swiftshader"}, "seconds": [1.294, 1.287], "ok": false, "said": "EVICE = 0xffff, GL_VENDOR = Disabled, GL_RENDERER = Disabled, Sandboxed = no, Optimus = no, AMD switchable = no, Reset notification strategy = 0x0000, ErrorMessage = BindToCurrentSequence failed: .\".\n"}
+{"scene": "effects", "settings": {"multi": false, "gl": "angle-egl"}, "seconds": [1.296, 1.336], "ok": false, "said": "not create a WebGL context, VENDOR = 0xffff, DEVICE = 0xffff, Sandboxed = no, Optimus = no, AMD switchable = no, Reset notification strategy = 0x0000, ErrorMessage = BindToCurrentSequence failed: .\".\n"}
+{"scene": "effects", "settings": {"multi": false, "gl": "egl"}, "seconds": [1.35, 1.327], "ok": false, "said": "EVICE = 0xffff, GL_VENDOR = Disabled, GL_RENDERER = Disabled, Sandboxed = no, Optimus = no, AMD switchable = no, Reset notification strategy = 0x0000, ErrorMessage = BindToCurrentSequence failed: .\".\n"}
+{"scene": "effects", "settings": {"multi": false, "gl": "vulkan"}, "seconds": [1.327, 1.234], "ok": false, "said": "not create a WebGL context, VENDOR = 0xffff, DEVICE = 0xffff, Sandboxed = no, Optimus = no, AMD switchable = no, Reset notification strategy = 0x0000, ErrorMessage = BindToCurrentSequence failed: .\".\n"}
+{"scene": "slides", "settings": {"multi": false}, "seconds": [36.889, 32.019], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true}, "seconds": [35.563, 32.349], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true, "concurrency": 2}, "seconds": [60.555, 60.876], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true, "concurrency": 6}, "seconds": [24.096, 25.121], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true, "concurrency": 8}, "seconds": [22.932, 22.065], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true, "concurrency": 8, "gl": "swangle"}, "seconds": [27.706, 26.487], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true, "concurrency": 8, "gl": "swiftshader"}, "seconds": [27.204, 29.152], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true, "concurrency": 8, "gl": "angle-egl"}, "seconds": [25.48, 27.65], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true, "concurrency": 8, "gl": "egl"}, "seconds": [28.727, 23.708], "ok": true, "said": ""}
+{"scene": "slides", "settings": {"multi": true, "concurrency": 8, "gl": "vulkan"}, "seconds": [26.247, 21.567], "ok": true, "said": ""}

@@ -8,20 +8,24 @@ It lays out HTML, CSS and SVG by itself, style sheets, Tailwind and CSS animatio
 
 ## Speed
 
-Four videos, each rendered three times by each side, taking turns on the same 8-CPU cloud machine without a graphics card. Measured on 23 December 2026.
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/race-dark.svg"><img alt="Blotion against Remotion: time and memory for eight videos" src="docs/race-light.svg"></picture>
 
-| Seconds, three runs | Blotion | Remotion 4.0.550, concurrency 8 | Remotion, concurrency 4 | Middle run, against Remotion's faster setting |
-|---|---|---|---|---|
-| **Phone footage**: a real reel with zooms, round corners and titles. 637 frames, 1080 × 1920 | 4.9, 4.4, 5.7 | 26.2, 32.5, 31.8 | 32.9, 34.4, 46.1 | **6 times faster** |
-| **Mixed**: blurred backdrops, shadows, transitions, captions and sound. 600 frames, 1080 × 1920 | 6.7, 6.4, 7.5 | 42.0, 51.8, 48.4 | 50.5, 60.8, 69.1 | **7 times faster** |
-| **HTML page**: a dashboard in HTML and CSS with moving cards and a chart. 300 frames, 1920 × 1080 | 1.1, 1.0, 1.1 | 5.9, 7.0, 6.6 | 7.0, 9.3, 8.8 | **6 times faster** |
-| **Titles**: words and shapes. 360 frames, 1920 × 1080 | 0.59, 0.58, 0.71 | 6.0, 8.2, 6.0 | 7.4, 9.0, 10.1 | **10 times faster** |
+Bars grow at 4x real speed. Blotion beat Remotion 4.0.550 on all eight videos, 2.2x to 6.8x faster with 2.6x to 12.6x less memory. The smallest speed lead was 2.2x on 1,200 moving dots.
 
-The videos look alike: SSIM is 0.991, 0.992, 0.998 and 0.998, where 1 is identical. Blotion's files are larger: by 5 %, 3 %, 65 % and 175 %. For the titles that's 287 KB against 105 KB, about half of it from cutting the video into more pieces.
+| Video | Blotion | Remotion | Faster | Blotion's memory | Remotion's memory | Less |
+|---|---|---|---|---|---|---|
+| Effects | 5.1 s | 34.6 s | 6.8× | 574 MB | 1.9 GB | 3.5× |
+| Mixed | 5.5 s | 36.6 s | 6.7× | 619 MB | 7.6 GB | 12.6× |
+| Footage | 5.6 s | 28.0 s | 5.0× | 646 MB | 4.2 GB | 6.7× |
+| Web page | 1.0 s | 5.1 s | 5.0× | 496 MB | 1.3 GB | 2.6× |
+| Titles | 1.0 s | 4.6 s | 4.7× | 346 MB | 1.2 GB | 3.5× |
+| Slides | 6.4 s | 21.9 s | 3.4× | 442 MB | 2.2 GB | 5.0× |
+| Credits | 2.4 s | 7.6 s | 3.2× | 352 MB | 1.2 GB | 3.5× |
+| 1,200 dots | 2.5 s | 5.5 s | 2.2× | 356 MB | 1.6 GB | 4.5× |
 
-Both wrote H.264 at CRF 14 with the `veryfast` preset. Building the program and Remotion's bundle aren't counted. All but the footage are in [`bench`](bench/run.sh), so you can repeat them. The footage is private. Your video may differ, and some effects take far longer than these scenes.
+Numbers are medians of 10 random alternating runs per side on one 8-processor cloud machine without a graphics card, 23 December 2026. Both matched size, frame rate, H.264 encoder, and quality. The kernel measured all render processes, excluding build and bundle time. Blotion used defaults. Remotion was tuned per video for processes, concurrent pages, video tag, and drawing backend, keeping defaults when faster.
 
-An earlier version of this page said 13 times faster. Remotion was much slower in that first test (76 to 103 seconds) than in this one, and we don't know why. These figures replace it.
+Your video may differ. Some Remotion effects can use a graphics card. Method, limits, and raw data are in [bench/duel/README.md](bench/duel/README.md). Fork and run "Benchmark against Remotion" under Actions on GitHub's machines.
 
 ## Try it
 

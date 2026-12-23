@@ -1,0 +1,15 @@
+Blotion: setup.sh, compiler and libraries    22.4 s
+test pictures and clips                      10.0 s
+Blotion: building all four programs          19.8 s
+Remotion: npm install                        9.6 s
+Remotion: its Chrome                         3.4 s
+Remotion: bundling                           11.4 s
+CPU(s):                                  16
+Model name:                              AMD EPYC
+Mem:           16224        1362       12683           2        3030       14861
+6.18.60-instabox
+v22.23.5
+blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)
+ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers
+776M	node_modules of Remotion on disk
+5.0M	total of Blotion programs
