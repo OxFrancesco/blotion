@@ -1,0 +1,109 @@
+namespace board
+
+// A chalk writes a title, draws a small diagram, a tally and a filled box, and a wiper cleans a word. Fourteen seconds.
+
+const WIDE: f64 = 4.2
+const HIGH: f64 = 1.4
+
+/// What's drawn, and the second each part starts.
+struct Part { lines: teaching.ChalkLines, size: f64, from: f64 }
+
+fn parts() -> Vec<Part> {
+    let hand = teaching.ChalkHand.school()
+    let title = teaching.ChalkLines.written(hand, "How a plant eats", 0.42, 0.44, 0.24, 3)
+    title.last(3.4)
+    let sun = teaching.ChalkLines.new(0.12, 4)
+    sun.circle(0.72, 0.92, 0.11)
+    for i in 0..8u64 {
+        let (s, c) = std.f64.sin_cos(i.to_f64() * 0.7853981634)
+        sun.line(0.72 + c * 0.15, 0.92 + s * 0.15, 0.72 + c * 0.21, 0.92 + s * 0.21)
+    }
+    sun.last(1.6)
+    let leaf = teaching.ChalkLines.new(0.12, 5)
+    leaf.path(blotion.Path.parse("M 1.62 1.04 C 1.66 0.80 1.90 0.74 2.10 0.78 C 2.08 0.98 1.90 1.12 1.62 1.04 M 1.54 1.14 C 1.70 0.98 1.86 0.90 2.02 0.83"))
+    leaf.last(1.3)
+    let light = teaching.ChalkLines.new(0.1, 6)
+    light.arrow(1.02, 0.92, 1.50, 0.92, 0.07)
+    let _ = light.text(hand, "light", 1.08, 0.85, 0.10)
+    light.last(1.3)
+    let sugar = teaching.ChalkLines.new(0.1, 7)
+    let line = teaching.ChalkLines.new(0.1, 7)
+    line.line(2.22, 0.92, 2.66, 0.92)
+    sugar.then(line.dashed(0.05, 0.03), 0.0)
+    sugar.rect(2.76, 0.80, 0.24, 0.24)
+    sugar.scribble(2.77, 0.81, 0.22, 0.22, 0.022)
+    let _ = sugar.text(hand, "sugar", 2.70, 0.74, 0.10)
+    sugar.last(2.0)
+    let days = teaching.ChalkLines.new(0.1, 8)
+    let _ = days.tally(13, 3.28, 0.84, 0.13, 0.13)
+    let _ = days.text(hand, "13 days", 3.28, 1.12, 0.10)
+    days.last(2.0)
+    [Part { lines: move title, size: 0.24, from: 0.3 }, Part { lines: move sun, size: 0.16, from: 4.0 }, Part { lines: move light, size: 0.12, from: 5.7 }, Part { lines: move leaf, size: 0.16, from: 7.1 }, Part { lines: move sugar, size: 0.12, from: 8.5 }, Part { lines: move days, size: 0.12, from: 10.6 }]
+}
+
+/// Close to the first letters, then back until the whole board shows. Metres to pixels, and the point in the middle of the picture.
+fn camera(t: f64) -> (f64, f64, f64) {
+    let out = blotion.bezier(0.6, 0.0, 0.2, 1.0)
+    let k = blotion.track(t, [0.0, 0.5, 3.4], [0.0, 0.02, 1.0], out)
+    let scale = std.f64.exp(std.f64.ln(3000.0) + (std.f64.ln(430.0) - std.f64.ln(3000.0)) * k)
+    (scale, 0.62 + (2.1 - 0.62) * (1.0 - scale / 3000.0) / (1.0 - 430.0 / 3000.0), 0.36 + (0.70 - 0.36) * (1.0 - scale / 3000.0) / (1.0 - 430.0 / 3000.0))
+}
+
+fn draw(mut f: blotion.Frame, mut m: teaching.ChalkMask, b: teaching.ChalkBoard, p: Vec<Part>, wipe: teaching.ChalkLines, t: f64) {
+    let (scale, cu, cv) = camera(t)
+    let x = 960.0 - cu * scale
+    let y = 540.0 - cv * scale
+    // The wall, and a wooden frame with a ledge for the chalk.
+    f.clear(blotion.ink(0x3a4632))
+    f.rect(blotion.Place { x: x - 0.06 * scale, y: y - 0.06 * scale, w: (WIDE + 0.12) * scale, h: (HIGH + 0.12) * scale }, blotion.ink(0x5a3419), blotion.Look {})
+    f.rect(blotion.Place { x: x - 0.09 * scale, y: y + (HIGH + 0.035) * scale, w: (WIDE + 0.18) * scale, h: 0.05 * scale }, blotion.ink(0x7a4a26), blotion.Look {})
+    let view = b.show(mut f, x, y, scale)
+    let white = b.lit(mut f, x, y, scale)
+    if f.custom([t, 1.0]) { m.show(mut f, move white); return }
+    m.clear()
+    for q in p { m.draw(q.lines, teaching.ChalkLook { width: q.size * 0.052, seed: q.lines.seed }, view, t - q.from) }
+    let gone = t - 12.7
+    m.wipe(wipe, teaching.ChalkWipe { width: 0.17 }, view, gone)
+    for q in p { m.dust(q.lines, view, t - q.from, teaching.ChalkDust.of(q.size, q.lines.seed)) }
+    // The chalk goes from part to part, and wears down as it draws.
+    let used: f64 = 0.0
+    for i in 0..p.len() {
+        let mine = t - p[i].from
+        let stop = if i + 1 < p.len() { p[i + 1].from - p[i].from } else { p[i].lines.seconds() + 0.4 }
+        if mine >= 0.0 && mine < stop || i == 0 && mine < 0.0 {
+            let pen = p[i].lines.pen(mine)
+            let end = p[i].lines.seconds()
+            if mine > end && i + 1 < p.len() {
+                let to = p[i + 1].lines.pen(0.0)
+                let k = (mine - end) / (stop - end)
+                let e = k * k * (3.0 - 2.0 * k)
+                pen = teaching.ChalkPen { u: pen.u + (to.u - pen.u) * e, v: pen.v + (to.v - pen.v) * e, up: 0.12 * k * (1.0 - k), du: 0.0, dv: 0.0 }
+            }
+            let sun = teaching.chalk_sun(white, view, pen.u + 0.05, pen.v + 0.03)
+            m.stick(view, pen, teaching.ChalkStick { thick: 0.013, long: 0.085, wear: 0.004, shadow: 0.25 + 0.6 * sun }, used + p[i].lines.length(mine))
+        }
+        used += p[i].lines.length(mine)
+    }
+    if gone > 0.0 { m.wiper(view, wipe.pen(gone), teaching.ChalkWiper { wide: 0.07, turn: 78.0 }) }
+    m.show(mut f, move white)
+}
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    let j = c.start(blotion.Video { w: 1920, h: 1080, fps: 30, frames: 420 })?
+    let b = teaching.ChalkBoard.new(WIDE, HIGH, 1000.0, teaching.ChalkBoardLook {})
+    let p = parts()
+    let wipe = teaching.ChalkLines.new(0.3, 2)
+    wipe.down(3.2, 1.06)
+    wipe.on_to(3.75, 1.06)
+    wipe.last(0.9)
+    let m = teaching.ChalkMask.new(1920, 1080)
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) { draw(mut f, mut m, b, p, wipe, n.to_f64() / 30.0) }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}

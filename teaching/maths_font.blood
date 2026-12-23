@@ -1,0 +1,211 @@
+namespace teaching
+
+// What a maths font says about setting formulas: OpenType's MATH table, and the few other tables that go with it.
+// Sizes come out in parts of the font size.
+
+pub struct MathsFont {
+    slot: u64
+    data: Vec<u8>
+    em: f64
+    cmap: u64
+    hmtx: u64
+    wide: u64
+    /// The values of the MATH table's constants, in its own order, counted from the first with a unit.
+    say: Vec<f64>
+    script: f64
+    script2: f64
+    big: f64
+    degree: f64
+    slants: u64
+    tops: u64
+    variants: u64
+    /// Glyphs drawn for small sizes, from the font's `ssty` feature.
+    small: Map<u64, (u64, u64)>
+}
+
+// Places in `say`.
+const M_AXIS: u64 = 1
+const M_ACCENT: u64 = 2
+const M_SUB_DOWN: u64 = 4
+const M_SUB_TOP: u64 = 5
+const M_SUB_DROP: u64 = 6
+const M_SUP_UP: u64 = 7
+const M_SUP_CRAMPED: u64 = 8
+const M_SUP_BOTTOM: u64 = 9
+const M_SUP_DROP: u64 = 10
+const M_BOTH_GAP: u64 = 11
+const M_SUP_BOTTOM_BOTH: u64 = 12
+const M_AFTER: u64 = 13
+const M_UPPER_GAP: u64 = 14
+const M_UPPER_RISE: u64 = 15
+const M_LOWER_GAP: u64 = 16
+const M_LOWER_DROP: u64 = 17
+const M_STACK: u64 = 18
+const M_FRAC: u64 = 28
+const M_RULE: u64 = 34
+const M_OVER_GAP: u64 = 39
+const M_UNDER_GAP: u64 = 42
+const M_ROOT_GAP: u64 = 45
+const M_ROOT_RULE: u64 = 47
+const M_ROOT_EXTRA: u64 = 48
+const M_ROOT_BEFORE: u64 = 49
+const M_ROOT_AFTER: u64 = 50
+
+fn MathsFont.u16(f: MathsFont, at: u64) -> u64 { if at + 1 < f.data.len() { f.data[at].to_u64() * 256 + f.data[at + 1].to_u64() } else { 0 } }
+fn MathsFont.u32(f: MathsFont, at: u64) -> u64 { f.u16(at) * 65536 + f.u16(at + 2) }
+fn MathsFont.i16(f: MathsFont, at: u64) -> f64 { let v = f.u16(at); if v >= 32768 { v.to_f64() - 65536.0 } else { v.to_f64() } }
+/// A signed length, in parts of the font size.
+fn MathsFont.length(f: MathsFont, at: u64) -> f64 { f.i16(at) / f.em }
+
+fn MathsFont.table(f: MathsFont, name: str) -> u64 {
+    let want = std.bytes.of_str(name)
+    for i in 0..f.u16(4) { let at = 12 + i * 16; if f.data[at] == want[0] && f.data[at + 1] == want[1] && f.data[at + 2] == want[2] && f.data[at + 3] == want[3] { return f.u32(at + 8) } }
+    0
+}
+
+/// The font for formulas. It needs a MATH table, as Latin Modern Math and STIX Two Math have.
+pub fn Stage.maths_font(mut s: Stage, path: str) needs { blotion.Native, std.sys.Fs } fails { blotion.Refused } {
+    let slot = s.type.font(path)?
+    let data = std.sys.Fs.read(path) catch { _ => fail blotion.Refused { why: "cannot read $path" } }
+    let f = MathsFont { slot, data: move data, em: 1000.0, cmap: 0, hmtx: 0, wide: 1, say: [], script: 0.7, script2: 0.5, big: 1.3, degree: 0.6, slants: 0, tops: 0, variants: 0, small: Map.new() }
+    let math = f.table("MATH")
+    if math == 0 { fail blotion.Refused { why: "$path has no MATH table, so it can't set formulas" } }
+    f.em = f.u16(f.table("head") + 18).to_f64()
+    f.wide = f.u16(f.table("hhea") + 34)
+    f.hmtx = f.table("hmtx")
+    f.cmap = f.find_cmap()
+    let c = math + f.u16(math + 4)
+    f.script = f.i16(c) / 100.0
+    f.script2 = f.i16(c + 2) / 100.0
+    f.big = f.length(c + 6)
+    for i in 0..51u64 { let v = f.length(c + 8 + i * 4); f.say.push(v) }
+    f.degree = f.i16(c + 212) / 100.0
+    let g = math + f.u16(math + 6)
+    if f.u16(g) > 0 { f.slants = g + f.u16(g) }
+    if f.u16(g + 2) > 0 { f.tops = g + f.u16(g + 2) }
+    f.variants = math + f.u16(math + 8)
+    f.read_small()
+    s.fonts.maths = .Some(move f)
+}
+
+/// The table that turns characters into glyphs: the one for all of Unicode, or else for its first part.
+fn MathsFont.find_cmap(f: MathsFont) -> u64 {
+    let t = f.table("cmap")
+    let o: u64 = 0
+    for i in 0..f.u16(t + 2) {
+        let at = t + f.u32(t + 4 + i * 8 + 4)
+        let kind = f.u16(at)
+        if kind == 12 { return at }
+        if kind == 4 { o = at }
+    }
+    o
+}
+
+/// The glyph for a character, 0 when there's none.
+fn MathsFont.glyph(f: MathsFont, c: u64) -> u64 {
+    let t = f.cmap
+    if t == 0 { return 0 }
+    if f.u16(t) == 12 {
+        let (lo, hi) = (0u64, f.u32(t + 12))
+        while lo < hi {
+            let m = (lo + hi) / 2
+            let at = t + 16 + m * 12
+            if c < f.u32(at) { hi = m } else if c > f.u32(at + 4) { lo = m + 1 } else { return f.u32(at + 8) + c - f.u32(at) }
+        }
+        return 0
+    }
+    let n = f.u16(t + 6)
+    for i in 0..n / 2 {
+        if c > f.u16(t + 14 + i * 2) { continue }
+        let start = f.u16(t + 16 + n + i * 2)
+        if c < start { return 0 }
+        let delta = f.u16(t + 16 + n * 2 + i * 2)
+        let at = t + 16 + n * 3 + i * 2
+        let r = f.u16(at)
+        if r == 0 { return (c + delta) % 65536 }
+        let g = f.u16(at + r + (c - start) * 2)
+        return if g == 0 { 0 } else { (g + delta) % 65536 }
+    }
+    0
+}
+
+/// How far the pen moves after a glyph.
+fn MathsFont.advance(f: MathsFont, g: u64) -> f64 { f.u16(f.hmtx + std.num.min(g, f.wide - 1) * 4).to_f64() / f.em }
+
+/// Where a glyph stands in a coverage table.
+fn MathsFont.covered(f: MathsFont, t: u64, g: u64) -> Option<u64> {
+    let n = f.u16(t + 2)
+    if f.u16(t) == 1 { for i in 0..n { if f.u16(t + 4 + i * 2) == g { return .Some(i) } }; return .None }
+    for i in 0..n { let at = t + 4 + i * 6; if g >= f.u16(at) && g <= f.u16(at + 2) { return .Some(f.u16(at + 4) + g - f.u16(at)) } }
+    .None
+}
+
+fn MathsFont.of_glyph(f: MathsFont, t: u64, g: u64) -> Option<f64> {
+    if t == 0 { return .None }
+    let .Some(i) = f.covered(t + f.u16(t), g) else { return .None }
+    .Some(f.length(t + 4 + i * 4))
+}
+
+/// How far a slanted glyph leans out of its width.
+fn MathsFont.slant(f: MathsFont, g: u64) -> f64 { f.of_glyph(f.slants, g) ?? 0.0 }
+/// Where an accent goes on top, counted from the left.
+fn MathsFont.top(f: MathsFont, g: u64) -> Option<f64> { f.of_glyph(f.tops, g) }
+
+/// A piece of a bracket that is put together. `again` pieces can be used any number of times.
+@derive(Copy)
+struct MathsPiece { glyph: u64, start: f64, end: f64, full: f64, again: bool }
+
+/// The larger versions of a glyph with their sizes, and the pieces to build any size from.
+fn MathsFont.sizes(f: MathsFont, g: u64, tall: bool) -> (Vec<(u64, f64)>, Vec<MathsPiece>) {
+    let out: Vec<(u64, f64)> = []
+    let made: Vec<MathsPiece> = []
+    let v = f.variants
+    let cover = f.u16(v + if tall { 2 } else { 4 })
+    if cover == 0 { return (out, made) }
+    let .Some(i) = f.covered(v + cover, g) else { return (out, made) }
+    let c = v + f.u16(v + 10 + (if tall { i } else { f.u16(v + 6) + i }) * 2)
+    for k in 0..f.u16(c + 2) { out.push((f.u16(c + 4 + k * 4), f.u16(c + 6 + k * 4).to_f64() / f.em)) }
+    if f.u16(c) > 0 {
+        let a = c + f.u16(c)
+        for k in 0..f.u16(a + 4) {
+            let p = a + 6 + k * 10
+            made.push(MathsPiece { glyph: f.u16(p), start: f.length(p + 2), end: f.length(p + 4), full: f.length(p + 6), again: f.u16(p + 8) % 2 == 1 })
+        }
+    }
+    (out, made)
+}
+
+fn MathsFont.overlap(f: MathsFont) -> f64 { f.length(f.variants) }
+
+/// Reads the `ssty` feature: other glyphs for indices, and for indices of indices.
+fn MathsFont.read_small(mut f: MathsFont) {
+    let t = f.table("GSUB")
+    if t == 0 { return }
+    let list = t + f.u16(t + 6)
+    let looks = t + f.u16(t + 8)
+    let found: Vec<(u64, (u64, u64))> = []
+    for i in 0..f.u16(list) {
+        let at = list + 2 + i * 6
+        if f.u32(at) != 0x73737479 { continue }
+        let feature = list + f.u16(at + 4)
+        for k in 0..f.u16(feature + 2) {
+            let look = looks + f.u16(looks + 2 + f.u16(feature + 4 + k * 2) * 2)
+            for q in 0..f.u16(look + 4) {
+                let kind = f.u16(look)
+                let sub = look + f.u16(look + 6 + q * 2)
+                if kind == 7 { kind = f.u16(sub + 2); sub += f.u32(sub + 4) }
+                let cover = sub + f.u16(sub + 2)
+                for g in 0..f.u16(cover + 2) {
+                    let (from, to) = if f.u16(cover) == 1 { let x = f.u16(cover + 4 + g * 2); (x, x) } else { (f.u16(cover + 4 + g * 6), f.u16(cover + 6 + g * 6)) }
+                    for x in from..to + 1 {
+                        let .Some(n) = f.covered(cover, x) else { continue }
+                        if kind == 1 { let y = if f.u16(sub) == 1 { (x + f.u16(sub + 4)) % 65536 } else { f.u16(sub + 6 + n * 2) }; found.push((x, (y, y))) }
+                        if kind == 3 { let set = sub + f.u16(sub + 6 + n * 2); let c = f.u16(set); if c > 0 { found.push((x, (f.u16(set + 2), f.u16(set + if c > 1 { 4 } else { 2 })))) } }
+                    }
+                }
+            }
+        }
+        break
+    }
+    for p in found { f.small.insert(p.0, p.1) }
+}

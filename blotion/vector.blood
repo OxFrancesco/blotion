@@ -646,6 +646,11 @@ fn plain_stop(s: [Stop], t: f64) -> [f64; 4] requires s.len > 0 {
     o
 }
 
+/// Keeps of this layer only what another one is light on. `mask-mode: luminance`. The other one comes from `g.open()`.
+pub fn Frame.mask_light(mut g: Frame, move t: Frame) { t.light_as_alpha(); g.keep_shape(move t) }
+/// Keeps of this layer only what another one covers. The other one comes from `g.open()`.
+pub fn Frame.mask_layer(mut g: Frame, move t: Frame) { g.keep_shape(move t) }
+
 /// Turns how light a layer is into how solid it is, for `<mask>`.
 @overflow(wrap)
 fn Frame.light_as_alpha(mut f: Frame) {

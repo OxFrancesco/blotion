@@ -1,0 +1,112 @@
+namespace teaching
+
+// The names LaTeX has for signs, with the character each stands for and how it's spaced.
+
+// How a piece of a formula is spaced, in TeX's order.
+const ORD: u8 = 0
+const OP: u8 = 1
+const BIN: u8 = 2
+const REL: u8 = 3
+const OPEN: u8 = 4
+const CLOSE: u8 = 5
+const PUNCT: u8 = 6
+const INNER: u8 = 7
+/// Space that was asked for, which takes no part in the rules.
+const GLUE: u8 = 8
+
+/// Name, character and spacing, one after another.
+const MATHS_SIGNS: str = "alpha 3b1 0 beta 3b2 0 gamma 3b3 0 delta 3b4 0 epsilon 3f5 0 varepsilon 3b5 0 zeta 3b6 0 eta 3b7 0 theta 3b8 0 vartheta 3d1 0 iota 3b9 0 kappa 3ba 0 varkappa 3f0 0 lambda 3bb 0 mu 3bc 0 nu 3bd 0 xi 3be 0 omicron 3bf 0 pi 3c0 0 varpi 3d6 0 rho 3c1 0 varrho 3f1 0 sigma 3c3 0 varsigma 3c2 0 tau 3c4 0 upsilon 3c5 0 phi 3d5 0 varphi 3c6 0 chi 3c7 0 psi 3c8 0 omega 3c9 0 Gamma 393 0 Delta 394 0 Theta 398 0 Lambda 39b 0 Xi 39e 0 Pi 3a0 0 Sigma 3a3 0 Upsilon 3a5 0 Phi 3a6 0 Psi 3a8 0 Omega 3a9 0 partial 2202 0 nabla 2207 0 infty 221e 0 forall 2200 0 exists 2203 0 nexists 2204 0 emptyset 2205 0 varnothing 2205 0 hbar 210f 0 ell 2113 0 Re 211c 0 Im 2111 0 aleph 2135 0 wp 2118 0 imath 1d6a4 0 jmath 1d6a5 0 angle 2220 0 triangle 25b3 0 square 25a1 0 blacksquare 25a0 0 bot 22a5 0 top 22a4 0 neg ac 0 lnot ac 0 prime 2032 0 degree b0 0 dagger 2020 2 ddagger 2021 2 star 22c6 2 ast 2217 2 circ 2218 2 bullet 2219 2 cdot 22c5 2 times d7 2 div f7 2 pm b1 2 mp 2213 2 cup 222a 2 cap 2229 2 setminus 2216 2 wedge 2227 2 land 2227 2 vee 2228 2 lor 2228 2 oplus 2295 2 ominus 2296 2 otimes 2297 2 oslash 2298 2 odot 2299 2 sqcup 2294 2 sqcap 2293 2 uplus 228e 2 amalg 2a3f 2 diamond 22c4 2 leq 2264 3 le 2264 3 geq 2265 3 ge 2265 3 neq 2260 3 ne 2260 3 equiv 2261 3 sim 223c 3 simeq 2243 3 approx 2248 3 cong 2245 3 propto 221d 3 ll 226a 3 gg 226b 3 prec 227a 3 succ 227b 3 preceq 2aaf 3 succeq 2ab0 3 subset 2282 3 supset 2283 3 subseteq 2286 3 supseteq 2287 3 subsetneq 228a 3 in 2208 3 ni 220b 3 notin 2209 3 mid 2223 3 nmid 2224 3 parallel 2225 3 perp 27c2 3 vdash 22a2 3 dashv 22a3 3 models 22a8 3 asymp 224d 3 doteq 2250 3 coloneqq 2254 3 to 2192 3 rightarrow 2192 3 leftarrow 2190 3 gets 2190 3 leftrightarrow 2194 3 Rightarrow 21d2 3 Leftarrow 21d0 3 Leftrightarrow 21d4 3 iff 27fa 3 implies 27f9 3 impliedby 27f8 3 longrightarrow 27f6 3 longleftarrow 27f5 3 Longrightarrow 27f9 3 mapsto 21a6 3 longmapsto 27fc 3 uparrow 2191 3 downarrow 2193 3 updownarrow 2195 3 Uparrow 21d1 3 Downarrow 21d3 3 nearrow 2197 3 searrow 2198 3 swarrow 2199 3 nwarrow 2196 3 hookrightarrow 21aa 3 hookleftarrow 21a9 3 rightharpoonup 21c0 3 rightleftharpoons 21cc 3 leadsto 21dd 3 therefore 2234 3 because 2235 3 ldots 2026 7 dots 2026 7 cdots 22ef 7 vdots 22ee 0 ddots 22f1 7 colon 3a 6 lbrace 7b 4 rbrace 7d 5 langle 27e8 4 rangle 27e9 5 lfloor 230a 4 rfloor 230b 5 lceil 2308 4 rceil 2309 5 lvert 7c 4 rvert 7c 5 lVert 2016 4 rVert 2016 5 vert 7c 0 Vert 2016 0 lbrack 5b 4 rbrack 5d 5 backslash 5c 0 checkmark 2713 0 heartsuit 2661 0 spadesuit 2660 0 clubsuit 2663 0 diamondsuit 2662 0 sharp 266f 0 flat 266d 0 natural 266e 0 sum 2211 1 prod 220f 1 coprod 2210 1 int 222b 1 iint 222c 1 iiint 222d 1 oint 222e 1 bigcup 22c3 1 bigcap 22c2 1 bigsqcup 2a06 1 bigoplus 2a01 1 bigotimes 2a02 1 bigodot 2a00 1 bigvee 22c1 1 bigwedge 22c0 1 biguplus 2a04 1"
+
+fn maths_signs() -> Map<str, (u64, u8)> {
+    let o: Map<str, (u64, u8)> = Map.new()
+    let w = MATHS_SIGNS.split(" ")
+    let i: u64 = 0
+    while i + 2 < w.len() { o.insert(w[i].clone(), (maths_hex(w[i + 1]), w[i + 2].byte(0) - '0')); i += 3 }
+    o
+}
+
+fn maths_hex(s: str) -> u64 {
+    let v: u64 = 0
+    for c in std.bytes.of_str(s) { v = v * 16 + if c >= 'a' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { (c - '0').to_u64() } }
+    v
+}
+
+/// The names written upright. Those after the bar take their bounds above and below.
+const MATHS_WORDS: str = " sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln lg exp arg deg dim hom ker | lim liminf limsup max min sup inf det gcd Pr argmax argmin softmax "
+
+/// 0 for no such word, 1 for a plain one and 2 for one with bounds.
+fn maths_word(name: str) -> u64 {
+    let at = MATHS_WORDS.find(" $name ") catch { _ => return 0 }
+    let bar = MATHS_WORDS.find("|") catch { _ => return 1 }
+    if at < bar { 1 } else { 2 }
+}
+
+/// How a character that was typed as it is should be spaced.
+fn maths_kind(c: u64) -> u8 {
+    if c == 0x2b || c == 0x2212 || c == 0x2217 || c == 0xd7 || c == 0xf7 || c == 0xb1 || c == 0x22c5 { return BIN }
+    if c == 0x3d || c == 0x3c || c == 0x3e || c == 0x3a || c >= 0x2190 && c <= 0x21ff || c == 0x2208 || c == 0x2248 || c == 0x2260 || c == 0x2261 || c == 0x2264 || c == 0x2265 || c == 0x221d { return REL }
+    if c == 0x28 || c == 0x5b { return OPEN }
+    if c == 0x29 || c == 0x5d || c == 0x21 || c == 0x3f { return CLOSE }
+    if c == 0x2c || c == 0x3b { return PUNCT }
+    if c == 0x2026 || c == 0x22ef { return INNER }
+    if c == 0x2211 || c == 0x220f || c >= 0x222b && c <= 0x222e { return OP }
+    ORD
+}
+
+/// The ways a letter can be written.
+@derive(Copy, Eq)
+enum MathsFace { Plain, Upright, Bold, Italic, BoldItalic, Double, Script, Gothic, Sans, Typewriter }
+
+/// The character that shows `c` in a face. Unicode keeps each face apart, with a few letters elsewhere.
+fn maths_face(c: u64, face: MathsFace) -> u64 {
+    let upper = c >= 0x41 && c <= 0x5a
+    let lower = c >= 0x61 && c <= 0x7a
+    let digit = c >= 0x30 && c <= 0x39
+    if upper || lower {
+        let n = if upper { c - 0x41 } else { c - 0x61 + 26 }
+        match face {
+            .Upright => return c
+            .Bold => return 0x1d400 + n
+            .Plain | .Italic => return if c == 0x68 { 0x210e } else { 0x1d434 + n }
+            .BoldItalic => return 0x1d468 + n
+            .Sans => return 0x1d5a0 + n
+            .Typewriter => return 0x1d670 + n
+            .Double => return match c { 0x43 => 0x2102, 0x48 => 0x210d, 0x4e => 0x2115, 0x50 => 0x2119, 0x51 => 0x211a, 0x52 => 0x211d, 0x5a => 0x2124, _ => 0x1d538 + n }
+            .Script => return match c { 0x42 => 0x212c, 0x45 => 0x2130, 0x46 => 0x2131, 0x48 => 0x210b, 0x49 => 0x2110, 0x4c => 0x2112, 0x4d => 0x2133, 0x52 => 0x211b, 0x65 => 0x212f, 0x67 => 0x210a, 0x6f => 0x2134, _ => 0x1d49c + n }
+            .Gothic => return match c { 0x43 => 0x212d, 0x48 => 0x210c, 0x49 => 0x2111, 0x52 => 0x211c, 0x5a => 0x2128, _ => 0x1d504 + n }
+        }
+    }
+    if digit { return match face { .Bold | .BoldItalic => 0x1d7ce + c - 0x30, .Double => 0x1d7d8 + c - 0x30, .Sans => 0x1d7e2 + c - 0x30, .Typewriter => 0x1d7f6 + c - 0x30, _ => c } }
+    let bold = face is .Bold | .BoldItalic
+    if c >= 0x3b1 && c <= 0x3c9 { return if face is .Upright { c } else { (if bold { 0x1d736 } else { 0x1d6fc }) + c - 0x3b1 } }
+    if c >= 0x391 && c <= 0x3a9 { return if bold { 0x1d6a8 + c - 0x391 } else if face is .Italic { 0x1d6e2 + c - 0x391 } else { c } }
+    let odd: u64 = match c { 0x2202 => 1, 0x3f5 => 2, 0x3d1 => 3, 0x3f0 => 4, 0x3d5 => 5, 0x3f1 => 6, 0x3d6 => 7, _ => 0 }
+    if odd > 0 && !(face is .Upright) { return (if bold { 0x1d74e } else { 0x1d714 }) + odd }
+    c
+}
+
+/// Space between two neighbours, by TeX's table: 1 thin, 2 medium, 3 thick. 4 more means none in indices.
+const MATHS_GAPS: [u8; 64] = [
+    0, 1, 6, 7, 0, 0, 0, 5,
+    1, 1, 0, 7, 0, 0, 0, 5,
+    6, 6, 0, 0, 6, 0, 0, 6,
+    7, 7, 0, 0, 7, 0, 0, 7,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 6, 7, 0, 0, 0, 5,
+    5, 5, 0, 5, 5, 5, 5, 5,
+    5, 1, 6, 7, 5, 0, 5, 5,
+]
+
+/// A colour by name or as RRGGBB, for `\color`.
+fn maths_color(name: str) -> Option<u32> {
+    let n = name.trim()
+    if n.starts_with("#") { n = "${n[1..]}" }
+    match n {
+        "white" => return .Some(WHITE), "black" => return .Some(BLACK), "gray" | "grey" => return .Some(GREY), "blue" => return .Some(BLUE), "teal" => return .Some(TEAL),
+        "green" => return .Some(GREEN), "yellow" => return .Some(YELLOW), "gold" => return .Some(GOLD), "orange" => return .Some(ORANGE), "red" => return .Some(RED),
+        "maroon" => return .Some(MAROON), "pink" => return .Some(PINK), "purple" => return .Some(PURPLE), _ => {}
+    }
+    if n.len() != 6 { return .None }
+    for c in std.bytes.of_str(n) { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') { return .None } }
+    .Some(maths_hex(n).to_u32())
+}

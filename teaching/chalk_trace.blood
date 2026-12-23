@@ -1,0 +1,43 @@
+namespace teaching
+
+// Drawings made elsewhere, as chalk strokes. `tools/trace.py` thins a picture's lines and writes the file.
+
+/// One stroke of a traced drawing: x, y, width and pressure of each point, in pixels of the picture.
+@derive(std.Json)
+pub struct ChalkTraceStroke { pub group: str, pub p: Vec<f64> }
+
+/// A traced drawing, its strokes in the order a hand would draw them.
+@derive(std.Json)
+pub struct ChalkTrace { pub w: f64, pub h: f64, pub strokes: Vec<ChalkTraceStroke> }
+
+pub fn ChalkTrace.load(path: str) -> ChalkTrace needs { std.sys.Fs } fails { blotion.Refused } {
+    let s = std.sys.Fs.read_text(path) catch { _ => fail blotion.Refused { why: "cannot read drawing $path" } }
+    std.json.decode<ChalkTrace>(s) catch { _ => fail blotion.Refused { why: "$path is not a traced drawing" } }
+}
+
+/// The strokes of one group, or of all with an empty name, on the board. A pixel is `scale` metres, and the picture's point (`x`, `y`) lands
+/// on (`u`, `v`). Lines keep their thick and thin parts, `even` from 0 to 1 makes them more alike.
+pub fn ChalkTrace.lines(t: ChalkTrace, group: str, x: f64, y: f64, u: f64, v: f64, scale: f64, even: f64, seed: u64) -> ChalkLines {
+    let l = ChalkLines.new(t.h * scale * 0.12, seed)
+    let sum: f64 = 0.0
+    let n: f64 = 0.0
+    for s in t.strokes { let i: u64 = 0; while i + 3 < s.p.len() { sum += s.p[i + 2]; n += 1.0; i += 4 } }
+    let mean = if n > 0.0 { sum / n } else { 1.0 }
+    for s in t.strokes {
+        if group.len() > 0 && s.group != group { continue }
+        let i: u64 = 0
+        while i + 3 < s.p.len() {
+            let a = u + (s.p[i] - x) * scale
+            let b = v + (s.p[i + 1] - y) * scale
+            let at = l.at.len()
+            if i == 0 { l.down(a, b) } else { l.to(a, b) }
+            // `to` leaves out a point that lies on the one before.
+            if l.at.len() > at {
+                let k = std.num.max(0.45, std.num.min(1.8, s.p[i + 2] / mean)) * (0.7 + 0.3 * s.p[i + 3])
+                l.at[at].wide = k + (1.0 - k) * even
+            }
+            i += 4
+        }
+    }
+    l
+}

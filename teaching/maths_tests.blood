@@ -1,0 +1,127 @@
+namespace teaching
+
+// These need the fonts named in README.md.
+
+const MATHS: str = "/usr/share/texmf/fonts/opentype/public/lm-math/latinmodern-math.otf"
+const WORDS: str = "/usr/share/fonts/opentype/inter/Inter-Medium.otf"
+const MONO: str = "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf"
+
+fn close_to(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+fn written() -> Stage needs { blotion.Native, std.sys.Fs } fails { blotion.Refused } { let s = Stage.new(1280, 720, 30); s.font(WORDS)?; s.maths_font(MATHS)?; s.code_font(MONO)?; s }
+
+/// Width, height and depth as pdfTeX sets the formula in display style, with Computer Modern at 10 pt. Latin Modern Math has a few measures of its own, so widths may differ by 3 % and heights by a point.
+fn expect_size(s: Stage, src: str, w: f64, up: f64, down: f64) needs { blotion.Native } fails { blotion.Refused } {
+    let (_, b) = s.set_formula(src)?
+    if close_to(b.w * 10.0, w, w * 0.03 + 0.2) && close_to(b.up * 10.0, up, 1.0) && close_to(b.down * 10.0, down, 1.0) { return }
+    let _ = dbg("$src is ${b.w * 10.0} wide, ${b.up * 10.0} high and ${b.down * 10.0} deep, not $w, $up and $down")
+    fail blotion.Refused { why: "a formula has the wrong size" }
+}
+
+test "formulas are as large as LaTeX sets them" {
+    provide { blotion.Native, std.sys.Host } {
+        let s = written()?
+        expect_size(s, r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}", 89.687, 15.898, 6.860)?
+        expect_size(s, r"\sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}", 55.902, 16.514, 12.678)?
+        expect_size(s, r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}", 82.101, 14.153, 9.945)?
+        expect_size(s, r"\lim_{h \to 0} \frac{f(x+h)-f(x)}{h}", 89.843, 14.265, 7.528)?
+        expect_size(s, r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}", 35.213, 14.500, 9.500)?
+        expect_size(s, r"x_i^2 + y_1 \le z", 50.236, 8.640, 2.472)?
+        expect_size(s, r"\left( \frac{a}{b} \right)^2", 24.116, 13.539, 6.860)?
+        expect_size(s, r"\sqrt[3]{1+x}", 31.896, 9.144, 1.256)?
+        expect_size(s, r"\begin{aligned} a &= b + c \\ &= d \end{aligned}", 39.460, 16.0, 11.0)?
+        expect_size(s, r"\binom{n}{k}", 20.725, 14.500, 9.500)?
+        expect_size(s, r"-x < 3, y", 41.532, 6.444, 1.944)?
+        expect_size(s, r"\hat{y} = \overline{AB}", 34.182, 8.833, 1.944)?
+        assert s.tex("x", 48.0)?.parts.len() == 1
+    }
+}
+
+test "brackets grow with what they hold" {
+    provide { blotion.Native, std.sys.Host } {
+        let s = written()?
+        let small = s.tex(r"\left( x \right)", 48.0)?.height()
+        let mid = s.tex(r"\left( \frac{x}{y} \right)", 48.0)?.height()
+        let large = s.tex(r"\left( \begin{matrix} 1 \\ 2 \\ 3 \\ 4 \\ 5 \\ 6 \end{matrix} \right)", 48.0)?
+        assert small < mid && mid < large.height()
+        // Six rows need a bracket made of pieces, and it stays one part.
+        assert large.parts.len() == 8
+        assert large.pick(0, 1).height() > 0.5 * 6.0 * 1.0
+    }
+}
+
+test "parts of a formula are found by what was typed" {
+    provide { blotion.Native, std.sys.Host } {
+        let s = written()?
+        let t = s.tex(r"x^2 + y^2 = \pi x^2", 48.0)?
+        assert t.find("x^2").len() == 2
+        assert t.find("y^2")[0].1 - t.find("y^2")[0].0 == 2
+        assert t.find(r"\pi").len() == 1 && t.find("q").len() == 0
+        let c = t.paint_words("x^2", RED)
+        assert c.parts[0].fill == RED && c.parts[1].fill == RED && c.parts[2].fill == WHITE
+        assert s.tex(r"{\color{#ff0000} a} + b", 48.0)?.parts[0].fill == 0xff0000
+    }
+}
+
+test "wrong formulas are refused with a reason" {
+    provide { blotion.Native, std.sys.Host } {
+        let s = written()?
+        for bad in [r"\frac{a}", r"{a", r"\left( a", r"\nosuchthing", r"\begin{matrix} a", "a}", r"\sqrt"] {
+            let why = try { let _ = s.tex(bad, 48.0)?; "" } catch { blotion.Refused { why } => why }
+            assert why.starts_with("formula: ")
+        }
+    }
+}
+
+test "words, code and changing numbers" {
+    provide { blotion.Native, std.sys.Host } {
+        let s = written()?
+        let t = s.text("one\ntwo", 48.0)?
+        assert t.count() == 2 && t.find("two")[0] == (3, 6)
+        let c = s.code("def f(x):\n    return 1 # yes", 24.0)?
+        let first = c.find("def")[0].0
+        assert c.parts[first].fill == 0xc792ea
+        assert c.parts[c.find("1")[0].0].fill == 0xf7b267
+        assert c.parts[c.find("yes")[0].0].fill == 0x7c8a99
+        let d = s.digits(48.0)?
+        assert d.number(-3.14159, 2).parts.len() == 5
+        // Every digit is as wide as the next, so numbers don't tremble.
+        assert close_to(d.number(11.0, 0).box().left, d.number(12.0, 0).box().left, 1.0e-9)
+        let b = s.brace(rectangle(3.0, 1.0), DOWN, 0.1)?
+        assert close_to(b.width(), 3.0, 0.01) && close_to(b.box().top, -0.6, 0.01)
+    }
+}
+
+test "numbers as text" {
+    assert number_text(2.0, 0) == "2" && number_text(-1.5, 1) == "-1.5" && number_text(0.05, 2) == "0.05" && number_text(-0.001, 1) == "0.0" && number_text(9.996, 2) == "10.00"
+    assert decimals_of(0.25) == 2 && decimals_of(2.0) == 0
+}
+
+test "axes put numbers in their place" {
+    let a = axes((-2.0, 6.0, 2.0), (0.0, 10.0, 5.0), 8.0, 5.0)
+    let p = a.at(0.0, 10.0)
+    assert close_to(p.x, -2.0, 1.0e-12) && close_to(p.y, 2.5, 1.0e-12)
+    let q = a.back(p)
+    assert close_to(q.x, 0.0, 1.0e-12) && close_to(q.y, 10.0, 1.0e-12)
+    assert graph_steps(-2.0, 6.0, 2.0).len() == 5
+    // The tangent of x^2 at 1 climbs 2 for every 1.
+    let t = a.tangent(1.0, 2.0, { x => x * x }).parts[0].loops[0]
+    let d = t.end().minus(t.pts[0])
+    assert close_to(d.y / a.sy / (d.x / a.sx), 2.0, 1.0e-4) && close_to(d.length(), 2.0, 1.0e-9)
+    // 1/x breaks at 0.
+    assert a.plot(-2.0, 6.0, { x => 1.0 / x }).parts[0].loops.len() == 2
+}
+
+test "bars add up to the area" {
+    let a = axes((0.0, 1.0, 1.0), (0.0, 1.0, 1.0), 1.0, 1.0)
+    let sum = 0.0f64
+    for p in a.bars(0.0, 1.0, 50, 0.5, { x => x * x }).parts { sum += std.f64.abs(p.loops[0].turn_area()) / 2.0 }
+    // turn_area counts handles too, which lie on the straight sides.
+    assert close_to(sum, 1.0 / 3.0, 0.001)
+}
+
+test "a matrix bends the plane" {
+    let t = line(CENTER, spot(1.0, 2.0)).matrix(0.0, -1.0, 1.0, 0.0)
+    let e = t.parts[0].loops[0].end()
+    assert close_to(e.x, -2.0, 1.0e-12) && close_to(e.y, 1.0, 1.0e-12)
+}

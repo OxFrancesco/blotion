@@ -1,0 +1,439 @@
+namespace teaching
+
+// What stands on the stage: outlines made of curves, with a colour, a line and a fill.
+// Sizes are in units. The stage is 8 units high, (0, 0) is its middle, x runs right and y runs up.
+
+/// A place, or a direction and how far.
+@derive(Copy)
+pub struct Spot { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+pub fn spot(x: f64, y: f64) -> Spot { Spot { x, y } }
+
+pub const UP: Spot = Spot { x: 0.0, y: 1.0 }
+pub const DOWN: Spot = Spot { x: 0.0, y: -1.0 }
+pub const LEFT: Spot = Spot { x: -1.0, y: 0.0 }
+pub const RIGHT: Spot = Spot { x: 1.0, y: 0.0 }
+pub const CENTER: Spot = Spot { x: 0.0, y: 0.0 }
+pub const UP_LEFT: Spot = Spot { x: -1.0, y: 1.0 }
+pub const UP_RIGHT: Spot = Spot { x: 1.0, y: 1.0 }
+pub const DOWN_LEFT: Spot = Spot { x: -1.0, y: -1.0 }
+pub const DOWN_RIGHT: Spot = Spot { x: 1.0, y: -1.0 }
+
+pub fn Spot.plus(a: Spot, b: Spot) -> Spot { Spot { x: a.x + b.x, y: a.y + b.y } }
+pub fn Spot.minus(a: Spot, b: Spot) -> Spot { Spot { x: a.x - b.x, y: a.y - b.y } }
+pub fn Spot.times(a: Spot, k: f64) -> Spot { Spot { x: a.x * k, y: a.y * k } }
+pub fn Spot.toward(a: Spot, b: Spot, p: f64) -> Spot { Spot { x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p } }
+pub fn Spot.length(a: Spot) -> f64 { std.f64.hypot(a.x, a.y) }
+/// The same direction, one unit long.
+pub fn Spot.unit(a: Spot) -> Spot { let l = a.length(); if l < 1.0e-12 { a } else { a.times(1.0 / l) } }
+/// Turned a quarter to the left.
+pub fn Spot.left_of(a: Spot) -> Spot { Spot { x: 0.0 - a.y, y: a.x } }
+/// Turned to the left around (0, 0), in degrees.
+pub fn Spot.turned(a: Spot, deg: f64) -> Spot { let (s, c) = std.f64.sin_cos(deg * blotion.PI / 180.0); Spot { x: a.x * c - a.y * s, y: a.x * s + a.y * c } }
+/// The direction in degrees, 0 to the right and 90 up.
+pub fn Spot.angle(a: Spot) -> f64 { std.f64.atan2(a.y, a.x) * 180.0 / blotion.PI }
+
+// Manim's colours.
+pub const WHITE: u32 = 0xffffff
+pub const BLACK: u32 = 0x000000
+pub const GREY: u32 = 0x888888
+pub const PALE_GREY: u32 = 0xbbbbbb
+pub const DARK_GREY: u32 = 0x444444
+pub const BLUE: u32 = 0x58c4dd
+pub const DEEP_BLUE: u32 = 0x29abca
+pub const DARK_BLUE: u32 = 0x236b8e
+pub const TEAL: u32 = 0x5cd0b3
+pub const GREEN: u32 = 0x83c167
+pub const YELLOW: u32 = 0xf7d96f
+pub const GOLD: u32 = 0xf0ac5f
+pub const ORANGE: u32 = 0xff862f
+pub const RED: u32 = 0xfc6255
+pub const MAROON: u32 = 0xc55f73
+pub const PINK: u32 = 0xd147bd
+pub const PURPLE: u32 = 0x9a72ac
+
+/// One line of curves. `pts` holds the start, then two handles and an end for each curve.
+pub struct ThingLoop { pub pts: Vec<Spot>, pub closed: bool = false }
+
+/// One outline with its look. Letters have one each, so they can be written and moved one by one.
+pub struct ThingPart {
+    pub loops: Vec<ThingLoop>
+    pub fill: u32 = 0xffffff
+    pub fill_opacity: f64 = 0.0
+    pub stroke: u32 = 0xffffff
+    pub stroke_opacity: f64 = 1.0
+    /// In hundredths of a unit, as Manim counts. It doesn't grow when the camera moves in.
+    pub width: f64 = 4.0
+    /// What it looks like, so the same letter is found again in another formula. 0 is unknown.
+    pub tag: u64 = 0
+    /// Which bytes of the text or formula it came from.
+    pub from: u64 = 0
+    pub to: u64 = 0
+}
+
+/// Anything that can stand on the stage: a shape, a formula, a graph or a group of them.
+pub struct Thing {
+    pub parts: Vec<ThingPart>
+    /// The parts of each member of a group, first and one past the last.
+    pub members: Vec<(u64, u64)>
+    /// The text or formula it was made from.
+    pub source: str
+    /// The height of the line the letters stand on, when it has letters.
+    pub base: Option<f64>
+}
+
+pub fn Thing.empty() -> Thing { Thing { parts: [], members: [], source: "", base: .None } }
+
+fn thing_of(move p: ThingPart) -> Thing { let t = Thing.empty(); t.parts.push(move p); t }
+fn thing_line(move l: ThingLoop) -> Thing { let v: Vec<ThingLoop> = []; v.push(move l); thing_of(ThingPart { loops: move v }) }
+
+// ---- loops
+
+fn ThingLoop.begin(p: Spot) -> ThingLoop { let l = ThingLoop { pts: [] }; l.pts.push(p); l }
+fn ThingLoop.end(l: ThingLoop) -> Spot { l.pts[l.pts.len() - 1] }
+fn ThingLoop.count(l: ThingLoop) -> u64 { l.pts.len() / 3 }
+fn ThingLoop.line_to(mut l: ThingLoop, p: Spot) { let a = l.end(); l.pts.push(a.toward(p, 1.0 / 3.0)); l.pts.push(a.toward(p, 2.0 / 3.0)); l.pts.push(p) }
+fn ThingLoop.curve_to(mut l: ThingLoop, a: Spot, b: Spot, p: Spot) { l.pts.push(a); l.pts.push(b); l.pts.push(p) }
+fn ThingLoop.shut(mut l: ThingLoop) { let a = l.pts[0]; if a.minus(l.end()).length() > 1.0e-9 { l.line_to(a) }; l.closed = true }
+
+fn curve_at(a: Spot, b: Spot, c: Spot, d: Spot, t: f64) -> Spot {
+    let u = 1.0 - t
+    let (i, j, k, m) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+    Spot { x: a.x * i + b.x * j + c.x * k + d.x * m, y: a.y * i + b.y * j + c.y * k + d.y * m }
+}
+
+/// The curve between `t0` and `t1`, as four points.
+fn curve_part(a: Spot, b: Spot, c: Spot, d: Spot, t0: f64, t1: f64) -> [Spot; 4] {
+    let p = curve_at(a, b, c, d, t0)
+    let q = curve_at(a, b, c, d, t1)
+    let k = (t1 - t0) / 3.0
+    let g = curve_slope(a, b, c, d, t0)
+    let h = curve_slope(a, b, c, d, t1)
+    [p, p.plus(g.times(k)), q.minus(h.times(k)), q]
+}
+
+fn curve_slope(a: Spot, b: Spot, c: Spot, d: Spot, t: f64) -> Spot {
+    let u = 1.0 - t
+    b.minus(a).times(3.0 * u * u).plus(c.minus(b).times(6.0 * u * t)).plus(d.minus(c).times(3.0 * t * t))
+}
+
+fn curve_length(a: Spot, b: Spot, c: Spot, d: Spot) -> f64 {
+    let s = 0.0f64
+    let l = a
+    for i in 1..9u64 { let p = curve_at(a, b, c, d, i.to_f64() / 8.0); s += p.minus(l).length(); l = p }
+    s
+}
+
+pub fn ThingLoop.length(l: ThingLoop) -> f64 {
+    let s = 0.0f64
+    for i in 0..l.count() { s += curve_length(l.pts[i * 3], l.pts[i * 3 + 1], l.pts[i * 3 + 2], l.pts[i * 3 + 3]) }
+    s
+}
+
+/// The place `p` of the way along, 0 to 1, and the direction there.
+pub fn ThingLoop.along(l: ThingLoop, p: f64) -> (Spot, Spot) {
+    let n = l.count()
+    if n == 0 { return (l.pts[0], RIGHT) }
+    let want = l.length() * stage_unit(p)
+    for i in 0..n {
+        let (a, b, c, d) = (l.pts[i * 3], l.pts[i * 3 + 1], l.pts[i * 3 + 2], l.pts[i * 3 + 3])
+        let len = curve_length(a, b, c, d)
+        if want > len && i + 1 < n { want -= len; continue }
+        // Finer steps than the length needs, so what moves along it moves evenly.
+        let far = 0.0f64
+        let last = a
+        for k in 1..33u64 {
+            let t = k.to_f64() / 32.0
+            let q = curve_at(a, b, c, d, t)
+            let step = q.minus(last).length()
+            if far + step >= want || k == 32 {
+                let u = if step > 0.0 { stage_unit((want - far) / step) } else { 0.0 }
+                let g = curve_slope(a, b, c, d, t - (1.0 - u) / 32.0)
+                return (last.toward(q, u), if g.length() > 1.0e-9 { g.unit() } else { d.minus(a).unit() })
+            }
+            far += step
+            last = q
+        }
+    }
+    (l.end(), RIGHT)
+}
+
+/// Twice the area inside, above zero when it runs to the left around.
+fn ThingLoop.turn_area(l: ThingLoop) -> f64 {
+    let s = 0.0f64
+    let n = l.pts.len()
+    for i in 0..n { let a = l.pts[i]; let b = l.pts[(i + 1) % n]; s += a.x * b.y - b.x * a.y }
+    s
+}
+
+fn ThingLoop.backwards(l: ThingLoop) -> ThingLoop {
+    let v = l.pts.clone()
+    v.reverse()
+    ThingLoop { pts: move v, closed: l.closed }
+}
+
+fn stage_unit(x: f64) -> f64 { if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x } }
+fn stage_mix(a: f64, b: f64, p: f64) -> f64 { a + (b - a) * p }
+
+// ---- where a thing is
+
+/// The box around a thing.
+@derive(Copy)
+pub struct ThingBox { pub left: f64, pub bottom: f64, pub right: f64, pub top: f64 }
+
+fn ThingBox.nothing() -> ThingBox { ThingBox { left: 1.0e18, bottom: 1.0e18, right: -1.0e18, top: -1.0e18 } }
+fn ThingBox.take(mut b: ThingBox, p: Spot) { b.left = std.num.min(b.left, p.x); b.right = std.num.max(b.right, p.x); b.bottom = std.num.min(b.bottom, p.y); b.top = std.num.max(b.top, p.y) }
+pub fn ThingBox.width(b: ThingBox) -> f64 { b.right - b.left }
+pub fn ThingBox.height(b: ThingBox) -> f64 { b.top - b.bottom }
+pub fn ThingBox.center(b: ThingBox) -> Spot { Spot { x: (b.left + b.right) / 2.0, y: (b.bottom + b.top) / 2.0 } }
+/// The middle, a side or a corner: `at(UP)` is the middle of the top, `at(DOWN_LEFT)` a corner.
+pub fn ThingBox.at(b: ThingBox, way: Spot) -> Spot {
+    Spot {
+        x: if way.x > 0.0 { b.right } else if way.x < 0.0 { b.left } else { (b.left + b.right) / 2.0 },
+        y: if way.y > 0.0 { b.top } else if way.y < 0.0 { b.bottom } else { (b.bottom + b.top) / 2.0 },
+    }
+}
+
+/// Where one coordinate of a curve turns back.
+fn curve_turns(a: f64, b: f64, c: f64, d: f64) -> [f64; 2] {
+    let p = d - 3.0 * c + 3.0 * b - a
+    let q = 2.0 * (c - 2.0 * b + a)
+    let r = b - a
+    if std.f64.abs(p) < 1.0e-12 { return if std.f64.abs(q) < 1.0e-12 { [-1.0, -1.0] } else { [(0.0 - r) / q, -1.0] } }
+    let e = q * q - 4.0 * p * r
+    if e < 0.0 { return [-1.0, -1.0] }
+    let s = std.f64.sqrt(e)
+    [(s - q) / (2.0 * p), (0.0 - q - s) / (2.0 * p)]
+}
+
+fn ThingLoop.widen(l: ThingLoop, mut b: ThingBox) {
+    b.take(l.pts[0])
+    for i in 0..l.count() {
+        let (p, q, r, s) = (l.pts[i * 3], l.pts[i * 3 + 1], l.pts[i * 3 + 2], l.pts[i * 3 + 3])
+        b.take(s)
+        // Handles inside the box so far can't push it out.
+        if q.x >= b.left && q.x <= b.right && r.x >= b.left && r.x <= b.right && q.y >= b.bottom && q.y <= b.top && r.y >= b.bottom && r.y <= b.top { continue }
+        for t in curve_turns(p.x, q.x, r.x, s.x) { if t > 0.0 && t < 1.0 { b.take(curve_at(p, q, r, s, t)) } }
+        for t in curve_turns(p.y, q.y, r.y, s.y) { if t > 0.0 && t < 1.0 { b.take(curve_at(p, q, r, s, t)) } }
+    }
+}
+
+/// The box around the parts from `from` up to `to`.
+pub fn Thing.box_of(t: Thing, from: u64, to: u64) -> ThingBox {
+    let b = ThingBox.nothing()
+    for i in from..std.num.min(to, t.parts.len()) { for l in t.parts[i].loops { if l.pts.len() > 0 { l.widen(mut b) } } }
+    if b.right < b.left { ThingBox { left: 0.0, bottom: 0.0, right: 0.0, top: 0.0 } } else { b }
+}
+
+/// The box around all of it, without the thickness of its lines.
+pub fn Thing.box(t: Thing) -> ThingBox { t.box_of(0, t.parts.len()) }
+pub fn Thing.width(t: Thing) -> f64 { t.box().width() }
+pub fn Thing.height(t: Thing) -> f64 { t.box().height() }
+pub fn Thing.center(t: Thing) -> Spot { t.box().center() }
+/// The middle, a side or a corner of its box. Manim's `get_top`, `get_corner` and so on.
+pub fn Thing.at(t: Thing, way: Spot) -> Spot { t.box().at(way) }
+
+// ---- moving, sizing and turning
+
+/// Moves every point. Straight lines stay straight when `f` keeps them so: use `warp` when it doesn't.
+pub fn Thing.each(t: Thing, f: Spot -> Spot) -> Thing {
+    let o = t.clone()
+    for p in mut o.parts { for l in mut p.loops { for q in mut l.pts { q = f(q) } } }
+    o.base = .None
+    o
+}
+
+/// Bends it: cuts the curves into short ones first. Manim's `apply_function`.
+pub fn Thing.warp(t: Thing, f: Spot -> Spot) -> Thing { t.finer(12).each({ p => f(p) }) }
+
+/// The same shape with every curve cut in `n`.
+pub fn Thing.finer(t: Thing, n: u64) -> Thing {
+    let o = t.clone()
+    for p in mut o.parts { for l in mut p.loops { l = loop_finer(l, n) } }
+    o
+}
+
+fn loop_finer(l: ThingLoop, n: u64) -> ThingLoop {
+    if l.pts.len() == 0 { return l.clone() }
+    let o = ThingLoop.begin(l.pts[0])
+    for i in 0..l.count() {
+        for k in 0..n {
+            let c = curve_part(l.pts[i * 3], l.pts[i * 3 + 1], l.pts[i * 3 + 2], l.pts[i * 3 + 3], k.to_f64() / n.to_f64(), (k + 1).to_f64() / n.to_f64())
+            o.curve_to(c[1], c[2], c[3])
+        }
+    }
+    o.closed = l.closed
+    o
+}
+
+/// Bends the plane with the matrix [a b; c d], around (0, 0). Manim's `apply_matrix`.
+pub fn Thing.matrix(t: Thing, a: f64, b: f64, c: f64, d: f64) -> Thing { t.each({ p => Spot { x: a * p.x + b * p.y, y: c * p.x + d * p.y } }) }
+
+pub fn Thing.shift(t: Thing, by: Spot) -> Thing {
+    let o = t.each({ p => Spot { x: p.x + by.x, y: p.y + by.y } })
+    if t.base is .Some(b) { o.base = .Some(b + by.y) }
+    o
+}
+
+/// `k` times as large, around its middle.
+pub fn Thing.scale(t: Thing, k: f64) -> Thing { t.scale_from(k, t.center()) }
+pub fn Thing.scale_from(t: Thing, k: f64, about: Spot) -> Thing {
+    let o = t.stretch_from(k, k, about)
+    if t.base is .Some(b) { o.base = .Some(about.y + (b - about.y) * k) }
+    o
+}
+/// Wider and taller by different amounts, around its middle.
+pub fn Thing.stretch(t: Thing, kx: f64, ky: f64) -> Thing { t.stretch_from(kx, ky, t.center()) }
+pub fn Thing.stretch_from(t: Thing, kx: f64, ky: f64, about: Spot) -> Thing { t.each({ p => Spot { x: about.x + (p.x - about.x) * kx, y: about.y + (p.y - about.y) * ky } }) }
+/// As wide, or as high, as asked, keeping its shape.
+pub fn Thing.wide(t: Thing, w: f64) -> Thing { let n = t.width(); if n <= 0.0 { t.clone() } else { t.scale(w / n) } }
+pub fn Thing.tall(t: Thing, h: f64) -> Thing { let n = t.height(); if n <= 0.0 { t.clone() } else { t.scale(h / n) } }
+/// Turned to the left around its middle, in degrees.
+pub fn Thing.turn(t: Thing, deg: f64) -> Thing { t.turn_around(deg, t.center()) }
+pub fn Thing.turn_around(t: Thing, deg: f64, about: Spot) -> Thing {
+    let (s, c) = std.f64.sin_cos(deg * blotion.PI / 180.0)
+    t.each({ p => let (x, y) = (p.x - about.x, p.y - about.y); Spot { x: about.x + x * c - y * s, y: about.y + x * s + y * c } })
+}
+
+/// Mirrored: `flip(RIGHT)` swaps left and right.
+pub fn Thing.flip(t: Thing, way: Spot) -> Thing { t.stretch(if way.x != 0.0 { -1.0 } else { 1.0 }, if way.y != 0.0 { -1.0 } else { 1.0 }) }
+
+// ---- laying out
+
+/// Its middle at `p`.
+pub fn Thing.move_to(t: Thing, p: Spot) -> Thing { t.shift(p.minus(t.center())) }
+/// Its letters standing on the line at `p`, centred across.
+pub fn Thing.stand_at(t: Thing, p: Spot) -> Thing { t.shift(Spot { x: p.x - t.center().x, y: p.y - (t.base ?? t.box().bottom) }) }
+
+/// Beside something, `gap` away and centred. Manim's `next_to`.
+pub fn Thing.next_to(t: Thing, other: Thing, way: Spot, gap: f64) -> Thing { t.next_to_spot(other.at(way), way, gap) }
+pub fn Thing.next_to_spot(t: Thing, p: Spot, way: Spot, gap: f64) -> Thing { t.shift(p.plus(way.times(gap)).minus(t.at(way.times(-1.0)))) }
+/// Beside something, with both lines of letters on the same height.
+pub fn Thing.beside(t: Thing, other: Thing, way: Spot, gap: f64) -> Thing {
+    let o = t.next_to(other, way, gap)
+    if o.base is .Some(a) { if other.base is .Some(b) { return o.shift(spot(0.0, b - a)) } }
+    o
+}
+
+/// Moved so the side `way` lines up with that of `other`. Manim's `align_to`.
+pub fn Thing.align(t: Thing, other: Thing, way: Spot) -> Thing {
+    let d = other.at(way).minus(t.at(way))
+    t.shift(Spot { x: if way.x != 0.0 { d.x } else { 0.0 }, y: if way.y != 0.0 { d.y } else { 0.0 } })
+}
+
+/// Against an edge or a corner of a 16:9 stage. Manim's `to_edge` and `to_corner`.
+pub fn Thing.to_edge(t: Thing, way: Spot, gap: f64) -> Thing {
+    let d = Spot { x: way.x * (64.0 / 9.0 - gap), y: way.y * (4.0 - gap) }.minus(t.at(way))
+    t.shift(Spot { x: if way.x != 0.0 { d.x } else { 0.0 }, y: if way.y != 0.0 { d.y } else { 0.0 } })
+}
+
+/// Several things as one. Each stays a member. Manim's `VGroup`.
+pub fn group(all: [Thing]) -> Thing {
+    let o = Thing.empty()
+    for t in all {
+        let n = o.parts.len()
+        for p in t.parts { o.parts.push(p.clone()) }
+        o.members.push((n, o.parts.len()))
+        if all.len == 1 { o.base = t.base }
+    }
+    o
+}
+
+/// Member `i` of a group, by itself. A thing without members has its parts for members.
+pub fn Thing.member(t: Thing, i: u64) -> Thing { let (a, b) = t.reach_of(i); t.pick(a, b) }
+pub fn Thing.count(t: Thing) -> u64 { if t.members.len() > 0 { t.members.len() } else { t.parts.len() } }
+fn Thing.reach_of(t: Thing, i: u64) -> (u64, u64) { if t.members.len() > 0 { t.members[i] } else { (i, i + 1) } }
+
+/// The parts from `from` up to `to`, as a thing of their own.
+pub fn Thing.pick(t: Thing, from: u64, to: u64) -> Thing {
+    let o = Thing.empty()
+    for i in from..std.num.min(to, t.parts.len()) { o.parts.push(t.parts[i].clone()) }
+    o.source = t.source.clone()
+    o.base = t.base
+    o
+}
+
+/// Lays things out in a line, each `gap` after the last, all centred on (0, 0). Manim's `arrange`.
+pub fn arrange(all: [Thing], way: Spot, gap: f64) -> Thing { arrange_by(all, way, gap, CENTER) }
+
+/// The same, lined up on one side: `arrange_by(rows, DOWN, 0.3, LEFT)` starts all rows at the same place.
+pub fn arrange_by(all: [Thing], way: Spot, gap: f64, side: Spot) -> Thing {
+    let o: Vec<Thing> = []
+    for t in all {
+        if o.len() == 0 { o.push(t.move_to(CENTER)); continue }
+        let q = t.next_to(o[o.len() - 1], way, gap)
+        o.push(if side.x != 0.0 || side.y != 0.0 { q.align(o[0], side) } else { q })
+    }
+    group(o).move_to(CENTER)
+}
+
+/// Words and formulas in a row on one line. `arrange` would centre them, which looks uneven next to letters that hang.
+pub fn row(all: [Thing], gap: f64) -> Thing {
+    let o: Vec<Thing> = []
+    for t in all { if o.len() == 0 { o.push(t.clone()) } else { let q = t.beside(o[o.len() - 1], RIGHT, gap); o.push(move q) } }
+    let g = group(o)
+    if o.len() > 0 { g.base = o[0].base }
+    let c = g.center()
+    g.shift(c.times(-1.0))
+}
+
+/// Things in a grid, row by row, each centred in its cell.
+pub fn arrange_grid(all: [Thing], columns: u64, gap_x: f64, gap_y: f64) -> Thing requires columns > 0 {
+    let (w, h) = (0.0f64, 0.0f64)
+    for t in all { let b = t.box(); w = std.num.max(w, b.width()); h = std.num.max(h, b.height()) }
+    let o: Vec<Thing> = []
+    for i in 0..all.len { o.push(all[i].move_to(spot((i % columns).to_f64() * (w + gap_x), 0.0 - (i / columns).to_f64() * (h + gap_y)))) }
+    group(o).move_to(CENTER)
+}
+
+// ---- colour
+
+/// One colour for lines and fill.
+pub fn Thing.paint(t: Thing, rgb: u32) -> Thing { let o = t.clone(); for p in mut o.parts { p.fill = rgb; p.stroke = rgb }; o }
+/// Filled with a colour. The line stays.
+pub fn Thing.fill(t: Thing, rgb: u32, opacity: f64) -> Thing { let o = t.clone(); for p in mut o.parts { p.fill = rgb; p.fill_opacity = opacity }; o }
+/// The line's colour and width. A width of 0 takes it away.
+pub fn Thing.stroke(t: Thing, rgb: u32, width: f64) -> Thing { let o = t.clone(); for p in mut o.parts { p.stroke = rgb; p.width = width; p.stroke_opacity = if width > 0.0 { 1.0 } else { 0.0 } }; o }
+/// As faint as asked, lines and fill.
+pub fn Thing.fade(t: Thing, opacity: f64) -> Thing { let o = t.clone(); for p in mut o.parts { p.fill_opacity = p.fill_opacity * opacity; p.stroke_opacity = p.stroke_opacity * opacity }; o }
+/// From one colour to the next across its parts. Manim's `set_color_by_gradient`.
+pub fn Thing.gradient(t: Thing, colors: [u32]) -> Thing requires colors.len > 0 {
+    let o = t.clone()
+    let n = std.num.max(o.parts.len(), 2) - 1
+    let keys: Vec<f64> = []
+    for i in 0..colors.len { keys.push(if colors.len == 1 { 0.0 } else { i.to_f64() / (colors.len - 1).to_f64() }) }
+    for i in 0..o.parts.len() { let c = blotion.track_rgb(i.to_f64() / n.to_f64(), keys, colors); o.parts[i].fill = c; o.parts[i].stroke = c }
+    o
+}
+/// Paints only member `i` of a group.
+pub fn Thing.paint_member(t: Thing, i: u64, rgb: u32) -> Thing { let o = t.clone(); let (a, b) = t.reach_of(i); for k in a..b { o.parts[k].fill = rgb; o.parts[k].stroke = rgb }; o }
+
+/// The parts that came from `words` in the text or formula. Each find is a run of parts, first and one past the last.
+pub fn Thing.find(t: Thing, words: str) -> Vec<(u64, u64)> {
+    let o: Vec<(u64, u64)> = []
+    if words.len() == 0 { return o }
+    let i: u64 = 0
+    while i < t.source.len() {
+        let a = t.source.find_from(words, i) catch { _ => return o }
+        let b = a + words.len()
+        i = b
+        // A command such as \pi isn't found inside \pitchfork.
+        if words.starts_with("\\") && b < t.source.len() && stage_letter(t.source.byte(b)) && stage_letter(words.byte(words.len() - 1)) { continue }
+        let (first, last) = (std.u64.MAX, 0u64)
+        for k in 0..t.parts.len() { let p = t.parts[k]; if p.from >= a && p.to <= b && p.to > p.from { first = std.num.min(first, k); last = std.num.max(last, k + 1) } }
+        if first < last { o.push((first, last)) }
+    }
+    o
+}
+
+fn stage_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+/// Paints everything that came from `words`. Manim's `set_color_by_tex`.
+pub fn Thing.paint_words(t: Thing, words: str, rgb: u32) -> Thing {
+    let o = t.clone()
+    for r in t.find(words) { for k in r.0..r.1 { o.parts[k].fill = rgb; o.parts[k].stroke = rgb } }
+    o
+}
+
+/// The first place where `words` stands, as a thing of its own: to put a brace under, to frame or to point at.
+pub fn Thing.words(t: Thing, words: str) -> Thing { let f = t.find(words); if f.len() == 0 { Thing.empty() } else { t.pick(f[0].0, f[0].1) } }

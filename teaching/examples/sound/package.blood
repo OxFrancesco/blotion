@@ -1,0 +1,6 @@
+/// A few seconds of a lesson in sound: a line is drawn, a thought answers it. `teachsound OUT.wav`.
+Package {
+    name: "teachsound"
+    entry: "teachsound.main"
+    deps: [Dep { name: "teaching" }]
+}

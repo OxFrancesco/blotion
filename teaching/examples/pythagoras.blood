@@ -1,0 +1,94 @@
+namespace lessons
+
+const LEG_A: f64 = 1.75
+const LEG_B: f64 = 3.05
+
+/// Four triangles in a square leave a gap of c². Moved, they leave a² and b².
+fn pythagoras(mut s: teaching.Stage) needs { blotion.Native } fails { blotion.Refused } {
+    let (a, b) = (LEG_A, LEG_B)
+    let side = a + b
+    // The square's left bottom corner.
+    let o = teaching.spot(-6.1, -2.95)
+
+    let title = s.text("Pythagoras, by moving areas", 44.0)?.to_edge(teaching.UP, 0.55).align(teaching.line(teaching.spot(-6.1, 0.0), teaching.CENTER), teaching.LEFT)
+    let _ = s.write(title)
+    s.play(1.2)
+
+    // One triangle, with its sides named.
+    let first = tri(o, teaching.spot(a, 0.0), teaching.spot(0.0, b), teaching.BLUE)
+    let t0 = s.create(first)
+    s.play(1.0)
+    let name_a = s.write(s.tex("a", 48.0)?.next_to_spot(teaching.spot(o.x + a / 2.0, o.y), teaching.DOWN, 0.18))
+    let name_b = s.write(s.tex("b", 48.0)?.next_to_spot(teaching.spot(o.x, o.y + b / 2.0), teaching.LEFT, 0.18))
+    let name_c = s.write(s.tex("c", 48.0)?.move_to(teaching.spot(o.x + a / 2.0 + 0.3, o.y + b / 2.0 + 0.2)))
+    s.play_lagged(0.9, 0.3)
+    s.wait(0.4)
+
+    // Three copies, each turned into its corner.
+    let mid = teaching.spot(o.x + side / 2.0, o.y + side / 2.0)
+    let t1 = s.add(first)
+    let t2 = s.add(first)
+    let t3 = s.add(first)
+    s.turn_around(t1, 90.0, mid)
+    s.turn_around(t2, 180.0, mid)
+    s.turn_around(t3, 270.0, mid)
+    s.fade_out(name_c, teaching.CENTER)
+    s.play_lagged(2.4, 0.15)
+
+    let gap_c = teaching.polygon([teaching.spot(o.x + a, o.y), teaching.spot(o.x + side, o.y + a), teaching.spot(o.x + b, o.y + side), teaching.spot(o.x, o.y + b)]).fill(teaching.YELLOW, 0.18).stroke(teaching.YELLOW, 4.0)
+    let square_c = s.create(gap_c)
+    let label_c = s.fade_in(s.tex("c^2", 72.0)?.paint(teaching.YELLOW).move_to(gap_c.center()), teaching.CENTER)
+    s.during(0.4, 1.0)
+    s.play(1.2)
+
+    let left = teaching.spot(0.75, 0.0)
+    let said = s.fade_in(s.text_lines("The gap is a square\nwith side c.", 36.0, teaching.LEFT)?.next_to_spot(left.plus(teaching.spot(0.0, 1.75)), teaching.RIGHT, 0.0), teaching.UP.times(0.25))
+    let one = s.write(s.tex(r"\text{gap} = c^2", 60.0)?.paint_words("c^2", teaching.YELLOW).next_to_spot(left.plus(teaching.spot(0.0, 0.45)), teaching.RIGHT, 0.0))
+    s.during(0.3, 1.0)
+    s.play(1.4)
+    s.wait(1.2)
+
+    // Straight moves are enough: nothing turns, nothing changes size.
+    s.fade_out(square_c, teaching.CENTER)
+    s.fade_out(label_c, teaching.CENTER)
+    s.fade_out(said, teaching.UP.times(0.25))
+    s.play(0.7)
+    s.move_by(t3, teaching.spot(a, 0.0 - b))
+    s.move_by(t0, teaching.spot(0.0, a))
+    s.move_by(t2, teaching.spot(0.0 - b, 0.0))
+    s.fade_out(name_a, teaching.CENTER); s.during(0.0, 0.3)
+    s.fade_out(name_b, teaching.CENTER); s.during(0.0, 0.3)
+    s.play_lagged(2.4, 0.12)
+    let _ = t1
+
+    let gap_a = teaching.square(a).move_to(teaching.spot(o.x + a / 2.0, o.y + a / 2.0)).fill(teaching.RED, 0.2).stroke(teaching.RED, 4.0)
+    let gap_b = teaching.square(b).move_to(teaching.spot(o.x + a + b / 2.0, o.y + a + b / 2.0)).fill(teaching.GREEN, 0.2).stroke(teaching.GREEN, 4.0)
+    let _ = s.create(gap_a)
+    let _ = s.create(gap_b)
+    let _ = s.fade_in(s.tex("a^2", 60.0)?.paint(teaching.RED).move_to(gap_a.center()), teaching.CENTER)
+    let _ = s.fade_in(s.tex("b^2", 72.0)?.paint(teaching.GREEN).move_to(gap_b.center()), teaching.CENTER)
+    s.play_lagged(1.4, 0.2)
+
+    let _ = s.fade_in(s.text_lines("The same gap is now\ntwo squares.", 36.0, teaching.LEFT)?.next_to_spot(left.plus(teaching.spot(0.0, 1.75)), teaching.RIGHT, 0.0), teaching.UP.times(0.25))
+    let two = s.tex(r"\text{gap} = a^2 + b^2", 60.0)?.paint_words("a^2", teaching.RED).paint_words("b^2", teaching.GREEN)
+    let two_at = two.next_to_spot(left.plus(teaching.spot(0.0, -0.55)), teaching.RIGHT, 0.0)
+    let second = s.write(two_at)
+    s.during(0.3, 1.0)
+    s.play(1.4)
+    s.wait(0.8)
+
+    // Both lines glide together into the theorem.
+    let end = s.tex("a^2 + b^2 = c^2", 84.0)?.paint_words("a^2", teaching.RED).paint_words("b^2", teaching.GREEN).paint_words("c^2", teaching.YELLOW).next_to_spot(left.plus(teaching.spot(0.0, -0.1)), teaching.RIGHT, 0.0)
+    let both = teaching.group([s.now(second), s.now(one)])
+    s.remove(one)
+    s.remove(second)
+    let whole = s.add(both)
+    s.rewrite(whole, end)
+    s.play(1.5)
+    s.circumscribe(end, teaching.YELLOW)
+    s.play(1.4)
+    s.wait(1.5)
+}
+
+/// A right triangle: its corner and the ways to both other ends.
+fn tri(corner: teaching.Spot, u: teaching.Spot, v: teaching.Spot, rgb: u32) -> teaching.Thing { teaching.polygon([corner, corner.plus(u), corner.plus(v)]).fill(rgb, 0.55).stroke(rgb, 3.0) }

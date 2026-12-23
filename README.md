@@ -148,6 +148,14 @@ The names are `warm-film`, `cold-night`, `bleach`, `faded-print`, `teal-and-oran
 
 Run a built program without arguments to see every option. `./blotion.sh font "Inter" 600` downloads a font from Google Fonts.
 
+## Blotion-Teaching
+
+[`teaching`](teaching/CHALK.md) is a package for explainers. It has chalk that writes by itself, with a stick, dust and a wiper, on a board it draws or on your own pictures of one.
+
+```sh
+./blotion.sh render board.main out/board.mp4
+```
+
 ## Why it's fast
 
 - **Nothing is done twice.** Workers draw side by side. One encoder takes their pictures in order from memory they share, and one reader decodes footage once for all of them, through ffmpeg's own libraries. There's no browser, and no screenshots or pipes.

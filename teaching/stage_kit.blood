@@ -1,0 +1,181 @@
+namespace teaching
+
+// Ready-made shapes. All are centred on (0, 0) unless they are given places, white, and 4 hundredths of a unit thick.
+
+/// Straight lines through all places.
+pub fn polyline(all: [Spot]) -> Thing requires all.len > 0 { let l = ThingLoop.begin(all[0]); for i in 1..all.len { l.line_to(all[i]) }; thing_line(move l) }
+pub fn line(a: Spot, b: Spot) -> Thing { polyline([a, b]) }
+pub fn polygon(all: [Spot]) -> Thing requires all.len > 0 { let l = ThingLoop.begin(all[0]); for i in 1..all.len { l.line_to(all[i]) }; l.shut(); thing_line(move l) }
+pub fn square(side: f64) -> Thing { rectangle(side, side) }
+pub fn rectangle(w: f64, h: f64) -> Thing { let (x, y) = (w / 2.0, h / 2.0); polygon([spot(x, y), spot(0.0 - x, y), spot(0.0 - x, 0.0 - y), spot(x, 0.0 - y)]) }
+
+/// A rectangle with round corners.
+pub fn rounded(w: f64, h: f64, radius: f64) -> Thing {
+    let r = std.num.min(radius, std.num.min(w, h) / 2.0)
+    if r <= 0.0 { return rectangle(w, h) }
+    let (x, y) = (w / 2.0 - r, h / 2.0 - r)
+    let l = ThingLoop.begin(spot(x + r, y))
+    l.arc_to(spot(x, y), r, 0.0, 90.0)
+    l.line_to(spot(0.0 - x, y + r)); l.arc_to(spot(0.0 - x, y), r, 90.0, 180.0)
+    l.line_to(spot(0.0 - x - r, 0.0 - y)); l.arc_to(spot(0.0 - x, 0.0 - y), r, 180.0, 270.0)
+    l.line_to(spot(x, 0.0 - y - r)); l.arc_to(spot(x, 0.0 - y), r, 270.0, 360.0)
+    l.shut()
+    thing_line(move l)
+}
+
+/// Goes on along a circle around `c`, from one angle to another. The loop has to be at the first angle already.
+fn ThingLoop.arc_to(mut l: ThingLoop, c: Spot, r: f64, from: f64, to: f64) {
+    let n = std.num.max(std.f64.ceil(std.f64.abs(to - from) / 45.0 - 1.0e-9).to_u64(), 1)
+    let step = (to - from) / n.to_f64()
+    let k = 4.0 / 3.0 * std.f64.tan(step * blotion.PI / 720.0) * r
+    for i in 0..n {
+        let u = RIGHT.turned(from + step * i.to_f64())
+        let v = RIGHT.turned(from + step * (i + 1).to_f64())
+        let q = c.plus(v.times(r))
+        l.curve_to(c.plus(u.times(r)).plus(u.left_of().times(k)), q.minus(v.left_of().times(k)), q)
+    }
+}
+
+pub fn circle(r: f64) -> Thing { let l = ThingLoop.begin(spot(r, 0.0)); l.arc_to(CENTER, r, 0.0, 360.0); l.shut(); thing_line(move l) }
+pub fn ellipse(w: f64, h: f64) -> Thing { circle(1.0).stretch_from(w / 2.0, h / 2.0, CENTER) }
+/// A small filled circle at `p`. Manim's is 0.08 large.
+pub fn dot(p: Spot, r: f64) -> Thing { circle(r).shift(p).fill(WHITE, 1.0).stroke(WHITE, 0.0) }
+/// Part of a circle around `c`, from one angle to another, in degrees to the left from the right.
+pub fn arc(c: Spot, r: f64, from: f64, to: f64) -> Thing { let l = ThingLoop.begin(c.plus(RIGHT.turned(from).times(r))); l.arc_to(c, r, from, to); thing_line(move l) }
+/// A slice of a disc, filled.
+pub fn sector(c: Spot, r: f64, from: f64, to: f64) -> Thing {
+    let l = ThingLoop.begin(c)
+    l.line_to(c.plus(RIGHT.turned(from).times(r)))
+    l.arc_to(c, r, from, to)
+    l.shut()
+    thing_line(move l).fill(WHITE, 1.0).stroke(WHITE, 0.0)
+}
+/// A ring, filled between two circles.
+pub fn ring(inner: f64, outer: f64) -> Thing {
+    let o = circle(outer)
+    o.parts[0].loops.push(circle(inner).parts[0].loops[0].backwards())
+    o.fill(WHITE, 1.0).stroke(WHITE, 0.0)
+}
+/// A polygon with equal sides and a corner at the top. Three corners make Manim's `Triangle`.
+pub fn regular(corners: u64, r: f64) -> Thing requires corners > 2 { let v: Vec<Spot> = []; for i in 0..corners { v.push(UP.turned(360.0 * i.to_f64() / corners.to_f64()).times(r)) }; polygon(v) }
+pub fn star(points: u64, outer: f64, inner: f64) -> Thing requires points > 2 { let v: Vec<Spot> = []; for i in 0..points * 2 { v.push(UP.turned(180.0 * i.to_f64() / points.to_f64()).times(if i % 2 == 0 { outer } else { inner })) }; polygon(v) }
+
+/// A line with a filled tip at `b`. It reaches both places: leave a gap yourself with `Spot.toward`.
+pub fn arrow(a: Spot, b: Spot) -> Thing { arrow_with(a, b, 0.25, false) }
+pub fn double_arrow(a: Spot, b: Spot) -> Thing { arrow_with(a, b, 0.25, true) }
+/// A smaller tip for small arrows. Short arrows shrink theirs by themselves.
+pub fn arrow_with(a: Spot, b: Spot, tip: f64, both: bool) -> Thing {
+    let d = b.minus(a)
+    let k = std.num.min(tip, d.length() * 0.35)
+    let u = d.unit()
+    let o = line(if both { a.plus(u.times(k * 0.8)) } else { a }, b.minus(u.times(k * 0.8)))
+    o.parts.push(arrow_tip(b, u, k))
+    if both { o.parts.push(arrow_tip(a, u.times(-1.0), k)) }
+    o
+}
+fn arrow_tip(p: Spot, u: Spot, k: f64) -> ThingPart {
+    let s = u.left_of().times(k * 0.42)
+    let l = ThingLoop.begin(p)
+    l.line_to(p.minus(u.times(k)).plus(s))
+    l.line_to(p.minus(u.times(k)).minus(s))
+    l.shut()
+    let v: Vec<ThingLoop> = []
+    v.push(move l)
+    part_ink(move v)
+}
+/// An arrow along part of a circle that turns by `deg` between the places.
+pub fn curved_arrow(a: Spot, b: Spot, deg: f64) -> Thing {
+    let l = arc_between(a, b, deg)
+    let k = std.num.min(0.25, b.minus(a).length() * 0.35)
+    let whole = l.length()
+    let (_, way) = l.along(1.0 - 0.45 * k / whole)
+    let o = thing_line(l.part(0.0, 1.0 - 0.8 * k / whole))
+    o.parts.push(arrow_tip(b, way, k))
+    o
+}
+/// The line an arrow made by `curved_arrow` runs along.
+fn arc_between(a: Spot, b: Spot, deg: f64) -> ThingLoop {
+    let l = ThingLoop.begin(a)
+    if std.f64.abs(deg) < 0.5 { l.line_to(b); return l }
+    let h = deg * blotion.PI / 360.0
+    let c = a.toward(b, 0.5).plus(b.minus(a).left_of().times(0.5 / std.f64.tan(h)))
+    let r = a.minus(c).length()
+    let from = a.minus(c).angle()
+    l.arc_to(c, r, from, from + deg)
+    l
+}
+pub fn arc_line(a: Spot, b: Spot, deg: f64) -> Thing { thing_line(arc_between(a, b, deg)) }
+
+/// The stretch between two parts of its length, 0 to 1.
+pub fn ThingLoop.part(l: ThingLoop, from: f64, to: f64) -> ThingLoop {
+    let all = l.length()
+    let (a, b) = (stage_unit(from) * all, stage_unit(to) * all)
+    let o = ThingLoop.begin(l.along(from).0)
+    let far = 0.0f64
+    for i in 0..l.count() {
+        let (p, q, r, s) = (l.pts[i * 3], l.pts[i * 3 + 1], l.pts[i * 3 + 2], l.pts[i * 3 + 3])
+        let len = curve_length(p, q, r, s)
+        if far + len > a && far < b && len > 0.0 {
+            let c = curve_part(p, q, r, s, curve_when(p, q, r, s, a - far), curve_when(p, q, r, s, b - far))
+            o.curve_to(c[1], c[2], c[3])
+        }
+        far += len
+    }
+    o
+}
+
+/// The parameter at which a curve has run for `far` units.
+fn curve_when(a: Spot, b: Spot, c: Spot, d: Spot, far: f64) -> f64 {
+    if far <= 0.0 { return 0.0 }
+    let run = 0.0f64
+    let last = a
+    for k in 1..33u64 {
+        let q = curve_at(a, b, c, d, k.to_f64() / 32.0)
+        let step = q.minus(last).length()
+        if run + step >= far { return ((k - 1).to_f64() + (if step > 0.0 { (far - run) / step } else { 0.0 })) / 32.0 }
+        run += step
+        last = q
+    }
+    1.0
+}
+
+/// The same lines in dashes of `on` units with gaps of `off`.
+pub fn Thing.dashed(t: Thing, on: f64, off: f64) -> Thing requires on > 0.0 && off >= 0.0 {
+    let o = t.clone()
+    for q in 0..o.parts.len() {
+        let v: Vec<ThingLoop> = []
+        for l in t.parts[q].loops {
+            let all = l.length()
+            if all <= 0.0 { continue }
+            // A whole number of dashes, so both ends have one.
+            let n = std.num.max(std.f64.floor((all + off) / (on + off) + 0.5), 1.0)
+            let k = all / (n * (on + off) - off)
+            for i in 0..n.to_u64() { let a = i.to_f64() * (on + off) * k; v.push(l.part(a / all, (a + on * k) / all)) }
+        }
+        o.parts[q].loops = move v
+    }
+    o
+}
+
+/// A frame around something. Manim's `SurroundingRectangle`.
+pub fn surround(t: Thing, room: f64) -> Thing { let b = t.box(); rounded(b.width() + 2.0 * room, b.height() + 2.0 * room, 0.08).shift(b.center()).stroke(YELLOW, 3.0) }
+/// A filled plate behind something.
+pub fn plate(t: Thing, room: f64, rgb: u32) -> Thing { surround(t, room).fill(rgb, 1.0).stroke(rgb, 0.0) }
+/// A line under something.
+pub fn underline(t: Thing, gap: f64) -> Thing { let b = t.box(); line(spot(b.left, b.bottom - gap), spot(b.right, b.bottom - gap)) }
+/// Two lines through something, to strike it out.
+pub fn cross_out(t: Thing) -> Thing { let b = t.box(); group([line(b.at(UP_LEFT), b.at(DOWN_RIGHT)), line(b.at(DOWN_LEFT), b.at(UP_RIGHT))]).stroke(RED, 6.0) }
+
+/// The arc between two lines that leave from `corner`, running left around from `a` to `b`.
+pub fn angle_mark(corner: Spot, a: Spot, b: Spot, r: f64) -> Thing {
+    let from = a.minus(corner).angle()
+    let to = b.minus(corner).angle()
+    while to < from { to += 360.0 }
+    arc(corner, r, from, to)
+}
+/// The little square that marks a right angle.
+pub fn right_angle(corner: Spot, a: Spot, b: Spot, side: f64) -> Thing {
+    let u = a.minus(corner).unit().times(side)
+    let v = b.minus(corner).unit().times(side)
+    polyline([corner.plus(u), corner.plus(u).plus(v), corner.plus(v)])
+}

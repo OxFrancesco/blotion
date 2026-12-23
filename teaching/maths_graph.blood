@@ -1,0 +1,320 @@
+namespace teaching
+
+// Axes, graphs and what goes on them, and a plane that a matrix can bend.
+
+/// Axes on the stage. `x` and `y` are first value, last value and step. The numbers 0 meet at a place `at` works out.
+@derive(Copy)
+pub struct Axes {
+    pub x0: f64, pub x1: f64, pub dx: f64
+    pub y0: f64, pub y1: f64, pub dy: f64
+    /// The left bottom corner on the stage, and units for each 1 along both axes.
+    pub corner: Spot, pub sx: f64, pub sy: f64
+}
+
+/// Axes `w` by `h` units large around the middle of the stage. `x` and `y` are (first, last, step). Manim's `Axes`.
+pub fn axes(x: (f64, f64, f64), y: (f64, f64, f64), w: f64, h: f64) -> Axes requires x.1 > x.0 && y.1 > y.0 && x.2 > 0.0 && y.2 > 0.0 {
+    Axes { x0: x.0, x1: x.1, dx: x.2, y0: y.0, y1: y.1, dy: y.2, corner: spot(w / -2.0, h / -2.0), sx: w / (x.1 - x.0), sy: h / (y.1 - y.0) }
+}
+
+pub fn Axes.shift(a: Axes, by: Spot) -> Axes { Axes { corner: a.corner.plus(by), ..a } }
+
+/// Where the point (x, y) of the graph is on the stage. Manim's `c2p`.
+pub fn Axes.at(a: Axes, x: f64, y: f64) -> Spot { spot(a.corner.x + (x - a.x0) * a.sx, a.corner.y + (y - a.y0) * a.sy) }
+/// The other way round. Manim's `p2c`.
+pub fn Axes.back(a: Axes, p: Spot) -> Spot { spot(a.x0 + (p.x - a.corner.x) / a.sx, a.y0 + (p.y - a.corner.y) / a.sy) }
+
+/// Where the axes cross: at 0, or at the nearest value they have.
+fn Axes.cross_x(a: Axes) -> f64 { std.num.clamp(0.0, a.x0, a.x1) }
+fn Axes.cross_y(a: Axes) -> f64 { std.num.clamp(0.0, a.y0, a.y1) }
+
+/// The marks from `from` to `to`, on whole steps.
+fn graph_steps(from: f64, to: f64, step: f64) -> Vec<f64> {
+    let o: Vec<f64> = []
+    let i = std.f64.ceil(from / step - 1.0e-6)
+    while i * step <= to + step * 1.0e-6 { o.push(i * step); i += 1.0 }
+    o
+}
+
+/// Both axes with arrows and marks. Their two members are the x axis and the y axis.
+pub fn Axes.lines(a: Axes) -> Thing {
+    let (cx, cy) = (a.cross_x(), a.cross_y())
+    let x = arrow_with(a.at(a.x0, cy), a.at(a.x1, cy).plus(spot(0.25, 0.0)), 0.18, false)
+    for v in graph_steps(a.x0, a.x1, a.dx) { if std.f64.abs(v - cx) > 1.0e-9 { let p = a.at(v, cy); x.parts[0].loops.push(tick_loop(p, spot(0.0, 0.07))) } }
+    let y = arrow_with(a.at(cx, a.y0), a.at(cx, a.y1).plus(spot(0.0, 0.25)), 0.18, false)
+    for v in graph_steps(a.y0, a.y1, a.dy) { if std.f64.abs(v - cy) > 1.0e-9 { let p = a.at(cx, v); y.parts[0].loops.push(tick_loop(p, spot(0.07, 0.0))) } }
+    group([x, y]).stroke_width(2.5).paint(PALE_GREY)
+}
+
+fn tick_loop(p: Spot, half: Spot) -> ThingLoop { let l = ThingLoop.begin(p.minus(half)); l.line_to(p.plus(half)); l }
+
+/// Changes only the width of lines that are there.
+pub fn Thing.stroke_width(t: Thing, width: f64) -> Thing { let o = t.clone(); for p in mut o.parts { if p.width > 0.0 { p.width = width } }; o }
+
+/// The numbers beside the marks. 0 is left out where the axes cross.
+pub fn Axes.numbers(a: Axes, s: Stage, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let all: Vec<Thing> = []
+    let (cx, cy) = (a.cross_x(), a.cross_y())
+    for v in graph_steps(a.x0, a.x1, a.dx) { if std.f64.abs(v - cx) > 1.0e-9 { all.push(s.tex(number_text(v, decimals_of(a.dx)), size)?.next_to_spot(a.at(v, cy), DOWN, 0.2)) } }
+    for v in graph_steps(a.y0, a.y1, a.dy) { if std.f64.abs(v - cy) > 1.0e-9 { all.push(s.tex(number_text(v, decimals_of(a.dy)), size)?.next_to_spot(a.at(cx, v), LEFT, 0.2)) } }
+    group(all).paint(PALE_GREY)
+}
+
+/// Names at the ends of the axes, from LaTeX.
+pub fn Axes.names(a: Axes, s: Stage, x: str, y: str, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    group([s.tex(x, size)?.next_to_spot(a.at(a.x1, a.cross_y()).plus(spot(0.25, 0.0)), RIGHT, 0.15), s.tex(y, size)?.next_to_spot(a.at(a.cross_x(), a.y1).plus(spot(0.0, 0.25)), UP, 0.15)])
+}
+
+/// How many digits after the point a step needs.
+fn decimals_of(step: f64) -> u64 { let v = step; for i in 0..6u64 { if std.f64.abs(v - std.f64.round(v)) < 1.0e-6 { return i }; v *= 10.0 }; 6 }
+
+/// A number with so many digits after the point.
+pub fn number_text(v: f64, digits: u64) -> str {
+    let k = std.f64.pow(10.0, digits.to_f64())
+    let n = std.f64.floor(std.f64.abs(v) * k + 0.5).to_u64()
+    let p = k.to_u64()
+    let o = if v < 0.0 && n > 0 { "-${n / p}" } else { "${n / p}" }
+    if digits > 0 { let r = "${n % p}"; while r.len() < digits { r = "0$r" }; o.push(".$r") }
+    o
+}
+
+/// Faint lines on every step. Manim's `NumberPlane` is this under `lines`.
+pub fn Axes.grid(a: Axes) -> Thing {
+    let all: Vec<Thing> = []
+    for v in graph_steps(a.x0, a.x1, a.dx) { all.push(line(a.at(v, a.y0), a.at(v, a.y1))) }
+    for v in graph_steps(a.y0, a.y1, a.dy) { all.push(line(a.at(a.x0, v), a.at(a.x1, v))) }
+    group(all).stroke(DARK_BLUE, 1.5).fade(0.7)
+}
+
+/// One axis by itself, with marks and numbers, centred on the stage. Manim's `NumberLine`.
+pub fn Stage.number_line(s: Stage, x: (f64, f64, f64), w: f64, size: f64) -> (Axes, Thing) needs { blotion.Native } fails { blotion.Refused } {
+    let a = Axes { x0: x.0, x1: x.1, dx: x.2, y0: 0.0, y1: 1.0, dy: 1.0, corner: spot(w / -2.0, 0.0), sx: w / (x.1 - x.0), sy: 1.0 }
+    let t = line(a.at(x.0, 0.0), a.at(x.1, 0.0))
+    let all: Vec<Thing> = []
+    for v in graph_steps(x.0, x.1, x.2) { t.parts[0].loops.push(tick_loop(a.at(v, 0.0), spot(0.0, 0.1))); all.push(s.tex(number_text(v, decimals_of(x.2)), size)?.next_to_spot(a.at(v, 0.0), DOWN, 0.25)) }
+    (a, group([t.stroke(PALE_GREY, 2.5), group(all)]))
+}
+
+// ---- graphs
+
+/// The graph of `f` between two values of x. Where `f` has no value, or leaves the axes by far, the line breaks.
+pub fn Axes.plot(a: Axes, from: f64, to: f64, f: f64 -> f64) -> Thing { a.path(from, to, 128, { x => spot(x, f(x)) }) }
+
+/// A line through the points `f` gives for a number that runs from `from` to `to`. Manim's `ParametricFunction`.
+pub fn Axes.curve(a: Axes, from: f64, to: f64, f: f64 -> Spot) -> Thing { a.path(from, to, 256, { t => f(t) }) }
+
+fn Axes.path(a: Axes, from: f64, to: f64, n: u64, f: f64 -> Spot) -> Thing {
+    let loops: Vec<ThingLoop> = []
+    let run: Vec<Spot> = []
+    let tall = a.y1 - a.y0
+    for i in 0..n + 1 {
+        let p = f(from + (to - from) * i.to_f64() / n.to_f64())
+        let ok = p.y - p.y == 0.0 && p.x - p.x == 0.0 && p.y > a.y0 - tall && p.y < a.y1 + tall
+        if ok { run.push(a.at(p.x, p.y)) }
+        if !ok || i == n { if run.len() > 1 { loops.push(loop_through(run)) }; run = [] }
+    }
+    if loops.len() == 0 { return Thing.empty() }
+    let t = Thing.empty()
+    t.parts.push(part_line(move loops))
+    t.stroke(BLUE, 4.0)
+}
+
+/// A smooth line through places. Manim's `set_points_smoothly`.
+fn loop_through(p: Vec<Spot>) -> ThingLoop {
+    let l = ThingLoop.begin(p[0])
+    let n = p.len()
+    for i in 1..n {
+        let a = if i > 1 { p[i].minus(p[i - 2]).times(1.0 / 6.0) } else { p[1].minus(p[0]).times(1.0 / 3.0) }
+        let b = if i + 1 < n { p[i + 1].minus(p[i - 1]).times(1.0 / 6.0) } else { p[i].minus(p[i - 1]).times(1.0 / 3.0) }
+        l.curve_to(p[i - 1].plus(a), p[i].minus(b), p[i])
+    }
+    l
+}
+pub fn smooth_line(p: Vec<Spot>) -> Thing { if p.len() < 2 { Thing.empty() } else { thing_line(loop_through(p)) } }
+
+/// The area between the graph of `f` and the x axis.
+pub fn Axes.area(a: Axes, from: f64, to: f64, f: f64 -> f64) -> Thing { a.area_between(from, to, { x => f(x) }, { _ => 0.0 }) }
+pub fn Axes.area_between(a: Axes, from: f64, to: f64, f: f64 -> f64, g: f64 -> f64) -> Thing {
+    let l = ThingLoop.begin(a.at(from, g(from)))
+    for i in 0..129u64 { let x = from + (to - from) * i.to_f64() / 128.0; l.line_to(a.at(x, f(x))) }
+    for i in 0..129u64 { let x = to + (from - to) * i.to_f64() / 128.0; l.line_to(a.at(x, g(x))) }
+    l.shut()
+    thing_line(move l).fill(BLUE, 0.4).stroke(BLUE, 0.0)
+}
+
+/// `n` bars under the graph, as high as `f` is at `where` in each: 0 for its left side, 0.5 for its middle. Manim's `get_riemann_rectangles`.
+pub fn Axes.bars(a: Axes, from: f64, to: f64, n: u64, at: f64, f: f64 -> f64) -> Thing requires n > 0 {
+    let all: Vec<Thing> = []
+    let d = (to - from) / n.to_f64()
+    for i in 0..n {
+        let x = from + d * i.to_f64()
+        let y = f(x + d * at)
+        all.push(polygon([a.at(x, 0.0), a.at(x + d, 0.0), a.at(x + d, y), a.at(x, y)]))
+    }
+    let t = group(all).fill(BLUE, 0.75).stroke(BLACK, 1.0)
+    for i in 0..t.parts.len() { t.parts[i].fill = blotion.mix_rgb(BLUE, GREEN, i.to_f64() / std.num.max(n, 2).to_f64()) }
+    t
+}
+
+fn slope_of(x: f64, f: f64 -> f64) -> f64 { let h = 1.0e-5; (f(x + h) - f(x - h)) / (2.0 * h) }
+
+/// The line that touches the graph at `x`, `length` units long on the stage.
+pub fn Axes.tangent(a: Axes, x: f64, length: f64, f: f64 -> f64) -> Thing {
+    let d = spot(a.sx, slope_of(x, { v => f(v) }) * a.sy).unit().times(length / 2.0)
+    let p = a.at(x, f(x))
+    line(p.minus(d), p.plus(d)).stroke(YELLOW, 4.0)
+}
+
+/// The line through two points of the graph, `dx` apart, made `length` units long. As `dx` shrinks it becomes the tangent.
+pub fn Axes.secant(a: Axes, x: f64, dx: f64, length: f64, f: f64 -> f64) -> Thing {
+    let (p, q) = (a.at(x, f(x)), a.at(x + dx, f(x + dx)))
+    let d = q.minus(p).unit().times(length / 2.0)
+    let m = p.toward(q, 0.5)
+    line(m.minus(d), m.plus(d)).stroke(YELLOW, 4.0)
+}
+
+/// Dashed lines from a point of the graph to both axes.
+pub fn Axes.guides(a: Axes, x: f64, y: f64) -> Thing {
+    let p = a.at(x, y)
+    group([line(a.at(x, a.cross_y()), p).dashed(0.1, 0.08), line(a.at(a.cross_x(), y), p).dashed(0.1, 0.08)]).stroke(GREY, 2.0)
+}
+
+/// The part of a line between two parts of its length, 0 to 1: a moving dot's path so far. Manim's `TracedPath`.
+pub fn Thing.trace(t: Thing, from: f64, to: f64) -> Thing {
+    let o = t.clone()
+    for q in 0..o.parts.len() { let v: Vec<ThingLoop> = []; for l in t.parts[q].loops { if to > from { v.push(l.part(from, to)) } }; o.parts[q].loops = move v }
+    o
+}
+/// The place so far along the first line of a thing, 0 to 1. Manim's `point_from_proportion`.
+pub fn Thing.along(t: Thing, p: f64) -> Spot { if t.parts.len() == 0 || t.parts[0].loops.len() == 0 { CENTER } else { t.parts[0].loops[0].along(p).0 } }
+
+// ---- charts, tables and code
+
+/// Bars with names under them and values on top. The members are the bars, the names, the values and the line they stand on.
+pub fn Stage.bar_chart(s: Stage, names: [str], values: [f64], w: f64, h: f64, digits: u64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let n = std.num.min(names.len, values.len)
+    let most = 1.0e-9f64
+    for v in values { most = std.num.max(most, std.f64.abs(v)) }
+    let step = w / std.num.max(n, 1).to_f64()
+    let bars: Vec<Thing> = []
+    let under: Vec<Thing> = []
+    let over: Vec<Thing> = []
+    for i in 0..n {
+        let x = (i.to_f64() + 0.5) * step - w / 2.0
+        let y = values[i] / most * h
+        let b = polygon([spot(x - step * 0.32, 0.0), spot(x + step * 0.32, 0.0), spot(x + step * 0.32, y), spot(x - step * 0.32, y)])
+        bars.push(b.fill(blotion.mix_rgb(BLUE, GREEN, i.to_f64() / std.num.max(n, 2).to_f64()), 0.9).stroke(BLUE, 0.0))
+        under.push(s.text(names[i], 26.0)?.stand_at(spot(x, -0.42)))
+        over.push(s.text(number_text(values[i], digits), 26.0)?.next_to_spot(spot(x, std.num.max(y, 0.0)), UP, 0.12))
+    }
+    let g = group([group(bars), group(under), group(over), line(spot(w / -2.0, 0.0), spot(w / 2.0, 0.0)).stroke(PALE_GREY, 2.5)])
+    let c = g.center()
+    g.shift(c.times(-1.0))
+}
+
+/// Things in rows and columns with lines between them. The members are the lines, then every cell row by row.
+pub fn table(cells: [Thing], columns: u64, room: f64) -> Thing requires columns > 0 && cells.len > 0 {
+    let rows = (cells.len + columns - 1) / columns
+    let wide: Vec<f64> = Vec.filled<f64>(columns, 0.0f64)
+    let high: Vec<f64> = Vec.filled<f64>(rows, 0.0f64)
+    for i in 0..cells.len { let b = cells[i].box(); wide[i % columns] = std.num.max(wide[i % columns], b.width() + 2.0 * room); high[i / columns] = std.num.max(high[i / columns], b.height() + 1.4 * room) }
+    let (w, h) = (0.0f64, 0.0f64)
+    for v in wide { w += v }
+    for v in high { h += v }
+    let lines: Vec<Thing> = []
+    let y = h / 2.0
+    for i in 0..rows { if i > 0 { lines.push(line(spot(w / -2.0, y), spot(w / 2.0, y))) }; y -= high[i] }
+    let x = w / -2.0
+    for i in 0..columns { if i > 0 { lines.push(line(spot(x, h / -2.0), spot(x, h / 2.0))) }; x += wide[i] }
+    let all: Vec<Thing> = [group(lines).stroke(GREY, 2.0)]
+    let at_y = h / 2.0
+    for r in 0..rows {
+        let at_x = w / -2.0
+        for c in 0..columns { let i = r * columns + c; if i < cells.len { all.push(cells[i].move_to(spot(at_x + wide[c] / 2.0, at_y - high[r] / 2.0))) }; at_x += wide[c] }
+        at_y -= high[r]
+    }
+    group(all)
+}
+
+/// Words that code languages share, by what they do.
+const CODE_WORDS: str = " and as assert async await break case catch class const continue def do elif else enum except export extends fails false finally fn for from function if impl import in interface is lambda let loop match mod module mut namespace needs new nil None not null or pass private pub public raise return self Self static struct switch test this throw trait True False true try type use var view void where while with yield "
+
+/// Lines of code with simple colours: keywords, numbers, strings, comments and calls. `size` as for text. Manim's `Code`.
+pub fn Stage.code(s: Stage, src: str, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let .Some(slot) = s.fonts.code else { fail blotion.Refused { why: "call Stage.code_font before Stage.code" } }
+    let t = s.set_lines(src, slot, size, LEFT, 1.55)?
+    let b = std.bytes.of_str(src)
+    let ink: Vec<u32> = Vec.filled<u32>(b.len(), 0xd6deebu32)
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        let from = i
+        let rgb: u32 = 0xd6deeb
+        if c == '#' || c == '/' && i + 1 < b.len() && b[i + 1] == '/' { while i < b.len() && b[i] != '\n' { i += 1 }; rgb = 0x7c8a99 }
+        else if c == '"' || c == '\'' { i += 1; while i < b.len() && b[i] != c && b[i] != '\n' { i += if b[i] == '\\' { 2 } else { 1 } }; i = std.num.min(i + 1, b.len()); rgb = 0xa5d6a7 }
+        else if c >= '0' && c <= '9' { while i < b.len() && (b[i] >= '0' && b[i] <= '9' || b[i] == '.' || b[i] == '_' || stage_letter(b[i])) { i += 1 }; rgb = 0xf7b267 }
+        else if stage_letter(c) || c == '_' {
+            while i < b.len() && (stage_letter(b[i]) || b[i] == '_' || b[i] >= '0' && b[i] <= '9') { i += 1 }
+            let w = std.text.from_utf8_lossy(b.view_of()[from..i])
+            if CODE_WORDS.contains(" $w ") { rgb = 0xc792ea } else if i < b.len() && b[i] == '(' { rgb = 0x82aaff }
+        } else { i += 1; if c == '+' || c == '-' || c == '*' || c == '=' || c == '<' || c == '>' || c == '|' || c == '&' || c == '!' { rgb = 0x89ddff } }
+        for k in from..i { ink[k] = rgb }
+    }
+    for p in mut t.parts { if p.from < ink.len() { p.fill = ink[p.from] } }
+    t
+}
+
+/// Code on a dark plate with round corners. The members are the plate and the code.
+pub fn Stage.code_block(s: Stage, src: str, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let c = s.code(src, size)?
+    let b = c.box()
+    group([rounded(b.width() + 0.8, b.height() + 0.7, 0.18).shift(b.center()).fill(0x161b22, 1.0).stroke(0x30363d, 2.0), c])
+}
+
+/// A curly brace along the side `way` of something. Manim's `Brace`.
+pub fn Stage.brace(s: Stage, t: Thing, way: Spot, gap: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let b = t.box()
+    s.brace_between(if way.y < 0.0 || way.x < 0.0 { b.at(if way.y < 0.0 { DOWN_LEFT } else { UP_LEFT }) } else { b.at(if way.y > 0.0 { UP_RIGHT } else { DOWN_RIGHT }) },
+        if way.y < 0.0 { b.at(DOWN_RIGHT) } else if way.x < 0.0 { b.at(DOWN_LEFT) } else if way.y > 0.0 { b.at(UP_LEFT) } else { b.at(UP_RIGHT) }, gap)?
+}
+
+/// A brace from `a` to `b`, on the right side of someone who walks that way.
+pub fn Stage.brace_between(s: Stage, a: Spot, b: Spot, gap: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let .Some(f) = s.fonts.maths else { fail blotion.Refused { why: "call Stage.maths_font before Stage.brace" } }
+    let d = b.minus(a)
+    let m = MathsReader { src: [], at: 0, signs: Map.new(), seen: Map.new(), shapes: [], face: s.type.faces[f.slot], raw: Vec.filled<f64>(STAGE_OUTLINE, 0.0f64) }
+    let size = 0.5
+    let q = m.stretch(f, f.glyph(0x23df), d.length() / size, false, 1.0, MathsStyle { level: 1, cramped: false, face: .Plain, rgb: .None }, 0, 0)
+    let loops: Vec<ThingLoop> = []
+    for k in q.marks { for l in m.outline(k, size) { loops.push(l.clone()) } }
+    let t = thing_of(part_ink(move loops))
+    let c = t.box()
+    // The font has steps in its small braces, so the last bit is stretched.
+    let long = d.length()
+    t.shift(spot(0.0 - c.left, 0.0 - c.top - gap)).stretch_from(long / std.num.max(c.width(), 1.0e-6), 1.0, CENTER).turn_around(d.angle(), CENTER).shift(a)
+}
+
+/// A label beside a brace, or any thing, on its side `way`.
+pub fn Stage.label(s: Stage, t: Thing, src: str, way: Spot, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } { s.tex(src, size)?.next_to(t, way, 0.18) }
+
+/// Digits set once, to make numbers that change on every frame without the font engine. Manim's `DecimalNumber`.
+pub struct Digits { signs: Vec<Thing>, wide: Vec<f64> }
+
+pub fn Stage.digits(s: Stage, size: f64) -> Digits needs { blotion.Native } fails { blotion.Refused } {
+    let .Some(f) = s.fonts.maths else { fail blotion.Refused { why: "call Stage.maths_font before Stage.digits" } }
+    let d = Digits { signs: [], wide: [] }
+    for c in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u{2212}", "."] { let (t, w) = s.line_of(c, f.slot, size)?; d.signs.push(move t); d.wide.push(w) }
+    d
+}
+
+/// A number with its letters standing on y = 0 and starting at x = 0, so it stays put while it changes.
+pub fn Digits.number(d: Digits, v: f64, digits: u64) -> Thing {
+    let o = Thing.empty()
+    let x = 0.0f64
+    for c in std.bytes.of_str(number_text(v, digits)) {
+        let i: u64 = if c == '-' { 10 } else if c == '.' { 11 } else { (c - '0').to_u64() }
+        for p in d.signs[i].shift(spot(x, 0.0)).parts { o.parts.push(p.clone()) }
+        x += d.wide[i]
+    }
+    o.base = .Some(0.0)
+    o
+}

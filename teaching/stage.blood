@@ -1,0 +1,483 @@
+namespace teaching
+
+// The stage and its script. Things come on, change and leave on a timeline, and any frame can be drawn by itself.
+
+/// What happens to a thing in a step. Lengths are in units, turns in degrees.
+@derive(Copy)
+enum StageDeed {
+    /// It's there from now on, or gone.
+    Cut
+    /// Its line draws itself, then the fill comes. `Undraw` is the way back.
+    Draw
+    Undraw
+    /// Comes from where `x`, `y` points away from, `k` times its size. `Leave` goes that way.
+    Come { x: f64, y: f64, k: f64 }
+    Leave { x: f64, y: f64, k: f64 }
+    /// Into something else, through a prepared pair.
+    Change { pair: u64, arc: f64 }
+    Turn { deg: f64, x: f64, y: f64 }
+    /// Its middle follows a line.
+    Along { path: u64 }
+    /// Larger and tinted for a moment. Only the parts from `a` up to `b`.
+    Nod { k: f64, rgb: u32, a: u64, b: u64 }
+    Shake
+    /// A stretch of the line runs along it.
+    Pass { part: f64 }
+}
+
+@derive(Copy)
+struct StageStep { from: f64, to: f64, ease: blotion.Ease, lag: f64, deed: StageDeed, before: u64, after: u64 }
+
+struct StageItem { steps: Vec<StageStep>, now: u64, layer: f64, pinned: bool }
+
+/// Something asked for since the last `play`. `item` counts things, trackers and the camera apart.
+@derive(Copy)
+struct StageAct { what: u8, item: u64, step: StageStep }
+
+@derive(Copy)
+struct StageCount { from: f64, to: f64, ease: blotion.Ease, a: f64, b: f64 }
+
+/// Where the camera looks and how wide a piece of the stage it sees.
+@derive(Copy)
+pub struct StageView { pub at: Spot, pub width: f64 }
+
+@derive(Copy)
+struct StageGlide { from: f64, to: f64, ease: blotion.Ease, a: StageView, b: StageView }
+
+/// A stage with its script. Make things, tell them what to do, and `play`.
+pub struct Stage {
+    pub w: u64
+    pub h: u64
+    pub fps: u64
+    pub back: u32
+    /// How far the script has come, in seconds.
+    pub at: f64
+    type: blotion.Setter
+    fonts: StageFonts
+    states: Vec<Thing>
+    items: Vec<StageItem>
+    pairs: Vec<StagePair>
+    paths: Vec<ThingLoop>
+    counts: Vec<Vec<StageCount>>
+    count_now: Vec<f64>
+    glides: Vec<StageGlide>
+    view: StageView
+    queue: Vec<StageAct>
+    pen: StagePen
+    kept: Vec<Option<Vec<StageInk>>>
+    kept_view: StageView
+    under: Vec<u8>
+    under_key: u64
+}
+
+/// The default movement: gentle at both ends.
+pub fn smooth() -> blotion.Ease { blotion.bezier(0.45, 0.0, 0.25, 1.0) }
+
+pub fn Stage.new(w: u64, h: u64, fps: u64) -> Stage {
+    let whole = StageView { at: CENTER, width: 8.0 * w.to_f64() / h.to_f64() }
+    let s = Stage { w, h, fps, back: 0x0e1116, at: 0.0, type: blotion.Setter.new(), fonts: StageFonts.new(), states: [], items: [], pairs: [], paths: [], counts: [], count_now: [], glides: [], view: whole, queue: [], pen: StagePen.new(w, h), kept: [], kept_view: whole, under: [], under_key: 0 }
+    s.states.push(Thing.empty())
+    s
+}
+
+/// The piece of the stage the picture shows when the camera is at rest.
+pub fn Stage.frame(s: Stage) -> ThingBox { let x = 4.0 * s.w.to_f64() / s.h.to_f64(); ThingBox { left: 0.0 - x, right: x, bottom: -4.0, top: 4.0 } }
+
+/// The video this script makes, for `Cli.start`. Call it when the script is complete.
+pub fn Stage.video(s: Stage, name: str) -> blotion.Video { blotion.Video { w: s.w, h: s.h, fps: s.fps, frames: std.num.max(std.f64.ceil(s.at * s.fps.to_f64() - 0.001).to_u64(), 1), name: name.clone() } }
+
+/// A thing as it will be once everything asked for so far has happened.
+pub fn Stage.now(s: Stage, id: u64) -> Thing { s.states[s.items[id].now].clone() }
+
+// ---- asking
+
+fn Stage.state(mut s: Stage, move t: Thing) -> u64 { s.states.push(move t); s.states.len() - 1 }
+fn Stage.item(mut s: Stage) -> u64 { s.items.push(StageItem { steps: [], now: 0, layer: 0.0, pinned: false }); s.items.len() - 1 }
+
+/// Queues a deed for `id`, which ends up as state `after`.
+fn Stage.ask(mut s: Stage, id: u64, deed: StageDeed, after: u64, lag: f64) {
+    let before = s.items[id].now
+    s.queue.push(StageAct { what: 0, item: id, step: StageStep { from: 0.0, to: 1.0, ease: smooth(), lag, deed, before, after } })
+    s.items[id].now = after
+}
+
+/// The lag between parts that Manim uses for writing: short for long texts.
+fn stage_lag(t: Thing) -> f64 { std.num.min(4.0 / std.num.max(t.parts.len().to_f64(), 1.0), 0.2) }
+
+/// Puts a thing on the stage right away and returns its number.
+pub fn Stage.add(mut s: Stage, t: Thing) -> u64 {
+    let id = s.item()
+    let k = s.state(t.clone())
+    s.items[id].steps.push(StageStep { from: s.at, to: s.at, ease: smooth(), lag: 0.0, deed: .Cut, before: 0, after: k })
+    s.items[id].now = k
+    id
+}
+
+/// Takes it off right away.
+pub fn Stage.remove(mut s: Stage, id: u64) {
+    let k = s.items[id].now
+    s.items[id].steps.push(StageStep { from: s.at, to: s.at, ease: smooth(), lag: 0.0, deed: .Cut, before: k, after: 0 })
+    s.items[id].now = 0
+}
+
+/// The outline draws itself, then the fill comes. Like every call below that takes a thing, it returns the thing's number.
+pub fn Stage.create(mut s: Stage, t: Thing) -> u64 { let id = s.item(); let k = s.state(t.clone()); s.ask(id, .Draw, k, stage_lag(t)); id }
+/// The same for words and formulas, letter after letter.
+pub fn Stage.write(mut s: Stage, t: Thing) -> u64 { s.create(t) }
+/// Fades in while moving by `way`. `CENTER` stays in place.
+pub fn Stage.fade_in(mut s: Stage, t: Thing, way: Spot) -> u64 { let id = s.item(); let k = s.state(t.clone()); s.ask(id, .Come { x: way.x, y: way.y, k: 1.0 }, k, 0.0); id }
+/// Flies in from a place while it grows from `k` times its size. Manim's `FadeIn` with `target_position`.
+pub fn Stage.fly_in(mut s: Stage, t: Thing, from: Spot, k: f64) -> u64 { let id = s.item(); let way = t.center().minus(from); let n = s.state(t.clone()); s.ask(id, .Come { x: way.x, y: way.y, k }, n, 0.0); id }
+/// Grows out of its middle.
+pub fn Stage.grow(mut s: Stage, t: Thing) -> u64 { let id = s.item(); let k = s.state(t.clone()); s.ask(id, .Come { x: 0.0, y: 0.0, k: 0.0 }, k, 0.0); id }
+
+/// The drawing goes back into the pen.
+pub fn Stage.uncreate(mut s: Stage, id: u64) { let lag = stage_lag(s.states[s.items[id].now]); s.ask(id, .Undraw, 0, lag) }
+pub fn Stage.fade_out(mut s: Stage, id: u64, way: Spot) { s.ask(id, .Leave { x: way.x, y: way.y, k: 1.0 }, 0, 0.0) }
+pub fn Stage.shrink(mut s: Stage, id: u64) { s.ask(id, .Leave { x: 0.0, y: 0.0, k: 0.0 }, 0, 0.0) }
+/// Fades out everything that's on the stage.
+pub fn Stage.fade_out_all(mut s: Stage) { for id in 0..s.items.len() { if s.items[id].now != 0 { s.fade_out(id, CENTER) } } }
+
+/// Turns into something else: lines and curves flow into the new ones. Manim's `Transform` and `.animate`.
+pub fn Stage.become(mut s: Stage, id: u64, t: Thing) {
+    // Two changes in one play become one, so moving and painting go together.
+    for i in 0..s.queue.len() {
+        if s.queue[i].what != 0 || s.queue[i].item != id { continue }
+        if s.queue[i].step.deed is .Change { pair, .. } {
+            let k = s.state(t.clone())
+            let p = stage_pair(s.states[s.queue[i].step.before], t)
+            s.pairs[pair] = move p
+            s.queue[i].step.after = k
+            s.items[id].now = k
+            return
+        }
+    }
+    let p = stage_pair(s.states[s.items[id].now], t)
+    s.pairs.push(move p)
+    let k = s.state(t.clone())
+    let n = s.pairs.len() - 1
+    s.ask(id, .Change { pair: n, arc: 0.0 }, k, 0.0)
+}
+
+/// Turns one formula into another: letters both have glide to their new places, the rest fades.
+pub fn Stage.rewrite(mut s: Stage, id: u64, t: Thing) {
+    let p = stage_match(s.states[s.items[id].now], t)
+    s.pairs.push(move p)
+    let k = s.state(t.clone())
+    let n = s.pairs.len() - 1
+    s.ask(id, .Change { pair: n, arc: 0.0 }, k, 0.0)
+}
+
+/// A copy of `id` turns into `t`, and `id` stays. Manim's `TransformFromCopy`.
+pub fn Stage.copy_to(mut s: Stage, id: u64, t: Thing) -> u64 { let n = s.now(id); s.copy_from(n, t) }
+/// The same from any thing, such as a few letters of a formula.
+pub fn Stage.copy_from(mut s: Stage, from: Thing, t: Thing) -> u64 {
+    let new = s.item()
+    let a = s.state(from.clone())
+    s.items[new].now = a
+    s.become(new, t)
+    new
+}
+
+pub fn Stage.move_by(mut s: Stage, id: u64, by: Spot) { let t = s.now(id).shift(by); s.become(id, t) }
+pub fn Stage.move_to(mut s: Stage, id: u64, p: Spot) { let t = s.now(id).move_to(p); s.become(id, t) }
+pub fn Stage.scale(mut s: Stage, id: u64, k: f64) { let t = s.now(id).scale(k); s.become(id, t) }
+pub fn Stage.paint(mut s: Stage, id: u64, rgb: u32) { let t = s.now(id).paint(rgb); s.become(id, t) }
+pub fn Stage.paint_words(mut s: Stage, id: u64, words: str, rgb: u32) { let t = s.now(id).paint_words(words, rgb); s.become(id, t) }
+/// As faint as asked, next to how it is now.
+pub fn Stage.dim(mut s: Stage, id: u64, opacity: f64) { let t = s.now(id).fade(opacity); s.become(id, t) }
+/// Turns to the left around its middle, in degrees, without losing its shape on the way.
+pub fn Stage.turn(mut s: Stage, id: u64, deg: f64) { let c = s.states[s.items[id].now].center(); s.turn_around(id, deg, c) }
+pub fn Stage.turn_around(mut s: Stage, id: u64, deg: f64, about: Spot) {
+    let t = s.now(id).turn_around(deg, about)
+    let k = s.state(move t)
+    s.ask(id, .Turn { deg, x: about.x, y: about.y }, k, 0.0)
+}
+/// Its middle follows the first line of `path`.
+pub fn Stage.move_along(mut s: Stage, id: u64, path: Thing) {
+    if path.parts.len() == 0 || path.parts[0].loops.len() == 0 { return }
+    s.paths.push(path.parts[0].loops[0].clone())
+    let n = s.paths.len() - 1
+    let t = s.now(id).move_to(s.paths[n].end())
+    let k = s.state(move t)
+    s.ask(id, .Along { path: n }, k, 0.0)
+}
+
+/// Swells and takes a colour for a moment.
+pub fn Stage.indicate(mut s: Stage, id: u64, rgb: u32) { let n = s.states[s.items[id].now].parts.len(); let k = s.items[id].now; s.ask(id, .Nod { k: 1.2, rgb, a: 0, b: n }, k, 0.0) }
+/// The same for a few letters of it.
+pub fn Stage.indicate_words(mut s: Stage, id: u64, words: str, rgb: u32) {
+    let f = s.states[s.items[id].now].find(words)
+    let k = s.items[id].now
+    if f.len() > 0 { s.ask(id, .Nod { k: 1.3, rgb, a: f[0].0, b: f[0].1 }, k, 0.0) }
+}
+pub fn Stage.wiggle(mut s: Stage, id: u64) { let k = s.items[id].now; s.ask(id, .Shake, k, 0.0) }
+
+/// A light runs along the lines of `t`. Manim's `ShowPassingFlash`.
+pub fn Stage.pass(mut s: Stage, t: Thing, part: f64) { let id = s.item(); let k = s.state(t.clone()); s.items[id].now = k; s.ask(id, .Pass { part }, 0, 0.0) }
+/// A frame draws itself around something and goes away. Manim's `Circumscribe`.
+pub fn Stage.circumscribe(mut s: Stage, t: Thing, rgb: u32) { let r = surround(t, 0.15).stroke(rgb, 4.0); s.pass(r, 1.0) }
+/// Short lines shoot out of a place. Manim's `Flash`.
+pub fn Stage.flash(mut s: Stage, p: Spot, rgb: u32) {
+    let rays: Vec<Thing> = []
+    for i in 0..12u64 { let d = RIGHT.turned(i.to_f64() * 30.0); rays.push(line(p.plus(d.times(0.12)), p.plus(d.times(0.5))).stroke(rgb, 3.0)) }
+    s.pass(group(rays), 0.6)
+}
+
+/// Things with a higher layer stand in front. All start on 0, and on one layer later things are in front.
+pub fn Stage.layer(mut s: Stage, id: u64, layer: f64) { s.items[id].layer = layer }
+/// Stays where it is in the picture when the camera moves.
+pub fn Stage.pin(mut s: Stage, id: u64) { s.items[id].pinned = true }
+
+// ---- numbers that change, and the camera
+
+/// A number that can change over time. Read it in `draw_live`. Manim's `ValueTracker`.
+pub fn Stage.tracker(mut s: Stage, v: f64) -> u64 { s.counts.push([]); s.count_now.push(v); let k = s.counts.len() - 1; s.counts[k].push(StageCount { from: s.at, to: s.at, ease: smooth(), a: v, b: v }); k }
+pub fn Stage.count_to(mut s: Stage, id: u64, v: f64) {
+    let a = s.count_now[id]
+    s.queue.push(StageAct { what: 1, item: id, step: StageStep { from: 0.0, to: 1.0, ease: smooth(), lag: 0.0, deed: .Turn { deg: 0.0, x: a, y: v }, before: 0, after: 0 } })
+    s.count_now[id] = v
+}
+
+/// The camera moves to `at` and sees `width` units across. The whole stage is 14.2 wide.
+pub fn Stage.look(mut s: Stage, at: Spot, width: f64) {
+    s.queue.push(StageAct { what: 2, item: 0, step: StageStep { from: 0.0, to: 1.0, ease: smooth(), lag: 0.0, deed: .Turn { deg: width, x: at.x, y: at.y }, before: 0, after: 0 } })
+}
+/// The camera closes in on a thing, with `room` around it.
+pub fn Stage.look_at(mut s: Stage, t: Thing, room: f64) {
+    let b = t.box()
+    let ratio = s.w.to_f64() / s.h.to_f64()
+    s.look(b.center(), std.num.max(b.width() + 2.0 * room, (b.height() + 2.0 * room) * ratio))
+}
+/// Back to the whole stage.
+pub fn Stage.look_back(mut s: Stage) { let w = 8.0 * s.w.to_f64() / s.h.to_f64(); s.look(CENTER, w) }
+
+// ---- how, and when
+
+/// The movement of what was asked last.
+pub fn Stage.eased(mut s: Stage, e: blotion.Ease) { let n = s.queue.len(); if n > 0 { s.queue[n - 1].step.ease = e } }
+/// What was asked last only happens between two parts of the play, 0 to 1.
+pub fn Stage.during(mut s: Stage, from: f64, to: f64) { let n = s.queue.len(); if n > 0 { s.queue[n - 1].step.from = from; s.queue[n - 1].step.to = to } }
+/// The parts of what was asked last go one after another. 0 is all at once, 1 is each when the one before is done.
+pub fn Stage.lagged(mut s: Stage, lag: f64) { let n = s.queue.len(); if n > 0 { s.queue[n - 1].step.lag = lag } }
+/// What was asked last swings round on its way, by so many degrees. For `become`, `rewrite` and the moves.
+pub fn Stage.arc(mut s: Stage, deg: f64) {
+    let n = s.queue.len()
+    if n == 0 { return }
+    if s.queue[n - 1].step.deed is .Change { pair, .. } { s.queue[n - 1].step.deed = .Change { pair, arc: deg } }
+}
+
+/// Everything asked for since the last play happens now, together, in `seconds`.
+pub fn Stage.play(mut s: Stage, seconds: f64) { s.play_lagged(seconds, 0.0) }
+
+/// The same, each starting `lag` of its own length after the one before. Manim's `LaggedStart`.
+pub fn Stage.play_lagged(mut s: Stage, seconds: f64, lag: f64) {
+    let n = s.queue.len()
+    let whole = 1.0 + lag * (std.num.max(n, 1) - 1).to_f64()
+    let all = s.queue.clone()
+    s.queue.clear()
+    for i in 0..n {
+        let q = all[i]
+        let a = lag * i.to_f64() / whole
+        let step = q.step
+        step.from = s.at + seconds * (a + q.step.from / whole)
+        step.to = s.at + seconds * (a + q.step.to / whole)
+        if q.what == 0 { s.items[q.item].steps.push(step) }
+        else if step.deed is .Turn { deg, x, y } {
+            if q.what == 1 { s.counts[q.item].push(StageCount { from: step.from, to: step.to, ease: step.ease, a: x, b: y }) }
+            else {
+                let to = StageView { at: spot(x, y), width: deg }
+                s.glides.push(StageGlide { from: step.from, to: step.to, ease: step.ease, a: s.view, b: to })
+                s.view = to
+            }
+        }
+    }
+    s.at += seconds
+}
+
+/// The same, one after another. Manim's `Succession`.
+pub fn Stage.play_in_turn(mut s: Stage, seconds: f64) { s.play_lagged(seconds, 1.0) }
+
+pub fn Stage.wait(mut s: Stage, seconds: f64) { s.play_lagged(seconds, 0.0) }
+
+// ---- reading a moment
+
+pub fn Stage.view_at(s: Stage, t: f64) -> StageView {
+    let v = StageView { at: CENTER, width: 8.0 * s.w.to_f64() / s.h.to_f64() }
+    for g in s.glides {
+        if t < g.from { break }
+        if t >= g.to { v = g.b; continue }
+        let p = g.ease.at((t - g.from) / (g.to - g.from))
+        v = StageView { at: g.a.at.toward(g.b.at, p), width: stage_mix(g.a.width, g.b.width, p) }
+    }
+    v
+}
+
+pub fn Stage.value_at(s: Stage, id: u64, t: f64) -> f64 {
+    let v = s.counts[id][0].b
+    for c in s.counts[id] {
+        if t < c.from { break }
+        v = if t >= c.to { c.b } else { stage_mix(c.a, c.b, c.ease.at((t - c.from) / (c.to - c.from))) }
+    }
+    v
+}
+
+/// The step an item is in or has last finished, if it has begun.
+fn StageItem.step_at(i: StageItem, t: f64) -> Option<StageStep> {
+    let o: Option<StageStep> = .None
+    for k in i.steps { if k.from <= t + 1.0e-9 { o = .Some(k) } else { break } }
+    o
+}
+
+/// What `draw_live` hands over: the numbers of this moment, and a way to put new shapes in place of old ones.
+pub struct StageLive { values: Vec<f64>, swaps: Vec<(u64, Thing)> }
+
+pub fn StageLive.value(l: StageLive, tracker: u64) -> f64 { l.values[tracker] }
+/// In this frame, `id` looks like this. It still comes, goes and moves as the script says.
+pub fn StageLive.swap(mut l: StageLive, id: u64, t: Thing) { l.swaps.push((id, t.clone())) }
+
+/// One thing in one frame: where in its script it is.
+@derive(Copy)
+struct StageMoment { item: u64, step: StageStep, still: bool, live: u64, p: f64 }
+
+// ---- drawing
+
+/// Draws frame `n`.
+pub fn Stage.draw(mut s: Stage, mut f: blotion.Frame, n: u64) { s.draw_live(mut f, n, { _ => () }) }
+
+/// Draws frame `n`, with shapes that follow numbers. `live` works them out from the values of trackers. Use a tracker for everything that moves, as frames with the same values count as the same picture. Manim's updaters and `always_redraw`.
+pub fn Stage.draw_live(mut s: Stage, mut f: blotion.Frame, n: u64, live: (mut StageLive) -> ()) {
+    let t = n.to_f64() / s.fps.to_f64()
+    let view = s.view_at(t)
+    let now: Vec<StageMoment> = []
+    for i in 0..s.items.len() {
+        let .Some(k) = s.items[i].step_at(t) else { continue }
+        let still = t >= k.to - 1.0e-9
+        if still && k.after == 0 { continue }
+        now.push(StageMoment { item: i, step: k, still, live: std.u64.MAX, p: if still { 1.0 } else { (t - k.from) / (k.to - k.from) } })
+    }
+    let values: Vec<f64> = []
+    for i in 0..s.counts.len() { values.push(s.value_at(i, t)) }
+    if f.plan {
+        let _ = f.custom([view.at.x, view.at.y, view.width, s.back.to_f64()])
+        for m in now { let _ = f.custom([m.item.to_f64(), m.step.from, if m.still { -1.0 } else { t }]) }
+        for v in values { let _ = f.custom([v]) }
+        return
+    }
+    let l = StageLive { values: move values, swaps: [] }
+    live(mut l)
+    for m in mut now { for i in 0..l.swaps.len() { if l.swaps[i].0 == m.item { m.live = i } } }
+    let layers: Vec<f64> = []
+    for i in s.items { layers.push(i.layer) }
+    now.sort_by { a, b => if layers[a.item] < layers[b.item] { .Less } else if layers[a.item] > layers[b.item] { .Greater } else { a.item.cmp(b.item) } }
+    s.lay(mut f, now, l.swaps, view)
+}
+
+fn Stage.map(s: Stage, v: StageView) -> StageMap {
+    let k = s.w.to_f64() / v.width
+    StageMap { a: k, b: 0.0, c: s.w.to_f64() / 2.0 - v.at.x * k, d: 0.0, e: 0.0 - k, f: s.h.to_f64() / 2.0 + v.at.y * k }
+}
+
+fn Stage.lay(mut s: Stage, mut f: blotion.Frame, now: Vec<StageMoment>, swaps: Vec<(u64, Thing)>, view: StageView) {
+    if s.kept_view.at.x != view.at.x || s.kept_view.at.y != view.at.y || s.kept_view.width != view.width {
+        s.kept.clear()
+        s.kept_view = view
+        s.under_key = 0
+    }
+    // What stands still at the back is drawn once and copied.
+    let calm: u64 = 0
+    let key: u64 = 7
+    while calm < now.len() && now[calm].still && now[calm].live == std.u64.MAX { key = std.hash.wymix(key ^ 0x9E37_79B9_7F4A_7C15, now[calm].step.after + 1); calm += 1 }
+    let glass = f.alpha.len() > 0
+    if !glass && calm > 0 && key == s.under_key { let size = f.px.len(); let _ = std.slice.copy_bytes(mut f.px.items.slice_mut(0, size), s.under.view_of()[0..size]) }
+    else {
+        if !glass { f.clear(blotion.ink(s.back)) }
+        for i in 0..calm { s.lay_still(mut f, now[i], view) }
+        if !glass && calm > 0 { s.under = f.px.clone(); s.under_key = key }
+    }
+    for i in calm..now.len() {
+        let m = now[i]
+        if m.live != std.u64.MAX { s.lay_step(mut f, m, .Some(swaps[m.live].1.clone()), view) }
+        else if m.still { s.lay_still(mut f, m, view) }
+        else { s.lay_step(mut f, m, .None, view) }
+    }
+}
+
+fn Stage.seen_from(s: Stage, item: u64, view: StageView) -> StageView { if s.items[item].pinned { StageView { at: CENTER, width: 8.0 * s.w.to_f64() / s.h.to_f64() } } else { view } }
+fn Stage.grain(s: Stage) -> f64 { s.h.to_f64() / 800.0 }
+
+fn Stage.lay_still(mut s: Stage, mut f: blotion.Frame, m: StageMoment, view: StageView) {
+    let k = m.step.after
+    while s.kept.len() <= k { s.kept.push(.None) }
+    if s.kept[k] is .Some(all) { for i in all { stage_lay(mut f, i.mask, i.rgb, i.opacity) }; return }
+    let show = StageShow { map: s.map(s.seen_from(m.item, view)), grain: s.grain() }
+    s.pen.keeping = true
+    s.pen.kept = []
+    for p in s.states[k].parts { s.pen.draw(mut f, p.loops, p, show) }
+    s.pen.keeping = false
+    let all = std.mem.take(mut s.pen.kept)
+    s.kept[k] = .Some(move all)
+}
+
+/// How far part `i` of `n` is when the whole step is at `p`.
+fn stage_share(p: f64, i: u64, n: u64, lag: f64) -> f64 {
+    if lag <= 0.0 || n < 2 { return stage_unit(p) }
+    stage_unit(p * (1.0 + lag * (n - 1).to_f64()) - lag * i.to_f64())
+}
+
+/// Draws a thing in the middle of a step, or one whose shape is worked out for this frame.
+fn Stage.lay_step(mut s: Stage, mut f: blotion.Frame, m: StageMoment, other: Option<Thing>, view: StageView) {
+    let k = m.step
+    let show = StageShow { map: s.map(s.seen_from(m.item, view)), grain: s.grain() }
+    if m.still { if other is .Some(o) { for p in o.parts { s.pen.draw(mut f, p.loops, p, show) } }; return }
+    let e = k.ease.at(m.p)
+    let which = match k.deed { .Undraw | .Leave { .. } | .Turn { .. } | .Along { .. } | .Pass { .. } => k.before, _ => k.after }
+    let swell = std.f64.sin(blotion.PI * e)
+    if k.deed is .Change { pair, arc } {
+        if other is .Some(o) { for p in o.parts { s.pen.draw(mut f, p.loops, p, show) }; return }
+        let n = s.pairs[pair].a.len()
+        for i in 0..n {
+            let (from, to) = s.pairs[pair].when[i]
+            let q = k.ease.at(stage_unit((stage_share(m.p, i, n, k.lag) - from) / (to - from)))
+            let p = part_between(s.pairs[pair].a[i], s.pairs[pair].b[i], q, arc)
+            s.pen.draw(mut f, p.loops, p, show)
+        }
+        return
+    }
+    let mine = if other is .Some(o) { o.clone() } else { s.states[which].clone() }
+    let n = mine.parts.len()
+    let c = mine.center()
+    match k.deed {
+        .Come { x, y, k: size } => {
+            show.map = show.map.after(stage_move(stage_mix(size, 1.0, e), 0.0, c, spot(x * (e - 1.0), y * (e - 1.0))))
+            show.opacity = if size == 1.0 { e } else { stage_unit(e * 2.5) }
+        }
+        .Leave { x, y, k: size } => {
+            show.map = show.map.after(stage_move(stage_mix(1.0, size, e), 0.0, c, spot(x * e, y * e)))
+            show.opacity = if size == 1.0 { 1.0 - e } else { stage_unit((1.0 - e) * 3.0) }
+        }
+        .Turn { deg, x, y } => { show.map = show.map.after(stage_move(1.0, deg * e, spot(x, y), CENTER)) }
+        .Along { path } => { show.map = show.map.after(stage_move(1.0, 0.0, c, s.paths[path].along(e).0.minus(c))) }
+        .Shake => { show.map = show.map.after(stage_move(1.0 + 0.1 * swell, 5.0 * swell * std.f64.sin(6.0 * blotion.PI * m.p), c, CENTER)) }
+        .Pass { part } => { let to = e * (1.0 + part); show.from = stage_unit(to - part); show.to = stage_unit(to); show.filled = 0.0 }
+        _ => {}
+    }
+    for i in 0..n {
+        let g = show
+        let p = mine.parts[i]
+        if k.deed is .Draw | .Undraw {
+            let q = k.ease.at(stage_share(m.p, i, n, k.lag))
+            if k.deed is .Undraw { q = 1.0 - q }
+            if p.fill_opacity > 0.0 { g.to = stage_unit(q * 2.0); g.filled = stage_unit(q * 2.0 - 1.0); g.pencil = 1.0 - g.filled } else { g.to = q }
+        }
+        if k.deed is .Nod { k: size, rgb, a, b } {
+            if i >= a && i < b {
+                let mid = if a == 0 && b == n { c } else { mine.box_of(a, b).center() }
+                g.map = g.map.after(stage_move(1.0 + (size - 1.0) * swell, 0.0, mid, CENTER))
+                g.tint = rgb
+                g.tinted = swell
+            }
+        }
+        s.pen.draw(mut f, p.loops, p, g)
+    }
+}

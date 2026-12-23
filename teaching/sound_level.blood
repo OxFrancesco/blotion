@@ -1,0 +1,159 @@
+namespace teaching
+
+// How loud a sound is to the ear, and bringing a finished mix to a level.
+
+/// The two filters that stand for the ear in ITU-R BS.1770, at 48,000 samples a second.
+fn sound_ear() -> (SoundFilter, SoundFilter) {
+    (sound_biquad(1.53512485958697, -2.69169618940638, 1.19839281085285, 1.0, -1.69065929318241, 0.73248077421585),
+     sound_biquad(1.0, -2.0, 1.0, 1.0, -1.99004745483398, 0.99007225036621))
+}
+
+/// The energy of every tenth of a second, as the ear hears it.
+fn SoundTape.energy(t: SoundTape) -> Vec<f64> {
+    let (a, b) = sound_ear()
+    let (c, d) = sound_ear()
+    let o: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..t.l.len() {
+        let x = b.step(a.step(t.l[i].to_f64()))
+        let y = d.step(c.step(t.r[i].to_f64()))
+        sum += x * x + y * y
+        if i % 4800 == 4799 { o.push(sum / 4800.0); sum = 0.0 }
+    }
+    o
+}
+
+fn sound_lufs(energy: f64) -> f64 { -0.691 + 10.0 * std.f64.log10(std.f64.max(energy, 1.0e-12)) }
+
+/// Loudness of the whole tape in LUFS (EBU R 128). Pauses don't count.
+pub fn SoundTape.loudness(t: SoundTape) -> f64 {
+    let e = t.energy()
+    let blocks: Vec<f64> = []
+    if e.len() < 4 { return -120.0 }
+    for i in 0..e.len() - 3 { blocks.push((e[i] + e[i + 1] + e[i + 2] + e[i + 3]) / 4.0) }
+    let gate: f64 = -70.0
+    for round in 0..2u64 {
+        let sum: f64 = 0.0
+        let n: f64 = 0.0
+        for b in blocks { if sound_lufs(b) > gate { sum += b; n += 1.0 } }
+        if n == 0.0 { return -120.0 }
+        if round == 1 { return sound_lufs(sum / n) }
+        gate = std.f64.max(sound_lufs(sum / n) - 10.0, -70.0)
+    }
+    -120.0
+}
+
+/// How loud each moment is, in LUFS over `window` seconds, ten times a second.
+pub fn SoundTape.loud_line(t: SoundTape, window: f64) -> Vec<f64> {
+    let e = t.energy()
+    let w = std.num.max((window * 10.0 + 0.5).to_u64(), 1)
+    let o: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..e.len() {
+        sum += e[i]
+        if i >= w { sum -= e[i - w] }
+        o.push(sound_lufs(sum / w.to_f64()))
+    }
+    o
+}
+
+/// The wave between samples: sixteen weights for each quarter of the way.
+fn sound_between() -> [[f64; 16]; 4] {
+    let o: [[f64; 16]; 4] = [[0.0; 16]; 4]
+    for p in 0..4u64 {
+        let sum: f64 = 0.0
+        for k in 0..16u64 {
+            let x = k.to_f64() - 7.0 - p.to_f64() / 4.0
+            let s: f64 = if std.f64.abs(x) < 1.0e-9 { 1.0 } else { std.f64.sin(SOUND_TAU / 2.0 * x) / (SOUND_TAU / 2.0 * x) }
+            let w = 0.5 + 0.5 * std.f64.cos(SOUND_TAU / 2.0 * std.f64.clamp(x / 8.5, -1.0, 1.0))
+            o[p][k] = s * w
+            sum += s * w
+        }
+        for k in 0..16u64 { o[p][k] = o[p][k] / sum }
+    }
+    o
+}
+
+/// The highest point of the wave around each sample, also between samples. Quiet parts are only looked at roughly.
+fn SoundTape.peaks(t: SoundTape, care: f64) -> Vec<f32> {
+    let w = sound_between()
+    let n = t.l.len()
+    let o: Vec<f32> = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let m = std.f64.max(std.f64.abs(t.l[i].to_f64()), std.f64.abs(t.r[i].to_f64()))
+        let next: f64 = if i + 1 < n { std.f64.max(std.f64.abs(t.l[i + 1].to_f64()), std.f64.abs(t.r[i + 1].to_f64())) } else { 0.0 }
+        if std.f64.max(m, next) > care && i >= 7 && i + 9 <= n {
+            for p in 1..4u64 {
+                let a: f64 = 0.0
+                let b: f64 = 0.0
+                for k in 0..16u64 { a += t.l[i + k - 7].to_f64() * w[p][k]; b += t.r[i + k - 7].to_f64() * w[p][k] }
+                m = std.f64.max(m, std.f64.max(std.f64.abs(a), std.f64.abs(b)))
+            }
+        }
+        o.push(m.to_f32())
+    }
+    o
+}
+
+/// The highest point of the wave in decibels under full scale, also between samples (dBTP).
+pub fn SoundTape.true_peak(t: SoundTape) -> f64 {
+    let top: f64 = 0.0
+    for p in t.peaks(0.2) { top = std.f64.max(top, p.to_f64()) }
+    20.0 * std.f64.log10(std.f64.max(top, 1.0e-9))
+}
+
+/// Holds every peak under `db`. It looks ahead, so it turns down before a peak and comes back slowly after it.
+pub fn SoundTape.limit(mut t: SoundTape, db: f64, back: f64) {
+    let top = sound_db(db)
+    let n = t.l.len()
+    if n == 0 { return }
+    let g: Vec<f32> = t.peaks(top * 0.6)
+    let ease = std.f64.exp(-1.0 / (back * SOUND_RATE))
+    let now: f64 = 1.0
+    for i in 0..n {
+        let need = std.f64.min(1.0, top / std.f64.max(g[i].to_f64(), 1.0e-9))
+        now = std.f64.min(need, 1.0 - (1.0 - now) * ease)
+        g[i] = now.to_f32()
+    }
+    // The lowest gain in the next 5 milliseconds, then the average of the last 5: that glides down and is there in time.
+    let w: u64 = 240
+    let queue: Vec<u64> = Vec.filled<u64>(n + 1, 0u64)
+    let head: u64 = 0
+    let tail: u64 = 0
+    let low: Vec<f32> = Vec.filled<f32>(n, 1.0f32)
+    for i in 0..n + w {
+        if i < n {
+            while tail > head && g[queue[tail - 1]] >= g[i] { tail -= 1 }
+            queue[tail] = i
+            tail += 1
+        }
+        if i >= w {
+            let at = i - w
+            while head < tail && queue[head] < at { head += 1 }
+            low[at] = g[queue[head]]
+        }
+    }
+    let sum: f64 = w.to_f64()
+    for i in 0..n {
+        sum += low[i].to_f64() - (if i >= w { low[i - w].to_f64() } else { 1.0 })
+        let k = std.f64.min(sum / w.to_f64(), 1.0).to_f32()
+        t.l[i] = t.l[i] * k
+        t.r[i] = t.r[i] * k
+    }
+}
+
+/// Brings a finished mix to a loudness in LUFS with every peak under `peak` dBTP. YouTube plays at -14.
+/// Gives back by how many decibels it was turned up in all.
+pub fn SoundTape.master(mut t: SoundTape, lufs: f64, peak: f64) -> f64 {
+    let all: f64 = 0.0
+    t.filter(sound_high(24.0, 0.7))
+    for round in 0..5u64 {
+        let by = lufs - t.loudness()
+        if round > 0 && std.f64.abs(by) < 0.03 { break }
+        t.gain(sound_db(by))
+        all += by
+        // A hair under the peak asked for, since a gain that moves changes the wave between samples too.
+        t.limit(peak - 0.15, 0.25)
+    }
+    all
+}

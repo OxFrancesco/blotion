@@ -1,0 +1,232 @@
+namespace teaching
+
+fn close(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
+
+test "a camera puts its target in the middle, right to the right and up at the top" {
+    let c = space_cam(p3(0.0, -10.0, 1.0), p3(0.0, 0.0, 1.0), 53.13, 1920.0, 1080.0)
+    let (x, y) = c.pixel(p3(0.0, 0.0, 1.0)) ?? (0.0, 0.0)
+    assert close(x, 960.0, 0.01) && close(y, 540.0, 0.01)
+    let (x2, y2) = c.pixel(p3(1.0, 0.0, 2.0)) ?? (0.0, 0.0)
+    assert x2 > 1060.0 && y2 < 440.0
+    assert close(x2 - x, y - y2, 0.01)
+    assert c.pixel(p3(0.0, -11.0, 1.0)) is .None
+    assert close(c.zoom, 1080.0, 0.5)
+}
+
+test "a pose in the camera is the same as a pose on the points" {
+    let c = space_cam(p3(1.0, -8.0, 2.0), p3(0.0, 0.0, 0.0), 40.0, 1920.0, 1080.0)
+    let p = space_pose().turn_x(20.0).turn_z(35.0).scale(1.5).move_by(0.3, 0.2, -0.4)
+    let q = p3(0.4, -0.7, 0.9)
+    let a = c.posed(p).at(q)
+    let b = c.at(p.at(q))
+    assert close(a.x, b.x, 0.01) && close(a.y, b.y, 0.01) && close(a.z, b.z, 0.0001)
+}
+
+test "a mirrored camera sees points below the water" {
+    let c = space_cam(p3(0.0, -8.0, 2.0), p3(0.0, 0.0, 0.0), 40.0, 1920.0, 1080.0)
+    let a = c.mirrored(0.5).at(p3(1.0, 2.0, 1.5))
+    let b = c.at(p3(1.0, 2.0, -0.5))
+    assert close(a.x, b.x, 0.01) && close(a.y, b.y, 0.01) && close(a.z, b.z, 0.0001)
+}
+
+test "a camera file gives back its matrix, and stands still past its ends" {
+    let s = space_shot("{\"from\": 10, \"fps\": 30, \"frames\": [[1,0,0,0,0,1,0,0,0,0,1,0],[2,0,0,0,0,2,0,0,0,0,1,0]]}")?
+    assert s.cam(0).at(p3(3.0, 4.0, 5.0)).x == 3.0
+    assert s.cam(11).at(p3(3.0, 4.0, 5.0)).x == 6.0
+    assert s.cam(500).at(p3(3.0, 4.0, 5.0)).y == 8.0
+}
+
+test "a line has as much light as its length and width say, whatever its slope" {
+    for q in 0..7u64 {
+        let s = SpaceSheet.new(200, 200)
+        let (sn, cs) = space_sin_cos(q.to_f32() * 0.4)
+        s.line(100.0 - 60.0 * cs, 100.0 - 60.0 * sn, 100.0 + 60.0 * cs, 100.0 + 60.0 * sn, 3.0, 3.0, 1.0, 1.0, 0.0)
+        let sum: f32 = 0.0
+        for x in s.px { sum += x }
+        assert close(sum, 360.0, 14.0)
+    }
+}
+
+test "lines that meet don't leave a gap or a bright dot" {
+    let s = SpaceSheet.new(100, 40)
+    s.line(10.0, 20.3, 47.4, 20.3, 2.0, 2.0, 1.0, 1.0, 0.0)
+    s.line(47.4, 20.3, 90.0, 20.3, 2.0, 2.0, 1.0, 1.0, 0.0)
+    for x in 12..88u64 { assert close(s.px[20 * 100 + x], s.px[20 * 100 + 12], 0.001) }
+}
+
+test "lines off the sheet are cut, not a crash" {
+    let s = SpaceSheet.new(64, 64)
+    s.line(-500.0, -20.0, 900.0, 80.0, 4.0, 90.0, 1.0, 1.0, 0.5)
+    s.line(30.0, -4000.0, 31.0, 4000.0, 4.0, 4.0, 1.0, 1.0, 0.0)
+    s.spot(-3.0, 63.0, 9.0, 1.0)
+    let sum: f32 = 0.0
+    for x in s.px { sum += x }
+    assert sum > 0.0 && sum.is_finite()
+}
+
+test "a drawing draws itself, and crumbles" {
+    let c = space_cam(p3(0.0, -4.0, 0.0), p3(0.0, 0.0, 0.0), 40.0, 320.0, 180.0)
+    let w = space_wheel(12, 0.0)
+    let last: f32 = -1.0
+    for q in 0..5u64 {
+        let s = SpaceSheet.new(320, 180)
+        s.art(c, w, SpaceInk { thin: 0.8, drawn: q.to_f32() / 4.0 })
+        let sum: f32 = 0.0
+        for x in s.px { sum += x }
+        assert sum > last
+        last = sum
+    }
+    let s = SpaceSheet.new(320, 180)
+    s.art(c, w, SpaceInk { gone: 1.0 })
+    for x in s.px { assert x == 0.0 }
+}
+
+test "dust starts in one shape and ends in the other" {
+    let a = space_ball(200, p3(-3.0, 0.0, 0.0), 1.0, 0.33, 1)
+    let b = space_wheel(8, 0.0).dust(200, 0.0, 2)
+    let k = SpaceDust { p: 0.0, about: p3(0.0, 0.0, 0.0) }
+    for i in 0..200u64 {
+        assert space_travel(a.pts[i], b.pts[i], i, 0.0, k).sub(a.pts[i]).len() < 0.0001
+        assert space_travel(a.pts[i], b.pts[i], i, 1.0, k).sub(b.pts[i]).len() < 0.001
+        // Points taken from a wheel of radius 1 are on it.
+        assert b.pts[i].len() < 1.01
+    }
+}
+
+test "the 120-cell has 1,200 edges" { assert space_cage(1).lines() == 1200 }
+
+test "a torus keeps its size when lines slide along it" {
+    let f = space_torus(12, 24, 0.3)
+    let a = f.shadow(SpaceTurn {})
+    let b = f.shadow(SpaceTurn { xy: 40.0, zspin: 25.0 })
+    // Every point is as far from the circle in the middle of the tube.
+    for i in 0..a.pts.len() {
+        assert close(torus_tube(a.pts[i], 0.3), 0.0, 0.002)
+        assert close(torus_tube(b.pts[i], 0.3), 0.0, 0.002)
+    }
+}
+
+fn torus_tube(p: P3, fat: f32) -> f32 {
+    let (s, c) = std.f32.sin_cos(fat * 1.5707963)
+    let ring = std.f32.sqrt(p.x * p.x + p.y * p.y) - 1.0 / c
+    std.f32.sqrt(ring * ring + p.z * p.z) - s / c
+}
+
+test "quick sine, angle and logarithm are close" {
+    for i in 0..400u64 {
+        let x = i.to_f32() * 0.05 - 10.0
+        let (s, c) = space_sin_cos(x)
+        assert close(s, std.f32.sin(x), 0.0001) && close(c, std.f32.cos(x), 0.0001)
+        assert close(space_angle(s, c), std.f32.atan2(s, c), 0.0003) || close(std.f32.abs(space_angle(s, c)), 3.14159, 0.001)
+        let y = 0.01 + i.to_f32() * 0.7
+        assert close(hole_ln(y), std.f32.ln(y), 0.0003)
+    }
+}
+
+/// The table's path for the ray aimed nearest to `b`, and how far off that row really is.
+fn lens_row(b: f64) -> u64 {
+    let best: u64 = 0
+    for r in 0..LENS_ROWS { if std.f64.abs(lens_aim(r) - b) < std.f64.abs(lens_aim(best) - b) { best = r } }
+    best
+}
+
+test "light bends as much as Einstein says" {
+    let t = hole_lens()
+    // Far out, the whole bend is 4 / b, and a little more: 15 pi / 4 b^2.
+    let r = lens_row(100.0)
+    let b = lens_aim(r)
+    let out: u64 = 0
+    while t[r * LENS_COLS + out + 1] < 9.0 || out < 20 { out += 1 }
+    let bend = (out.to_f64() + 0.5) * LENS_STEP - 3.14159265
+    let want = 4.0 / b + 11.78 / (b * b)
+    assert std.f64.abs(bend - want) < LENS_STEP * 1.5
+    // Nearest approach of a ray with b = 7: the root of r^3 = b^2 (r - 2), about 5.617.
+    let q = lens_row(7.0)
+    let near: f32 = 9.0
+    for c in 0..LENS_COLS { near = std.f32.min(near, t[q * LENS_COLS + c]) }
+    let d = std.f64.exp(near.to_f64())
+    let e = lens_aim(q)
+    assert std.f64.abs(d * d * d / (e * e * (d - 2.0)) - 1.0) < 0.001
+    // Just inside the edge it falls in, just outside it gets away.
+    assert t[lens_row(5.1) * LENS_COLS + LENS_COLS - 1] == 0.0
+    assert t[lens_row(5.3) * LENS_COLS + LENS_COLS - 1] == 9.0
+}
+
+test "the hole is dark in the middle, and brighter on the side that comes nearer" {
+    let h = SpaceHole.new()
+    let s = SpaceSheet.new(320, 180)
+    s.hole(h, SpaceHoleView { x: 160.0, y: 90.0, ring: 30.0, tilt: 8.0, beam: 1.0 })
+    assert s.px[80 * 320 + 160] < 0.01
+    let left: f32 = 0.0
+    let right: f32 = 0.0
+    for y in 0..180u64 { for x in 0..160u64 { left += s.px[y * 320 + x]; right += s.px[y * 320 + 319 - x] } }
+    assert left > right * 1.3
+}
+
+test "a stick covers what is behind it, and leaves the rest alone" {
+    let f = blotion.Frame.new(320, 180)
+    let c = space_cam(p3(0.0, -10.0, 0.0), p3(0.0, 0.0, 0.0), 40.0, 320.0, 180.0)
+    space_stick(mut f, c, SpaceStick { a: p3(0.0, 0.0, -2.0), b: p3(0.0, 0.0, 2.0), r: 0.4 })
+    assert f.px[90 * 320 + 160] > 120
+    assert f.px[90 * 320 + 40] == 16
+}
+
+test "a sketch ends where it began, and stays near its stick" {
+    let k = SpaceSketch { a: p3(0.0, 0.0, 0.0), b: p3(4.0, 0.0, 0.0), r: 0.4 }
+    assert k.at(0.0).sub(k.at(1.0)).len() < 0.05
+    for i in 0..101u64 { let p = k.at(i.to_f32() / 100.0); assert std.f32.abs(p.z) < 0.41 && p.x > -0.2 && p.x < 4.2 }
+}
+
+test "a body whose grains face the camera exactly has no broken light" {
+    let g: Vec<SpaceGrain> = []
+    let eye = p3(0.3, -5.0, 0.7)
+    for i in 0..20000u64 {
+        let p = p3(space_random(i, 1) - 0.5, space_random(i, 2) - 0.5, space_random(i, 3) - 0.5)
+        g.push(SpaceGrain { p, n: eye.sub(p).unit(), area: 0.0001, light: 1.0, w: 1.0, a: 0, b: 0, kind: 0 })
+    }
+    let b = SpaceBody { grains: move g, bones: 0, frames: 0, from: 0, moves: [] }
+    let s = SpaceSheet.new(320, 180)
+    let warm = SpaceSheet.new(320, 180)
+    let cam = space_cam(eye, p3(0.0, 0.0, 0.0), 30.0, 320.0, 180.0)
+    let q = cam.eye().sub(eye).len()
+    assert q < 0.001
+    s.body(mut warm, cam, b, [], SpaceBodyLook { pose: space_pose(), moon: eye, fire: eye, warm: 1.0 }) { i, p => (p, p, 1.0) }
+    let sum: f32 = 0.0
+    for x in s.px { sum += x }
+    for x in warm.px { sum += x }
+    // A number that isn't one is never above 0.
+    assert sum > 10.0
+}
+
+test "a traced stroke keeps its places and its thick and thin parts" {
+    let t = ChalkTrace { w: 100.0, h: 100.0, strokes: [ChalkTraceStroke { group: "a", p: [10.0, 10.0, 2.0, 1.0, 50.0, 10.0, 6.0, 1.0] }, ChalkTraceStroke { group: "b", p: [0.0, 0.0, 4.0, 1.0, 0.0, 9.0, 4.0, 1.0] }] }
+    let l = t.lines("a", 10.0, 10.0, 1.0, 2.0, 0.01, 0.0, 1)
+    assert l.at.len() == 2
+    assert std.f64.abs(l.at[1].u - 1.4) < 0.000001 && std.f64.abs(l.at[1].v - 2.0) < 0.000001
+    assert l.at[1].wide > l.at[0].wide
+    assert t.lines("", 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1).at.len() == 4
+}
+
+test "a line on the ground stays whole where it is far away and seen flat" {
+    let m = ChalkMask.new(320, 180)
+    let path: Vec<ChalkRail> = []
+    // Across the view, 25 metres away. x is ahead of the camera, which is a metre above the ground.
+    for i in 0..41u64 { let y = (i.to_f64() - 20.0) * 0.5; path.push(ChalkRail { at: [25.0, y, 0.0], up: [0.0, 0.0, 1.0], s: i.to_f64() * 0.5, wide: 0.04 }) }
+    let c: [f64; 12] = [160.0, 280.0, 0.0, 0.0, 90.0, 0.0, -280.0, 280.0, 1.0, 0.0, 0.0, 0.0]
+    m.ribbon(path, ChalkLook { width: 1.0 }, c, 0.0, 20.0)
+    let holes: u64 = 0
+    for x in 60..260u64 { let most: f64 = 0.0; for y in 90..115u64 { most = std.f64.max(most, m.at(x, y)) }; if most < 0.12 { holes += 1 } }
+    assert holes == 0
+}
+
+test "chalk is kept only where nothing stands in front" {
+    let m = ChalkMask.new(64, 64)
+    let l = ChalkLines.new(0.2, 1)
+    l.line(0.0, 0.5, 1.0, 0.5)
+    m.draw(l, ChalkLook { width: 0.2 }, ChalkView.flat(0.0, 0.0, 64.0, 6.0), 100.0)
+    assert m.at(16, 32) > 0.3 && m.at(48, 32) > 0.3
+    let k: Vec<u8> = []
+    for i in 0..4096u64 { k.push(if i % 64 < 32 { 255 } else { 0 }) }
+    m.keep(k)
+    assert m.at(16, 32) > 0.3 && m.at(48, 32) == 0.0
+}

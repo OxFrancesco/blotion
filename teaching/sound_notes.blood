@@ -1,0 +1,325 @@
+namespace teaching
+
+// Instruments. Each adds one note to a tape. Keys are piano keys: 60 is middle C.
+
+/// One note: when it starts, which key, how long it's held, how hard it's played (0 to 1) and where it stands (-1 to 1).
+@derive(Copy)
+pub struct SoundNote { pub at: f64, pub key: f64, pub long: f64 = 1.0, pub loud: f64 = 0.5, pub pan: f64 = 0.0 }
+
+/// Adds the sum of ringing partials: each is a turning point that shrinks a little with every sample.
+@derive(Copy)
+priv struct SoundRing { f: f64, gain: f64, fall: f64, phase: f64 = 0.0 }
+
+fn sound_ring(mut o: Vec<f32>, from: u64, p: SoundRing) {
+    let (s, c) = std.f64.sin_cos(SOUND_TAU * p.f / SOUND_RATE)
+    let shrink = std.f64.exp(-6.9 / (std.f64.max(p.fall, 0.001) * SOUND_RATE))
+    let (y0, x0) = std.f64.sin_cos(p.phase)
+    let x = x0 * p.gain
+    let y = y0 * p.gain
+    let (a, b) = (c * shrink, s * shrink)
+    let end = std.num.min(o.len(), from + sound_samples(p.fall * 1.25))
+    for i in from..end {
+        o[i] += y.to_f32()
+        let t = x * a - y * b
+        y = x * b + y * a
+        x = t
+    }
+}
+
+/// Softens the start of a note over `rise` seconds and lets go of it after `long`, fading over `free`.
+fn sound_touch(mut o: Vec<f32>, rise: f64, long: f64, free: f64) {
+    let r = std.num.max(sound_samples(rise), 1)
+    let n = o.len()
+    for i in 0..std.num.min(r, n) { o[i] = o[i] * (0.5 - 0.5 * std.f64.cos(SOUND_TAU / 2.0 * i.to_f64() / r.to_f64())).to_f32() }
+    let from = sound_samples(long)
+    let g: f64 = 1.0
+    let k = std.f64.exp(-6.9 / (free * SOUND_RATE))
+    for i in std.num.min(from, n)..n { g = g * k; o[i] = o[i] * g.to_f32() }
+    // Never stop on a step.
+    let last = std.num.min(480, n)
+    for i in 0..last { o[n - 1 - i] = o[n - 1 - i] * (i.to_f32() / last.to_f32()) }
+}
+
+/// A piano with a strip of felt between hammers and strings: soft, close, with a little of the wood in it.
+pub fn SoundTape.piano(mut t: SoundTape, n: SoundNote) {
+    let f = sound_pitch(n.key)
+    let ring = std.f64.clamp(8.5 * std.f64.exp2((48.0 - n.key) / 17.0), 0.8, 13.0)
+    let free = std.f64.clamp(0.55 - (n.key - 40.0) * 0.006, 0.18, 0.6)
+    let total = std.f64.min(n.long + free * 1.2, ring * 1.25) + 0.02
+    let bright = 420.0 + 1500.0 * n.loud * n.loud + f * (0.9 + 1.1 * n.loud)
+    let stiff = 0.00018 * std.f64.exp2((n.key - 48.0) / 9.0)
+    let r = SoundSeed.new((n.key * 64.0).to_u64() * 7919 + (n.at * 1000.0).to_u64())
+    let place = std.f64.clamp(n.pan + (n.key - 64.0) / 90.0, -0.8, 0.8)
+    for side in 0..2u64 {
+        let o: Vec<f32> = Vec.filled<f32>(sound_samples(total), 0.0f32)
+        // Two strings a hair apart. Each side hears its own pair, which is what makes a piano sound wide.
+        for string in 0..2u64 {
+            let off = (if string == 0 { -1.0 } else { 1.0 }) * r.from(0.15, 0.55) / 1200.0
+            for k in 1..26u64 {
+                let h = k.to_f64()
+                let p = f * std.f64.exp2(off) * h * std.f64.sqrt(1.0 + stiff * h * h)
+                if p > 9000.0 { break }
+                let hammer = 0.25 + 0.75 * std.f64.abs(std.f64.sin(SOUND_TAU / 2.0 * h * 0.127))
+                let a = hammer / std.f64.pow(h, 0.85) / (1.0 + std.f64.pow(p / bright, 2.4))
+                if a < 0.0004 { continue }
+                let fall = ring / (1.0 + 0.32 * (h - 1.0) + p / 5200.0)
+                let phase = r.from(-0.4, 0.4)
+                // A string first moves up and down and dies fast, then sideways, quieter and for longer.
+                sound_ring(mut o, 0, SoundRing { f: p, gain: a * 0.36, fall: fall * 0.34, phase })
+                sound_ring(mut o, 0, SoundRing { f: p * 1.00012, gain: a * 0.17, fall, phase })
+            }
+        }
+        sound_touch(mut o, 0.011 - 0.007 * n.loud, n.long, free)
+        // The felt meeting the string, and the key landing on its bed.
+        let thud = sound_band(170.0 + n.key * 1.6, 1.1)
+        let felt = sound_low(1300.0, 0.6)
+        let soft = r
+        for i in 0..std.num.min(o.len(), 5200) {
+            let x = i.to_f64() / SOUND_RATE
+            let e = std.f64.min(x / 0.003, 1.0) * std.f64.exp(0.0 - x / 0.022)
+            let w = soft.noise()
+            o[i] += ((thud.step(w) * 0.30 + felt.step(w) * 0.020) * e).to_f32()
+        }
+        let lean = if side == 0 { std.f64.min(place, 0.0) - 0.55 } else { std.f64.max(place, 0.0) + 0.55 }
+        t.place(o, n.at, std.f64.pow(n.loud, 1.7) * 0.54, lean)
+    }
+}
+
+/// How a string section bows: how long it takes to grow and to fade, and how bright it is from 0 to 1.
+@derive(Copy)
+pub struct SoundBow { pub rise: f64 = 0.9, pub fall: f64 = 1.1, pub bright: f64 = 0.4, pub shake: f64 = 1.0, pub players: u64 = 6 }
+
+/// A small section of warm strings holding one note.
+pub fn SoundTape.strings(mut t: SoundTape, n: SoundNote, bow: SoundBow) {
+    let f = sound_pitch(n.key)
+    let total = n.long + bow.fall
+    let count = sound_samples(total)
+    let r = SoundSeed.new((n.key * 64.0).to_u64() * 104729 + (n.at * 1000.0).to_u64())
+    for player in 0..bow.players {
+        let o: Vec<f32> = Vec.with_capacity<f32>(count)
+        let tune = r.from(-7.0, 7.0) / 1200.0
+        let rate = r.from(4.6, 5.9)
+        let deep = r.from(5.0, 10.0) / 1200.0 * bow.shake
+        let late = r.from(0.0, 0.09)
+        let turn = r.from(0.0, SOUND_TAU)
+        let slow = r.from(0.13, 0.4)
+        let at = r.next()
+        let step = f / SOUND_RATE
+        let bright = sound_low(std.f64.min(500.0 + 2900.0 * bow.bright * (0.55 + 0.45 * n.loud) + f * 1.3, 9000.0), 0.6)
+        let soft = sound_low(5200.0, 0.6)
+        let body = sound_peak(r.from(260.0, 330.0), 1.4, 3.5)
+        let wood = sound_peak(r.from(480.0, 640.0), 1.6, 2.5)
+        let nose = sound_peak(1500.0, 1.0, -4.0)
+        let thin = sound_high(std.f64.min(f * 0.7, 160.0), 0.7)
+        let hiss = sound_band(2300.0, 0.7)
+        let air = r
+        let e: f64 = 0.0
+        for i in 0..count {
+            if i % 24 == 0 {
+                let x = i.to_f64() / SOUND_RATE - late
+                let grow = std.f64.smoothstep(0.0, bow.rise, x)
+                let fade = 1.0 - std.f64.smoothstep(n.long, total, x + late)
+                let wave = std.f64.sin(SOUND_TAU * rate * x + turn) * deep * std.f64.smoothstep(0.25, 1.4, x)
+                let drift = std.f64.sin(SOUND_TAU * slow * x + turn * 2.0)
+                step = f * std.f64.exp2(tune + wave + drift * 2.5 / 1200.0) / SOUND_RATE
+                e = grow * fade * (1.0 + 0.10 * drift)
+            }
+            at += step
+            if at >= 1.0 { at -= 1.0 }
+            // A saw with its corner rounded off, so that high notes don't fold back.
+            let v = 2.0 * at - 1.0
+            if at < step { let q = at / step; v -= q + q - q * q - 1.0 } else if at > 1.0 - step { let q = (at - 1.0) / step; v -= q * q + q + q + 1.0 }
+            let s = nose.step(wood.step(body.step(soft.step(bright.step(v))))) + hiss.step(air.noise()) * 0.035
+            o.push((thin.step(s) * e).to_f32())
+        }
+        let across = bow.players.to_f64()
+        t.place(o, n.at, 0.215 * std.f64.pow(n.loud, 1.8) / std.f64.sqrt(across / 6.0), std.f64.clamp(n.pan + (player.to_f64() + 0.5) / across * 1.5 - 0.75, -1.0, 1.0))
+    }
+}
+
+/// People singing one open vowel, far off. `open` goes from "oo" (0) to "ah" (1).
+pub fn SoundTape.voices(mut t: SoundTape, n: SoundNote, rise: f64, fall: f64, open: f64) {
+    let f = sound_pitch(n.key)
+    let count = sound_samples(n.long + fall)
+    let r = SoundSeed.new((n.key * 64.0).to_u64() * 15485863 + (n.at * 1000.0).to_u64())
+    for singer in 0..6u64 {
+        let o: Vec<f32> = Vec.with_capacity<f32>(count)
+        let size = r.from(0.92, 1.10)
+        let a = sound_band((330.0 + 400.0 * open) * size, 4.0)
+        let b = sound_band((780.0 + 380.0 * open) * size, 6.0)
+        let c = sound_band(2600.0 * size, 7.0)
+        let d = sound_low(f * 1.5, 0.7)
+        let breath = sound_band(1700.0, 0.8)
+        let (tune, rate, turn, late) = (r.from(-9.0, 9.0) / 1200.0, r.from(4.4, 5.6), r.from(0.0, SOUND_TAU), r.from(0.0, 0.25))
+        let air = r
+        let at = r.next()
+        let step = f / SOUND_RATE
+        let e: f64 = 0.0
+        for i in 0..count {
+            if i % 24 == 0 {
+                let x = i.to_f64() / SOUND_RATE
+                e = std.f64.smoothstep(late, late + rise, x) * (1.0 - std.f64.smoothstep(n.long, n.long + fall, x))
+                step = f * std.f64.exp2(tune + (std.f64.sin(SOUND_TAU * rate * x + turn) * 11.0 * std.f64.smoothstep(0.5, 2.0, x) + std.f64.sin(SOUND_TAU * 0.31 * x + turn) * 5.0) / 1200.0) / SOUND_RATE
+            }
+            at += step
+            if at >= 1.0 { at -= 1.0 }
+            let v = 2.0 * at - 1.0
+            if at < step { let q = at / step; v -= q + q - q * q - 1.0 } else if at > 1.0 - step { let q = (at - 1.0) / step; v -= q * q + q + q + 1.0 }
+            let s = a.step(v) * 1.6 + b.step(v) * 0.8 + c.step(v) * 0.16 + d.step(v) * 0.35 + breath.step(air.noise()) * 0.03
+            o.push((s * e).to_f32())
+        }
+        t.place(o, n.at, 0.19 * std.f64.pow(n.loud, 1.7), std.f64.clamp(n.pan + singer.to_f64() * 0.34 - 0.85, -1.0, 1.0))
+    }
+}
+
+/// A music box: a small steel tooth, plucked.
+pub fn SoundTape.music_box(mut t: SoundTape, n: SoundNote) {
+    let f = sound_pitch(n.key)
+    let ring = std.f64.clamp(2.6 * std.f64.exp2((72.0 - n.key) / 20.0), 0.5, 4.0)
+    let o: Vec<f32> = Vec.filled<f32>(sound_samples(ring * 1.25), 0.0f32)
+    let r = SoundSeed.new((n.key * 64.0).to_u64() * 31 + (n.at * 1000.0).to_u64())
+    sound_ring(mut o, 0, SoundRing { f, gain: 0.55, fall: ring })
+    sound_ring(mut o, 0, SoundRing { f: f * 1.0016, gain: 0.22, fall: ring * 0.8, phase: 1.0 })
+    sound_ring(mut o, 0, SoundRing { f: f * 2.003, gain: 0.10 * n.loud, fall: ring * 0.45 })
+    if f * 6.27 < 15000.0 { sound_ring(mut o, 0, SoundRing { f: f * 6.27 * r.from(0.99, 1.01), gain: 0.10 * n.loud, fall: ring * 0.14 }) }
+    if f * 9.1 < 15000.0 { sound_ring(mut o, 0, SoundRing { f: f * 9.1 * r.from(0.99, 1.01), gain: 0.04 * n.loud, fall: 0.05 }) }
+    sound_touch(mut o, 0.0012, ring * 1.2, 0.1)
+    t.place(o, n.at, std.f64.pow(n.loud, 1.4) * 0.50, n.pan)
+}
+
+/// A bell. `n.long` is how long it rings.
+pub fn SoundTape.bell(mut t: SoundTape, n: SoundNote) {
+    let f = sound_pitch(n.key)
+    let o: Vec<f32> = Vec.filled<f32>(sound_samples(n.long * 1.25), 0.0f32)
+    let parts: [(f64, f64, f64); 9] = [(0.5, 0.30, 1.0), (1.0, 0.34, 0.8), (1.183, 0.20, 0.55), (1.506, 0.14, 0.42), (2.0, 0.30, 0.36), (2.514, 0.09, 0.25), (2.662, 0.09, 0.22), (3.011, 0.10, 0.18), (4.166, 0.07, 0.12)]
+    let r = SoundSeed.new((n.key * 64.0).to_u64() + 77)
+    for p in parts {
+        if f * p.0 > 14000.0 { continue }
+        let phase = r.from(0.0, 6.0)
+        sound_ring(mut o, 0, SoundRing { f: f * p.0, gain: p.1 * 0.6, fall: n.long * p.2, phase })
+        sound_ring(mut o, 0, SoundRing { f: f * p.0 + r.from(0.4, 1.1), gain: p.1 * 0.4, fall: n.long * p.2 * 0.9, phase })
+    }
+    sound_touch(mut o, 0.002, n.long * 1.2, 0.2)
+    t.place(o, n.at, n.loud * 0.4, n.pan)
+}
+
+/// A plucked string, short and round: violins played with a finger. After Kevin Karplus and Alex Strong.
+pub fn SoundTape.pluck(mut t: SoundTape, n: SoundNote) {
+    let f = sound_pitch(n.key)
+    let ring = std.f64.clamp(1.1 * std.f64.exp2((55.0 - n.key) / 16.0), 0.16, 1.8) * std.f64.clamp(n.long, 0.2, 3.0)
+    let count = sound_samples(ring + 0.1)
+    let r = SoundSeed.new((n.key * 64.0).to_u64() * 131 + (n.at * 1000.0).to_u64())
+    let line: Vec<f64> = Vec.filled<f64>(4096, 0.0f64)
+    let size = SOUND_RATE / f - 0.5
+    let whole = size.to_u64()
+    let part = size - whole.to_f64()
+    let soft = sound_low(700.0 + 2400.0 * n.loud, 0.6)
+    for i in 0..whole + 2 {
+        // A finger pulls the string into a corner; noise on top makes every note a little different.
+        let x = i.to_f64() / size
+        let shape = if x < 0.23 { x / 0.23 } else { (1.0 - x) / 0.77 }
+        line[i] = soft.step(shape * 1.6 - 0.8 + r.noise() * 0.35)
+    }
+    let keep = std.f64.exp(-6.9 / (ring * f))
+    let body = sound_peak(290.0, 1.3, 5.0)
+    let wood = sound_peak(620.0, 1.5, 3.0)
+    let clean = sound_high(std.f64.min(f * 0.8, 200.0), 0.7)
+    let mild = sound_low(3800.0, 0.6)
+    let o: Vec<f32> = Vec.with_capacity<f32>(count)
+    let held: f64 = 0.0
+    for i in 0..count {
+        let k = i + whole + 2
+        let x = line[(k - whole) & 4095] * (1.0 - part) + line[(k - whole - 1) & 4095] * part
+        let v = (x * 0.5 + held * 0.5) * keep
+        held = x
+        line[k & 4095] = v
+        o.push(mild.step(clean.step(wood.step(body.step(x)))).to_f32())
+    }
+    sound_touch(mut o, 0.0015, ring, 0.09)
+    t.place(o, n.at, std.f64.pow(n.loud, 1.2) * 0.55, n.pan)
+}
+
+/// A low hum that breathes. Keep it for the ground under everything else.
+pub fn SoundTape.drone(mut t: SoundTape, n: SoundNote, rise: f64, fall: f64) {
+    let f = sound_pitch(n.key)
+    let r = SoundSeed.new((n.key * 64.0).to_u64() * 17 + (n.at * 100.0).to_u64())
+    let count = sound_samples(n.long + fall)
+    for side in 0..2u64 {
+        let o: Vec<f32> = Vec.with_capacity<f32>(count)
+        let at: [f64; 7] = [0.0; 7]
+        let go: [f64; 7] = [0.0; 7]
+        let g: [f64; 7] = [0.0; 7]
+        let slow: [f64; 7] = [0.0; 7]
+        for k in 0..7u64 { at[k] = r.next(); go[k] = f * (k + 1).to_f64() * std.f64.exp2(r.from(-4.0, 4.0) / 1200.0) / SOUND_RATE; slow[k] = r.from(0.04, 0.17) }
+        let bed = sound_low(f * 3.0, 0.8)
+        let e: f64 = 0.0
+        for i in 0..count {
+            if i % 48 == 0 {
+                let x = i.to_f64() / SOUND_RATE
+                e = std.f64.smoothstep(0.0, rise, x) * (1.0 - std.f64.smoothstep(n.long, n.long + fall, x))
+                for k in 0..7u64 { g[k] = (0.65 + 0.35 * std.f64.sin(SOUND_TAU * slow[k] * x + at[0] + k.to_f64() * 2.1)) / std.f64.pow((k + 1).to_f64(), 1.45) }
+            }
+            let v = bed.step(r.noise()) * 0.05
+            for k in 0..7u64 {
+                at[k] += go[k]
+                if at[k] >= 1.0 { at[k] -= 1.0 }
+                v += sound_round(at[k]) * g[k]
+            }
+            o.push((v * e).to_f32())
+        }
+        t.place(o, n.at, std.f64.pow(n.loud, 1.4) * 0.42, if side == 0 { -0.7 } else { 0.7 })
+    }
+}
+
+/// A sine from 0 to 1 of a turn, close enough for low notes and much faster.
+fn sound_round(x: f64) -> f64 {
+    let y = if x < 0.5 { x * 2.0 } else { x * 2.0 - 2.0 }
+    let z = 4.0 * y * (1.0 - std.f64.abs(y))
+    z * (0.775 + 0.225 * std.f64.abs(z))
+}
+
+/// A deep, round hit: a big drum heard through a wall. It has weight but no crack.
+pub fn SoundTape.deep(mut t: SoundTape, n: SoundNote) {
+    let f = sound_pitch(n.key)
+    let o: Vec<f32> = Vec.with_capacity<f32>(sound_samples(n.long * 1.3))
+    let r = SoundSeed.new((n.at * 1000.0).to_u64())
+    let dull = sound_low(190.0, 0.7)
+    let at: f64 = 0.0
+    let up: f64 = 0.0
+    for i in 0..sound_samples(n.long * 1.3) {
+        let x = i.to_f64() / SOUND_RATE
+        let bend = 1.0 + 0.75 * std.f64.exp(0.0 - x / 0.045)
+        at += f * bend / SOUND_RATE
+        up += f * 2.02 * bend / SOUND_RATE
+        if at >= 1.0 { at -= 1.0 }
+        if up >= 1.0 { up -= 1.0 }
+        let e = std.f64.smoothstep(0.0, 0.012, x) * std.f64.exp(-5.0 * x / n.long)
+        o.push(((sound_round(at) + sound_round(up) * 0.22 * std.f64.exp(0.0 - x / 0.25) + dull.step(r.noise()) * 1.4 * std.f64.exp(0.0 - x / 0.09)) * e).to_f32())
+    }
+    t.place(o, n.at, n.loud * 0.7, n.pan)
+}
+
+/// A clear, steady tone with no edge, for glass and far light.
+pub fn SoundTape.glass(mut t: SoundTape, n: SoundNote, rise: f64, fall: f64) {
+    let f = sound_pitch(n.key)
+    let count = sound_samples(n.long + fall)
+    let r = SoundSeed.new((n.key * 64.0).to_u64() * 13 + (n.at * 1000.0).to_u64())
+    for side in 0..2u64 {
+        let o: Vec<f32> = Vec.with_capacity<f32>(count)
+        let (a, b, turn, rate) = (r.next(), r.next(), r.from(0.0, 6.0), r.from(0.2, 0.7))
+        let go = f * std.f64.exp2(r.from(-3.0, 3.0) / 1200.0) / SOUND_RATE
+        let e: f64 = 0.0
+        for i in 0..count {
+            if i % 48 == 0 {
+                let x = i.to_f64() / SOUND_RATE
+                e = std.f64.smoothstep(0.0, rise, x) * (1.0 - std.f64.smoothstep(n.long, n.long + fall, x)) * (0.75 + 0.25 * std.f64.sin(SOUND_TAU * rate * x + turn))
+            }
+            a += go
+            b += go * 2.0007
+            if a >= 1.0 { a -= 1.0 }
+            if b >= 1.0 { b -= 1.0 }
+            o.push(((std.f64.sin(SOUND_TAU * a) + std.f64.sin(SOUND_TAU * b) * 0.12) * e).to_f32())
+        }
+        t.place(o, n.at, n.loud * 0.2, if side == 0 { -0.8 } else { 0.8 })
+    }
+}

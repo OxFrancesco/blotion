@@ -1,0 +1,219 @@
+namespace teaching
+
+// The handwriting: a slanted school hand with one stroke where the chalk makes one stroke. Drawn for Blotion, MIT like the rest.
+// One line a letter: the letter, then its strokes with ` / ` between them. A stroke is a row of points `x,y` that a smooth curve
+// runs through, and `*` marks a corner. The baseline is 0, small letters are 60 high, capitals 100. Letters are upright here and
+// lean when they're set.
+const CHALK_HAND: str = """
+a 47,57* 32,60 16,51 5,31 6,10 17,0 30,7 41,27 47,57* 46,26 47,8 53,1 60,3 66,10
+b 6,105* 6,2* 7,28 18,51 32,59 43,49 44,26 34,5 19,0 6,8
+c 44,51 34,60 19,55 7,38 6,16 16,2 30,1 40,6 48,15
+d 47,57* 32,60 16,51 5,31 6,10 17,0 30,7 41,27 47,57* 47,105* 46,50 46,24 47,8 53,1 60,3 66,10
+e 6,29 22,31 37,38 41,50 32,60 18,55 7,38 6,16 16,2 30,1 41,6 50,16
+f 42,97 33,105 23,99 19,82 18,0 / 4,59* 36,59*
+g 47,57* 32,60 16,51 5,31 6,10 17,0 30,7 41,27 47,57* 46,10 46,-16 40,-36 27,-43 15,-40 7,-32
+h 6,105* 6,0* 8,28 18,50 32,59 41,50 41,30 40,11 45,1 53,3 59,10
+i -4,49 5,59* 4,30 5,9 11,1 18,3 24,10 / 5,84 8,83 8,86 5,86
+j -2,49 7,59* 7,-18 1,-37 -13,-38 / 7,84 10,83 10,86 7,86
+k 6,105* 6,0* 7,28 22,51 36,53 38,41 27,31 9,28* 24,18 38,2 49,5
+l 6,105* 5,40 6,9 12,1 19,3 25,10
+m -3,49 6,59* 6,0* 8,28 17,51 28,59 36,49 36,28 36,0* 38,28 48,51 60,59 68,49 68,30 67,11 72,1 80,3 86,10
+n -3,49 6,59* 6,0* 8,28 18,50 32,59 41,50 41,30 40,11 45,1 53,3 59,10
+o 37,57 28,60 14,53 5,34 6,13 18,0 32,4 43,20 45,42 37,57 27,60
+p -3,49 6,59* 6,-44* 6,20 15,47 30,59 43,51 45,30 36,7 22,0 8,7
+q 47,57* 31,60 15,50 5,30 7,9 18,0 31,8 41,28 47,57* 47,-42* 57,-33
+r -3,49 6,59* 6,0* 7,27 16,48 28,59 39,56
+s 38,52 27,60 14,55 11,43 21,34 33,25 36,12 26,1 12,0 1,9
+t 16,90* 15,40 16,9 22,1 29,3 35,10 / 1,59* 34,59*
+u -3,49 5,59* 4,22 11,1 25,5 38,26 43,59* 42,26 42,9 48,1 55,3 61,10
+v -2,52 6,59 11,48 18,0* 34,30 42,59
+w -3,49 5,59* 4,20 11,1 23,6 34,28 37,54* 36,16 44,1 57,12 66,36 64,59
+x -1,52 8,59 16,48 30,12 38,0 48,6 / 46,59* 0,0*
+y -3,49 5,59* 4,22 11,1 25,5 38,26 43,59* 43,10 42,-18 36,-37 23,-43 12,-40 4,-32
+z 5,59* 42,59* 3,1* 46,1*
+A 33,102* 0,0* / 33,102* 60,0* / 11,34* 52,34*
+B 6,101* 6,1* / 6,100 32,99 49,86 45,64 28,54 8,53* 36,51 54,36 52,12 32,1 6,1
+C 62,82 48,99 29,98 11,78 5,48 12,17 30,0 50,5 64,20
+D 6,101* 6,1* / 6,100 32,98 55,78 63,48 53,16 30,2 6,1
+E 48,100* 7,100* 7,1* 50,1* / 7,53* 41,53*
+F 48,100* 7,100* 7,0* / 7,53* 40,53*
+G 62,82 48,99 29,98 11,78 5,48 12,17 30,0 50,6 62,24 62,46* 40,46*
+H 6,101* 6,0* / 57,101* 57,0* / 6,53* 57,53*
+I 2,100* 42,100* / 22,100* 22,1* / 1,1* 41,1*
+J 16,100* 52,100* / 36,100* 36,24 28,4 13,1 2,14
+K 6,101* 6,0* / 53,101* 8,46* 56,0*
+L 6,101* 6,1* 49,1*
+M 3,0* 10,101* 38,26* 66,101* 74,0*
+N 6,0* 6,101* 54,0* 54,101*
+O 48,98 38,101 20,92 7,66 6,34 18,6 38,0 58,14 68,44 65,76 48,98 36,101
+P 6,101* 6,0* / 6,100 34,100 51,88 51,64 34,49 7,48
+Q 48,98 38,101 20,92 7,66 6,34 18,6 38,0 58,14 68,44 65,76 48,98 36,101 / 44,24* 70,-5*
+R 6,101* 6,0* / 6,100 34,100 51,88 51,64 34,50 7,49* / 28,50* 55,0*
+S 51,86 38,100 18,97 9,81 17,63 38,50 51,34 47,11 29,0 12,3 1,17
+T 0,100* 66,100* / 33,100* 33,0*
+U 6,101* 5,34 13,7 31,0 50,10 57,36 57,101*
+V 2,101* 31,0* 60,101*
+W 2,101* 26,0* 37,86* 62,0* 78,105*
+X 4,101* 55,0* / 56,101* 0,0*
+Y 3,101* 30,50* / 57,101* 30,50* 30,0*
+Z 6,100* 56,100* 2,1* 58,1*
+0 38,97 29,101 13,88 5,58 7,20 21,0 38,10 48,44 47,78 38,97 28,101
+1 3,82* 21,101* 21,0*
+2 5,80 15,97 31,100 43,86 38,58 21,28 2,1* 48,1*
+3 5,87 18,100 34,97 41,80 32,60 16,53* 34,50 46,33 42,10 24,0 3,11
+4 27,101* 1,31* 52,31* / 37,60* 37,0*
+5 14,100* 9,56* 26,63 42,53 47,31 38,8 20,0 2,10 / 14,100* 45,100*
+6 40,101 21,80 8,48 6,18 18,1 34,4 44,24 38,45 24,53 8,36
+7 3,100* 47,100* 15,0*
+8 42,88 28,101 12,93 11,74 25,56 41,39 45,16 29,0 11,7 6,27 17,45 36,62 44,78 42,88
+9 45,78 35,97 19,99 7,82 8,60 21,48 36,56 45,78 47,97* 43,50 40,0*
+. 4,2 7,1 7,4 4,4
+, 7,5 6,-5 -1,-18
+: 5,45 8,44 8,47 5,47 / 4,2 7,1 7,4 4,4
+; 6,45 9,44 9,47 6,47 / 7,5 6,-5 -1,-18
+! 7,101* 6,30* / 4,2 7,1 7,4 4,4
+? 4,82 14,98 31,100 43,86 40,66 26,50 20,28 / 17,2 20,1 20,4 17,4
+' 6,102* 4,82*
+" 6,102* 4,82* / 18,102* 16,82*
+- 2,36* 30,36*
+– 2,36* 52,36*
+_ 0,-8* 52,-8*
+( 22,110 9,84 4,46 9,8 22,-18
+) 4,110 17,84 22,46 17,8 4,-18
+[ 22,108* 5,108* 5,-14* 22,-14*
+] 4,108* 21,108* 21,-14* 4,-14*
+/ 0,-10* 40,108*
++ 3,42* 47,42* / 25,65* 25,19*
+= 3,52* 45,52* / 3,30* 45,30*
+× 6,60* 40,22* / 40,60* 6,22*
+÷ 3,42* 47,42* / 25,63 26,64 / 24,19 25,20
+< 42,68* 4,42* 42,16*
+> 6,68* 44,42* 6,16*
+% 56,101* 4,0* / 16,100 5,88 9,70 20,72 24,88 16,100 / 50,30 39,18 43,1 54,3 58,18 50,30
+& 60,2 38,24 14,68 14,90 27,101 39,90 32,68 10,40 6,14 20,0 40,10 56,46
+# 18,100* 12,0* / 44,100* 38,0* / 2,66* 58,66* / 0,33* 56,33*
+* 22,100* 22,60* / 4,90* 40,70* / 40,90* 4,70*
+@ 50,56 38,64 26,50 26,34 36,28 46,38 52,62* 50,34 60,28 70,44 68,72 50,92 26,88 8,64 6,34 20,8 46,0 64,8
+$$ 48,84 34,95 16,91 10,76 20,60 38,48 46,32 40,12 24,5 4,16 / 28,110* 24,-10*
+€ 58,84 44,99 26,94 14,70 12,34 24,6 44,1 58,14 / 0,60* 42,60* / 0,40* 38,40*
+° 14,101 5,92 7,78 18,76 24,88 14,101
+√ 0,36 8,42* 20,0* 42,108* 90,108*
+π 0,54 10,60* 54,60* / 16,60* 12,0* / 40,60* 38,12 48,2
+∞ 40,42 26,58 10,54 6,36 18,24 32,34 48,54 64,58 74,44 66,26 52,26 40,42
+→ 2,42* 76,42* / 56,60* 76,42* 56,24*
+← 76,42* 2,42* / 22,60* 2,42* 22,24*
+↑ 26,-4* 26,100* / 6,78* 26,100* 46,78*
+↓ 26,100* 26,-4* / 6,18* 26,-4* 46,18*
+"""
+
+/// A letter as points close enough together to look round. `start` is true where the chalk comes down.
+pub struct ChalkGlyph { x: Vec<f64>, y: Vec<f64>, start: Vec<bool>, right: f64 }
+
+/// A handwriting made of single strokes.
+pub struct ChalkHand { glyphs: Map<u32, ChalkGlyph>, pub lean: f64, pub gap: f64, pub space: f64, pub wide: f64 }
+
+/// The school hand that comes with the package.
+pub fn ChalkHand.school() -> ChalkHand { ChalkHand.parse(CHALK_HAND) }
+
+/// Reads a handwriting from text laid out like `CHALK_HAND`. Lines it can't read are left out.
+pub fn ChalkHand.parse(text: str) -> ChalkHand {
+    let h = ChalkHand { glyphs: Map.new<u32, ChalkGlyph>(), lean: 0.19, gap: 11.0, space: 40.0, wide: 1.0 }
+    for l in text.lines() {
+        if l.len() < 3 { continue }
+        let (letter, size) = chalk_letter(l)
+        let g = ChalkGlyph { x: [], y: [], start: [], right: 0.0 }
+        let rest = "${l[size..l.len()]}"
+        for stroke in rest.split(" / ") { g.stroke(stroke) }
+        // Letters that lean away at the foot let the one after come closer.
+        if letter == 87 || letter == 86 || letter == 84 || letter == 89 || letter == 70 || letter == 80 { g.right -= 7.0 }
+        if g.x.len() > 1 { h.glyphs.insert(letter, move g) }
+    }
+    h
+}
+
+/// The first letter of a line and how many bytes it takes.
+fn chalk_letter(l: str) -> (u32, u64) {
+    for c in l.chars() { let q: u32 = c; return (q, if q < 0x80 { 1 } else if q < 0x800 { 2 } else if q < 0x10000 { 3 } else { 4 }) }
+    (0, 0)
+}
+
+/// Adds one stroke written as text.
+fn ChalkGlyph.stroke(mut g: ChalkGlyph, s: str) {
+    let run: Vec<(f64, f64)> = []
+    let fresh = true
+    for w in s.split(" ") {
+        if w == "" { continue }
+        let corner = w.ends_with("*")
+        let p = w.replace("*", "").split(",")
+        if p.len() != 2 { continue }
+        let q = (std.num.parse_f64(p[0]) catch { _ => continue }, std.num.parse_f64(p[1]) catch { _ => continue })
+        run.push(q)
+        if corner && run.len() > 1 { g.run(run, fresh); fresh = false; run = [q] }
+    }
+    if run.len() > 1 { g.run(run, fresh) }
+}
+
+fn ChalkGlyph.run(mut g: ChalkGlyph, run: Vec<(f64, f64)>, fresh: bool) {
+    if fresh { g.x.push(run[0].0); g.y.push(run[0].1); g.start.push(true) }
+    let pts = chalk_curve(run, 10)
+    for i in 1..pts.len() { g.x.push(pts[i].0); g.y.push(pts[i].1); g.start.push(false) }
+    for q in pts { g.right = std.num.max(g.right, q.0) }
+}
+
+/// A smooth curve through points: Catmull and Rom's, spaced by the square root of the distance so it never loops. `n` steps between two points.
+pub fn chalk_curve(p: Vec<(f64, f64)>, n: u64) -> Vec<(f64, f64)> {
+    let o: Vec<(f64, f64)> = []
+    if p.len() == 0 { return o }
+    o.push(p[0])
+    if p.len() == 2 { o.push(p[1]) }
+    if p.len() < 3 { return o }
+    let far = p.len() - 1
+    for i in 0..far {
+        let b = p[i]
+        let c = p[i + 1]
+        let a = if i > 0 { p[i - 1] } else { (2.0 * b.0 - c.0, 2.0 * b.1 - c.1) }
+        let d = if i + 2 <= far { p[i + 2] } else { (2.0 * c.0 - b.0, 2.0 * c.1 - b.1) }
+        let ab = chalk_root(a, b)
+        let bc = chalk_root(b, c)
+        let cd = chalk_root(c, d)
+        let mx = (c.0 - b.0) + bc * ((b.0 - a.0) / ab - (c.0 - a.0) / (ab + bc))
+        let my = (c.1 - b.1) + bc * ((b.1 - a.1) / ab - (c.1 - a.1) / (ab + bc))
+        let nx = (c.0 - b.0) + bc * ((d.0 - c.0) / cd - (d.0 - b.0) / (bc + cd))
+        let ny = (c.1 - b.1) + bc * ((d.1 - c.1) / cd - (d.1 - b.1) / (bc + cd))
+        for k in 1..n + 1 {
+            let t = k.to_f64() / n.to_f64()
+            let t2 = t * t
+            let t3 = t2 * t
+            let (h0, h1, h2, h3) = (2.0 * t3 - 3.0 * t2 + 1.0, t3 - 2.0 * t2 + t, 3.0 * t2 - 2.0 * t3, t3 - t2)
+            o.push((h0 * b.0 + h1 * mx + h2 * c.0 + h3 * nx, h0 * b.1 + h1 * my + h2 * c.1 + h3 * ny))
+        }
+    }
+    o
+}
+fn chalk_root(a: (f64, f64), b: (f64, f64)) -> f64 { std.num.max(std.f64.sqrt(std.f64.hypot(b.0 - a.0, b.1 - a.1)), 0.000001) }
+
+/// How wide a line of text is, in the same units as `size`, which is the height of a capital.
+pub fn ChalkHand.width(h: ChalkHand, s: str, size: f64) -> f64 {
+    let x: f64 = 0.0
+    for c in s.chars() { let q: u32 = c; x += h.advance(q) }
+    std.num.max(0.0, x - h.gap) * size / 100.0
+}
+fn ChalkHand.advance(h: ChalkHand, c: u32) -> f64 { if h.glyphs.get_view(c) is .Some(g) { g.right * h.wide + h.gap } else { h.space } }
+
+/// The same hand with its letters a little wider or narrower, and closer or further apart, so that `s` comes out `wide` wide.
+pub fn ChalkHand.fit(h: ChalkHand, s: str, size: f64, wide: f64) -> ChalkHand {
+    let o = h.clone()
+    let n: f64 = 0.0
+    let spaces: f64 = 0.0
+    for c in s.chars() { let q: u32 = c; if h.knows(q) { n += 1.0 } else { spaces += 1.0 } }
+    if n + spaces < 2.0 || size <= 0.0 { return o }
+    o.wide = h.wide * std.num.max(0.88, std.num.min(1.18, wide / std.num.max(h.width(s, size), 0.000001)))
+    // A space takes a little more than a letter does.
+    let more = (wide - o.width(s, size)) * 100.0 / size / (n - 1.0 + spaces * 1.3)
+    o.gap = std.num.max(1.0, h.gap + more)
+    o.space = std.num.max(14.0, h.space + more * 1.3)
+    o
+}
+
+/// Whether the hand can write this letter.
+pub fn ChalkHand.knows(h: ChalkHand, c: u32) -> bool { h.glyphs.contains(c) }

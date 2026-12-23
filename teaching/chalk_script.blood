@@ -1,0 +1,225 @@
+namespace teaching
+
+// A script says what's written where, when and how large, as JSON, so a shot can be changed without touching code:
+//
+// {"shots": [{"name": "title", "view": [[0, 100, 80, 420]], "items": [
+//   {"text": "Hello", "u": 0.5, "v": 0.5, "size": 0.3, "from": 1, "to": 2.5},
+//   {"path": "M 0.5 0.7 L 1.9 0.7", "from": 2.6, "to": 3, "arrow": 0.05},
+//   {"tally": 13, "u": 0.5, "v": 0.9, "size": 0.1, "from": 3, "to": 4, "fall": 6}]}]}
+//
+// Places and sizes are metres on the board and moments are seconds of the video. An item can have:
+//   text, tally, path, circle [u, v, r], swirl {..}: what it is        beats: [[letter, second], ..] instead of `from` and `to`, see `paced`
+//   wide: how wide the text should come out                          width: how thick the line is (a twentieth of `size`)
+//   haze: how much dust lies beside it, from 0                      rough: how broken its edge is
+//   press, opacity, dash [on, off], arrow: how it looks                pen: false when no stick should follow it
+//   fall: the second it turns to dust                                  keep: true when the wiper doesn't touch it
+// A shot can have:
+//   view: [[second, x, y, pixels a metre], ..], where the board's corner is on the picture, for shots without a camera file
+//   puff: [[second, u, v, grains, size], ..] where the chalk hits the board and dust flies
+//   stick: {"thick", "long", "until": the second it leaves}, rest: [[second, u, v], ..] where the chalk waits, wipe: {"width", "path": [[second, u, v], ..]}
+
+struct ChalkItem { lines: ChalkLines, look: ChalkLook, size: f64, from: f64, to: f64, pen: bool, keep: bool, fall: f64, dust: bool }
+
+/// One shot of a script.
+pub struct ChalkShot { pub name: str, items: Vec<ChalkItem>, views: Vec<[f64; 4]>, stick: Option<ChalkStick>, until: f64, rest: Vec<[f64; 3]>, puffs: Vec<[f64; 5]>, wipe: ChalkLines, wiped: ChalkWipe, clean: f64 }
+pub struct ChalkScript { pub shots: Vec<ChalkShot> }
+
+pub fn ChalkScript.load(path: str) -> ChalkScript needs { std.sys.Fs } fails { blotion.Refused } {
+    let s = std.sys.Fs.read_text(path) catch { _ => fail blotion.Refused { why: "cannot read script $path" } }
+    ChalkScript.parse(s)?
+}
+
+fn chalk_parts(o: blotion.Options, k: str) -> Vec<blotion.Options> {
+    let r: Vec<blotion.Options> = []
+    if o.v.get_view(k) is .Some(x) { for i in 0..x.len() { if x.at_view(i) is .Some(q) { r.push(blotion.Options { v: q.to_owned() }) } } }
+    r
+}
+fn chalk_numbers(o: blotion.Options) -> Vec<f64> {
+    let r: Vec<f64> = []
+    for i in 0..o.v.len() { if o.v.at_view(i) is .Some(q) { r.push(std.num.parse_f64(q.encode()) catch { _ => 0.0 }) } }
+    r
+}
+fn chalk_list(o: blotion.Options, k: str) -> Vec<f64> { if o.v.get_view(k) is .Some(x) { chalk_numbers(blotion.Options { v: x.to_owned() }) } else { [] } }
+
+pub fn ChalkScript.parse(s: str) -> ChalkScript fails { blotion.Refused } {
+    let o = blotion.Options.parse(s)?
+    let hand = ChalkHand.school()
+    let r = ChalkScript { shots: [] }
+    let seed: u64 = 1
+    for q in chalk_parts(o, "shots") {
+        let shot = ChalkShot { name: q.text("name", ""), items: [], views: [], stick: .None, until: 1.0e18, rest: [], puffs: [], wipe: ChalkLines.new(0.3, 5), wiped: ChalkWipe { width: 0.15 }, clean: 1.0e18 }
+        for v in chalk_parts(q, "view") { let n = chalk_numbers(v); if n.len() == 4 { shot.views.push([n[0], n[1], n[2], n[3]]) } }
+        for v in chalk_parts(q, "rest") { let n = chalk_numbers(v); if n.len() == 3 { shot.rest.push([n[0], n[1], n[2]]) } }
+        for v in chalk_parts(q, "puff") { let n = chalk_numbers(v); if n.len() == 5 { shot.puffs.push([n[0], n[1], n[2], n[3], n[4]]) } }
+        if q.v.get_view("stick") is .Some(x) { let k = blotion.Options { v: x.to_owned() }; shot.stick = .Some(ChalkStick { thick: k.num("thick", 0.013), long: k.num("long", 0.08) }); shot.until = k.num("until", 1.0e18) }
+        if q.v.get_view("wipe") is .Some(x) {
+            let k = blotion.Options { v: x.to_owned() }
+            shot.wiped = ChalkWipe { width: k.num("width", 0.15), left: k.num("left", 0.07), smear: k.num("smear", 0.3) }
+            for p in chalk_parts(k, "path") {
+                let n = chalk_numbers(p)
+                if n.len() != 3 { continue }
+                if shot.wipe.at.len() == 0 { shot.wipe.down(n[1], n[2]); shot.clean = n[0] } else { shot.wipe.to(n[1], n[2]) }
+                let last = shot.wipe.at.len() - 1
+                shot.wipe.at[last].t = n[0]
+            }
+        }
+        for i in chalk_parts(q, "items") { shot.items.push(chalk_item(i, hand, seed)); seed += 1 }
+        // What falls first is drawn first, so that dust never pulls down what's written later.
+        shot.items.sort_by { a, b => a.fall.cmp(b.fall) }
+        r.shots.push(move shot)
+    }
+    if r.shots.len() == 0 { fail blotion.Refused { why: "this script has no shots" } }
+    r
+}
+
+fn chalk_item(o: blotion.Options, hand: ChalkHand, seed: u64) -> ChalkItem {
+    let size = o.num("size", 0.1)
+    let (u, v) = (o.num("u", 0.0), o.num("v", 0.0))
+    let l = ChalkLines.new(size, seed)
+    if o.has("text") {
+        let s = o.text("text", "")
+        let wide = o.num("wide", 0.0)
+        let _ = if wide > 0.0 { l.text(hand.fit(s, size, wide), s, u, v, size) } else { l.text(hand, s, u, v, size) }
+    }
+    if o.has("tally") { let _ = l.tally(o.num("tally", 0.0).to_u64(), u, v, size, o.num("five", size * 0.92)) }
+    if o.has("path") {
+        let p = ChalkLines.new(size, seed)
+        p.path(blotion.Path.parse(o.text("path", "")))
+        let d = chalk_list(o, "dash")
+        let at = l.seconds()
+        if d.len() == 2 && d[0] > 0.0 && d[1] > 0.0 { l.then(p.dashed(d[0], d[1]), at) } else { l.then(p, at) }
+        let head = o.num("arrow", 0.0)
+        let n = p.at.len()
+        if head > 0.0 && n > 1 {
+            let (a, b) = (p.at[n - 2], p.at[n - 1])
+            let long = std.num.max(std.f64.hypot(b.u - a.u, b.v - a.v), 0.000001)
+            let (x, y) = ((b.u - a.u) / long, (b.v - a.v) / long)
+            l.down(b.u - head * (0.86 * x - 0.5 * y), b.v - head * (0.86 * y + 0.5 * x))
+            l.on_to(b.u, b.v)
+            l.on_to(b.u - head * (0.86 * x + 0.5 * y), b.v - head * (0.86 * y - 0.5 * x))
+        }
+    }
+    let c = chalk_list(o, "circle")
+    if c.len() == 3 { l.circle(c[0], c[1], c[2]) }
+    if o.v.get_view("swirl") is .Some(x) { let k = blotion.Options { v: x.to_owned() }; l.swirl(k.num("u", 0.0), k.num("v", 0.0), k.num("inner", 0.3), k.num("outer", 0.7), k.num("strokes", 90.0).to_u64()) }
+    let beats: Vec<(f64, f64)> = []
+    for b in chalk_parts(o, "beats") { let n = chalk_numbers(b); if n.len() == 2 { beats.push((n[0], n[1])) } }
+    if beats.len() >= 2 { l.paced(beats) }
+    else { let from = o.num("from", 0.0); l.last(std.num.max(0.001, o.num("to", from + l.seconds()) - from)); for p in mut l.at { p.t = p.t + from } }
+    let begin = if l.at.len() > 0 { l.at[0].t } else { 0.0 }
+    let end = l.seconds()
+    ChalkItem {
+        lines: move l, size, from: begin, to: end, pen: o.on("pen", true), keep: o.on("keep", false), fall: o.num("fall", 1.0e18), dust: o.on("dust", true),
+        look: ChalkLook { width: o.num("width", size * 0.043), press: o.num("press", 1.0), opacity: o.num("opacity", 1.0), rough: o.num("rough", 1.0), dust: o.num("haze", 1.0), double: o.num("haze", 1.0), seed },
+    }
+}
+
+/// Arcs that wind around a hole, close together near it and thinner outside: a chalk drawing of a whirl.
+pub fn ChalkLines.swirl(mut l: ChalkLines, u: f64, v: f64, inner: f64, outer: f64, strokes: u64) {
+    for i in 0..strokes {
+        let k = chalk_dice(i, l.seed + 30)
+        let r0 = inner * 1.03 + (outer - inner) * k * k
+        let a0 = chalk_dice(i, l.seed + 31) * 6.283185307
+        let turn = 0.8 + 1.9 * chalk_dice(i, l.seed + 32)
+        let n: u64 = 40
+        for j in 0..n + 1 {
+            let t = j.to_f64() / n.to_f64()
+            let r = r0 + (outer - inner) * 0.26 * t * (0.4 + k)
+            let a = a0 - turn * t
+            let (x, y) = (u + r * std.f64.cos(a), v + r * std.f64.sin(a))
+            if j == 0 { l.down(x, y) } else { l.to(x, y) }
+        }
+    }
+}
+
+/// A shot by its name. `.None` when the script has none.
+pub fn ChalkScript.find(s: ChalkScript, name: str) -> Option<u64> { for i in 0..s.shots.len() { if s.shots[i].name == name { return .Some(i) } }; .None }
+
+/// Where the script says the board is at second `t`, moving smoothly from one place to the next.
+pub fn ChalkShot.view(s: ChalkShot, t: f64) -> ChalkView {
+    let n = s.views.len()
+    if n == 0 { return ChalkView.flat(0.0, 0.0, 457.0, 6.0) }
+    let i: u64 = 0
+    while i + 1 < n && s.views[i + 1][0] <= t { i += 1 }
+    let a = s.views[i]
+    if i + 1 >= n || t <= a[0] { return ChalkView.flat(a[1], a[2], a[3], 1920.0 / a[3] * 1.4) }
+    let b = s.views[i + 1]
+    let k = (t - a[0]) / (b[0] - a[0])
+    // Zoom evenly, and keep what doesn't move on the way in its place.
+    let scale = std.f64.exp(std.f64.ln(a[3]) + (std.f64.ln(b[3]) - std.f64.ln(a[3])) * k)
+    let q = if std.f64.abs(b[3] - a[3]) > 0.001 * a[3] { (scale - a[3]) / (b[3] - a[3]) } else { k }
+    ChalkView.flat(a[1] + (b[1] - a[1]) * q, a[2] + (b[2] - a[2]) * q, scale, 1920.0 / scale * 1.4)
+}
+
+/// Where the chalk is at second `t`, and how many metres it has drawn in this shot. `.None` when the shot has no stick.
+pub fn ChalkShot.pen(s: ChalkShot, t: f64) -> Option<ChalkPen> {
+    if s.stick is .None || t > s.until { return .None }
+    let last: Option<u64> = .None
+    let coming: Option<u64> = .None
+    for i in 0..s.items.len() {
+        let q = s.items[i]
+        if !q.pen || q.lines.at.len() == 0 { continue }
+        if q.from <= t { if last is .Some(j) { if q.from >= s.items[j].from { last = .Some(i) } } else { last = .Some(i) } }
+        else { if coming is .Some(j) { if q.from < s.items[j].from { coming = .Some(i) } } else { coming = .Some(i) } }
+    }
+    let from: Option<(f64, f64, f64)> = .None
+    if last is .Some(i) {
+        if t <= s.items[i].to { return .Some(s.items[i].lines.pen(t)) }
+        let p = s.items[i].lines.pen(s.items[i].to)
+        from = .Some((s.items[i].to, p.u, p.v))
+    }
+    // Between two things it goes to where it waits, if it has such a place, or straight on.
+    for r in s.rest { if r[0] <= t { let after = if from is .Some(f) { f.0 <= r[0] } else { true }; if after { from = chalk_go(from, (r[0], r[1], r[2]), t) } } }
+    if coming is .Some(i) {
+        let p = s.items[i].lines.at[0]
+        let begin = s.items[i].from
+        if from is .Some(f) {
+            let gap = std.num.min(begin - f.0, 0.5)
+            let k = 1.0 - std.num.min(1.0, (begin - t) / std.num.max(gap, 0.001))
+            let e = k * k * (3.0 - 2.0 * k)
+            return .Some(ChalkPen { u: f.1 + (p.u - f.1) * e, v: f.2 + (p.v - f.2) * e, up: s.items[i].size * 0.5 * k * (1.0 - k), du: 0.0, dv: 0.0 })
+        }
+        return .Some(ChalkPen { u: p.u, v: p.v, up: 0.0, du: 0.0, dv: 0.0 })
+    }
+    if from is .Some(f) { .Some(ChalkPen { u: f.1, v: f.2, up: 0.0, du: 0.0, dv: 0.0 }) } else { .None }
+}
+
+/// Part of the way to a waiting place, reached 0.35 seconds after its moment.
+fn chalk_go(from: Option<(f64, f64, f64)>, to: (f64, f64, f64), t: f64) -> Option<(f64, f64, f64)> {
+    let .Some(f) = from else { return .Some(to) }
+    let k = std.num.min(1.0, (t - to.0) / 0.35)
+    let e = k * k * (3.0 - 2.0 * k)
+    .Some((to.0, f.1 + (to.1 - f.1) * e, f.2 + (to.2 - f.2) * e))
+}
+
+/// Draws the shot at second `t` on a clean mask. `white` is the white plate, which says where the sun is for the chalk's shadow.
+/// Show it with `mask.show(mut f, move white)`, or with `show_ink` when there are no plates.
+pub fn ChalkShot.draw(s: ChalkShot, mut m: ChalkMask, c: ChalkView, t: f64, sun: f64) {
+    m.clear()
+    s.draw_over(mut m, c, t, sun)
+}
+
+/// The same over what the mask holds already, such as a `print`. The wiper takes that away too.
+pub fn ChalkShot.draw_over(s: ChalkShot, mut m: ChalkMask, c: ChalkView, t: f64, sun: f64) {
+    let n = s.items.len()
+    let age: f64 = 1.0e18
+    for i in 0..n {
+        let q = s.items[i]
+        // Everything that falls at the same moment falls together.
+        if i > 0 && s.items[i - 1].fall != q.fall && age > 0.0 && age < 1.0e17 { m.fall(chalk_falls(s.items[i - 1]), c, age) }
+        age = t - q.fall
+        if q.from > t || q.keep || age > 2.4 { continue }
+        m.draw(q.lines, q.look, c, t)
+    }
+    if n > 0 && age > 0.0 && age < 2.4 { m.fall(chalk_falls(s.items[n - 1]), c, age) }
+    if t > s.clean { m.wipe(s.wipe, s.wiped, c, t) }
+    for q in s.items { if q.keep && q.from <= t && t < q.fall { m.draw(q.lines, q.look, c, t) } }
+    for q in s.items { if q.dust && q.from <= t && t < q.to + 1.2 && t < q.fall { m.dust_from(q.lines, c, t, q.from, ChalkDust.of(q.size, q.lines.seed)) } }
+    for p in s.puffs { if t >= p[0] { m.burst(c, p[1], p[2], t - p[0], p[3].to_u64(), ChalkDust { life: 0.7, shutter: 0.014, spread: p[4] * 0.8, fall: p[4] * 3.0, size: p[4] * 0.0011, opacity: 0.6, seed: 77 }) } }
+    if s.stick is .Some(k) { if s.pen(t) is .Some(p) { m.stick(c, p, ChalkStick { shadow: 0.88 * sun, ..k }, 0.0) } }
+    if t > s.clean && t < s.wipe.seconds() + 0.05 {
+        let p = s.wipe.pen(t)
+        m.wiper(c, p, ChalkWiper { long: s.wiped.width, wide: s.wiped.width * 0.42, turn: std.f64.atan2(p.dv, p.du) * 180.0 / blotion.PI + 90.0, shadow: 0.2 + 0.6 * sun })
+    }
+}
+fn chalk_falls(q: ChalkItem) -> ChalkFall { ChalkFall { column: q.size * 0.22, fall: q.size * 12.0, spread: 0.35, life: 1.3 } }

@@ -1,0 +1,132 @@
+namespace teaching
+
+// Chalk along a path in space: up a wall, over a sill, across uneven ground. Each piece lies on its own small plane, and the grain follows
+// the line, so it's as sharp at the viewer's feet as it is far away.
+
+/// A point of such a path. `up` points out of the surface, `s` is the distance along the path, and `wide` the width of the line here, in metres.
+@derive(Copy)
+pub struct ChalkRail { pub at: [f64; 3], pub up: [f64; 3], pub s: f64, pub wide: f64 }
+
+fn chalk_less(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+fn chalk_dot(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn chalk_mixed(a: [f64; 3], b: [f64; 3], k: f64) -> [f64; 3] { [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k] }
+
+/// Draws the path from `from` to `to`, metres along it, through a 3x4 camera. `look.width` is times the width of the points.
+pub fn ChalkMask.ribbon(mut m: ChalkMask, path: Vec<ChalkRail>, look: ChalkLook, cam: [f64; 12], from: f64, to: f64) {
+    if path.len() < 2 || look.opacity <= 0.0 { return }
+    let lens = space_cam_of(cam).zoom.to_f64()
+    // Pieces of about the same size on the picture share one pass, and each pass has its own grain.
+    let i: u64 = 0
+    while i + 1 < path.len() {
+        let size: f64 = 0.0
+        let first = i
+        m.box = CHALK_EMPTY
+        while i + 1 < path.len() {
+            let a = path[i]
+            let b = path[i + 1]
+            if b.s <= from || a.s >= to { if size > 0.0 { break }; i += 1; first = i; continue }
+            let here = chalk_dot([cam[8], cam[9], cam[10]], chalk_mixed(a.at, b.at, 0.5)) + cam[11]
+            let zoom = if here > 0.02 { lens / here } else { 0.0 }
+            if size > 0.0 && zoom > 0.0 && (zoom > size * 1.6 || zoom < size / 1.6) { break }
+            if size <= 0.0 && zoom > 0.0 { size = zoom }
+            m.rail(a, b, look, cam, from, to)
+            i += 1
+        }
+        if size > 0.0 { m.ribbon_grain(look, size, path[first].wide * look.width) }
+        if i == first { i += 1 }
+    }
+}
+
+/// One piece of the path, cut up where it's near the viewer.
+fn ChalkMask.rail(mut m: ChalkMask, a: ChalkRail, b: ChalkRail, look: ChalkLook, cam: [f64; 12], from: f64, to: f64) {
+    let d = chalk_less(b.at, a.at)
+    let long = std.f64.sqrt(chalk_dot(d, d))
+    if long < 0.000001 { return }
+    let t: [f64; 3] = [d[0] / long, d[1] / long, d[2] / long]
+    let k = chalk_dot(a.up, t)
+    let n0: [f64; 3] = [a.up[0] - t[0] * k, a.up[1] - t[1] * k, a.up[2] - t[2] * k]
+    let nl = std.num.max(std.f64.sqrt(chalk_dot(n0, n0)), 0.000001)
+    let n: [f64; 3] = [n0[0] / nl, n0[1] / nl, n0[2] / nl]
+    // `down` so that right x ... the way out is `n`.
+    let side: [f64; 3] = [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]]
+    let c = ChalkView.wall(cam, a.at, t, side)
+    let q0 = std.num.max(0.0, (from - a.s) / (b.s - a.s))
+    let q1 = std.num.min(1.0, (to - a.s) / (b.s - a.s))
+    if q1 <= q0 { return }
+    let near = std.num.max(std.num.min(c.depth(0.0, 0.0), c.depth(long, 0.0)), 0.02)
+    let cuts = std.num.max(1, std.num.min(48, std.f64.ceil(long * (q1 - q0) / (near * 0.12)).to_u64()))
+    for j in 0..cuts {
+        let p0 = q0 + (q1 - q0) * j.to_f64() / cuts.to_f64()
+        let p1 = q0 + (q1 - q0) * (j + 1).to_f64() / cuts.to_f64()
+        let half = (a.wide + (b.wide - a.wide) * (p0 + p1) * 0.5) * look.width * 0.5
+        // Seen flat from far away, a line across the picture is thinner than a pixel. It's drawn a pixel wide there, and fainter, so it doesn't break up.
+        let g = c.slopes(long * (p0 + p1) * 0.5, 0.0)
+        let across = std.f64.abs(g[0] * g[3] - g[1] * g[2]) / std.num.max(std.f64.hypot(g[0], g[2]), 0.000001)
+        let thick = std.num.max(half, 0.72 / std.num.max(across, 0.000001))
+        let faint = std.num.max(0.62, half / thick)
+        let s = a.s + (b.s - a.s) * p0
+        let w = s / half
+        let wave = chalk_noise(m.tile.view_of(), (w * 0.09).to_f32(), (look.seed % 97).to_f32() + 0.5).to_f64()
+        let slow = chalk_noise(m.tile.view_of(), (w * 0.021).to_f32(), (look.seed % 97).to_f32() + 60.5).to_f64()
+        m.piece(c, ChalkPiece { u0: long * p0, v0: 0.0, u1: long * p1, v1: 0.0, r: thick * (0.97 + 0.12 * wave + 0.08 * slow), s, force: (0.95 + 0.13 * wave + 0.14 * slow) * faint }, if half * c.scale(long * p0, 0.0) > 2.2 { 2.7 } else { 1.7 })
+    }
+}
+
+/// Where chalk stuck. Like `chalk_grain_row`, but the grain lies along the line instead of on a flat board.
+fn ChalkMask.ribbon_grain(mut m: ChalkMask, look: ChalkLook, px: f64, width: f64) {
+    let b = m.box
+    if b.x1 <= b.x0 { return }
+    m.used = m.used.with(b)
+    let half = width / 2.0
+    let cell = if look.grain > 0.0 { look.grain } else { width / 34.0 }
+    let size = (cell * px).to_f32()
+    let wide = std.f32.max((half * px).to_f32(), 0.6)
+    let rough = look.rough.to_f32()
+    let fine = chalk_ease(0.9, 2.6, size)
+    let mid = chalk_ease(0.9, 2.6, size * 2.6)
+    let big = chalk_ease(0.9, 2.6, size * 9.0)
+    let lost = rough * (0.18 * (1.0 - fine) + 0.17 * (1.0 - mid) + 0.08 * (1.0 - big))
+    let soft = std.f32.sqrt(0.036 + (0.30 + 1.6 * chalk_ease(6.0, 26.0, wide)) / (wide * wide) + lost * lost * 0.35)
+    let gain = 0.5 / soft
+    let press = look.press.to_f32()
+    let per = (half / cell).to_f32()
+    let light = look.opacity.to_f32()
+    let dust = look.dust.to_f32()
+    let ghost = half * px > 2.2 && dust > 0.0
+    let t = m.tile.view_of()[0..65536]
+    for y in b.y0..b.y1 {
+        for x in b.x0..b.x1 {
+            let i = y * m.w + x
+            let n = m.near[i]
+            if n <= CHALK_FAR { continue }
+            m.near[i] = CHALK_FAR
+            let s = m.side[i]
+            let along = m.along[i]
+            let gu = along * per
+            let gv = s * per * 0.6
+            let f = if fine > 0.0 { chalk_noise(t, gu * 1.13, gv * 1.13) * fine } else { 0.0 }
+            let d = if mid > 0.0 { chalk_noise(t, gu * 0.41 + 31.7, gv * 0.45 + 9.2) * mid } else { 0.0 }
+            let r = if big > 0.0 { (chalk_noise(t, along * 0.11 + 7.0, s * 3.4 + 77.0) * 0.6 + chalk_noise(t, along * 0.30 + 57.0, s * 9.0 + 17.0) * 0.4) * big } else { 0.0 }
+            let p = chalk_noise(t, gu * 0.06 + 91.0, gv * 0.07 + 3.0)
+            let firm = m.force[i] * press
+            let e = n + rough * (0.17 * f + 0.20 * d) + 0.20 * r + 0.06 * p - 0.05 + (firm - 1.0) * 0.5
+            let bare = chalk_unit((0.0 - 0.30 * f - 0.50 * d - 1.35 * r - 0.35 * p) * 1.1 - 0.16 + (1.0 - firm) * 0.9) * rough
+            let c = chalk_unit(0.5 + e * gain) * (1.0 - 0.40 * chalk_unit(bare)) * (0.95 + 0.05 * f)
+            if ghost && n < 0.35 {
+                let veil = chalk_unit(1.0 - (0.4 - n) / 2.1)
+                let speck = chalk_unit((f + d * 0.8 + p * 0.5) * 1.4 - 0.55)
+                let haze = dust * veil * veil * (0.055 + 0.35 * speck)
+                if haze > c { c = haze }
+            }
+            if c <= 0.0 { continue }
+            c = c * light
+            m.a[i] = m.a[i] + c * (1.0 - m.a[i])
+            m.b[i] = m.b[i] + c * (1.0 - m.b[i])
+        }
+    }
+}
+
+/// Keeps the chalk only where `m` is white, a byte a pixel: for grass, hands or anything else that stands in front.
+pub fn ChalkMask.keep(mut m: ChalkMask, k: [u8]) requires k.len >= m.w * m.h {
+    for i in 0..m.w * m.h { let e = k[i].to_f32() * 0.003921569; m.a[i] = m.a[i] * e; m.b[i] = m.b[i] * e }
+}

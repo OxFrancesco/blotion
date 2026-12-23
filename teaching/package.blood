@@ -1,0 +1,7 @@
+/// `teaching`: explainers from code. A stage with a script, maths typesetting, graphs, chalk, 3D lines and sound, drawn with Blotion.
+Package {
+    name: "teaching"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+    // Only so the tests can set real type through Blotion.
+    ffi: Ffi { symbols: ["blot_*"] }
+}

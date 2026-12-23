@@ -1,0 +1,33 @@
+namespace teachsound
+
+// A lesson of twelve seconds. Words are written, a line is drawn, and the line gets an answer.
+
+fn lesson() -> teaching.SoundTape {
+    let chalk = teaching.SoundTape.new(12.0)
+    chalk.chalk(teaching.sound_handwriting("A line", 0.6, 2.8, 0.6, 0.3, 0.2, 7), teaching.SoundChalk { squeak: 0.2 }, 0.8, 7)
+    chalk.chalk([teaching.sound_stroke(3.6, 5.4, 0.6, 0.8, 3.4, 0.8)], teaching.SoundChalk { wide: 0.5 }, 0.8, 8)
+    let music = teaching.SoundTape.new(12.0)
+    let keys: [(f64, f64); 4] = [(5.6, 65.0), (6.1, 67.0), (6.6, 72.0), (7.8, 69.0)]
+    for k in keys { music.piano(teaching.SoundNote { at: k.0, key: k.1, long: 3.0, loud: 0.5 }) }
+    let low: [f64; 3] = [41.0, 53.0, 60.0]
+    for k in low { music.strings(teaching.SoundNote { at: 5.4, key: k, long: 4.5, loud: 0.5 }, teaching.SoundBow {}) }
+    // The chalk stands in a classroom, the music in a hall.
+    let mix = teaching.SoundTape.new(12.0)
+    mix.add(chalk, 0.0, 1.0)
+    mix.add(chalk.reverb(teaching.SoundRoom { seconds: 0.6, size: 0.25, dull: 3500.0, before: 0.006 }), 0.0, 0.35)
+    mix.add(music, 0.0, 0.8)
+    mix.add(music.reverb(teaching.SoundRoom {}), 0.0, 0.4)
+    mix.room(0.0, 12.0, 0.03, 1)
+    let _ = mix.master(-18.0, -1.0)
+    mix
+}
+
+fn run() needs { std.sys.Host } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { std.sys.Stdio.eprintln("usage: teachsound OUT.wav"); return }
+    std.sys.Fs.write(args[0], lesson().wav(24))?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()?; 0 } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot write the file"); 1 } }
+}

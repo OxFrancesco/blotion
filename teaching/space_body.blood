@@ -1,0 +1,258 @@
+namespace teaching
+
+// Solid things made of dust: thousands of grains on the surface of a shape, each with the way it faces. Near grains hide the ones behind,
+// edges shine like the outline of a drawing, and a skeleton of bones can carry them. The file format is at `SpaceBody.load`.
+
+/// One grain. `kind` is 0 for a hard surface, 1 for a soft shell that only glows at its edge, 2 for a flat drawing.
+@derive(Copy)
+pub struct SpaceGrain { pub p: P3, pub n: P3, pub area: f32, pub light: f32, pub w: f32, pub a: u32, pub b: u32, pub kind: u32 }
+
+/// Grains, and where each bone is in each frame: twelve numbers, row by row, that take a grain from its built place.
+pub struct SpaceBody { pub grains: Vec<SpaceGrain>, pub bones: u64, pub frames: u64, pub from: u64, moves: Vec<f32> }
+
+fn space_i16(b: [u8], at: u64) -> f32 {
+    let v = b[at].to_i32() + b[at + 1].to_i32() * 256
+    (if v > 32767 { v - 65536 } else { v }).to_f32()
+}
+
+/// Reads a dust file, little endian: "DUST", then grains, bones, frames and the first frame as u32. Each grain is twelve i16: place in 1/16000 m,
+/// direction times 32000, the distance to its neighbours in micrometres, light times 8000, two bones, the first one's share times 32000, kind.
+/// Then twelve f32 for every bone of every frame.
+pub fn SpaceBody.load(path: str) -> SpaceBody needs { std.sys.Fs } fails { blotion.Refused } {
+    let d = std.sys.Fs.read(path) catch { _ => fail blotion.Refused { why: "cannot read dust $path" } }
+    let b = d.view_of()
+    if b.len < 20 || b[0] != 68 || b[1] != 85 { fail blotion.Refused { why: "$path is not a dust file" } }
+    let n = std.bytes.load_u32_le(b, 4).to_u64()
+    let bones = std.bytes.load_u32_le(b, 8).to_u64()
+    let frames = std.bytes.load_u32_le(b, 12).to_u64()
+    let from = std.bytes.load_u32_le(b, 16).to_u64()
+    if b.len != 20 + n * 24 + bones * frames * 48 { fail blotion.Refused { why: "$path is cut short" } }
+    let g: Vec<SpaceGrain> = Vec.with_capacity<SpaceGrain>(n)
+    for i in 0..n {
+        let q = 20 + i * 24
+        let gap = space_i16(b, q + 12) * 0.000001
+        g.push(SpaceGrain { p: p3(space_i16(b, q) / 16000.0, space_i16(b, q + 2) / 16000.0, space_i16(b, q + 4) / 16000.0), n: p3(space_i16(b, q + 6) / 32000.0, space_i16(b, q + 8) / 32000.0, space_i16(b, q + 10) / 32000.0)
+            area: gap * gap, light: space_i16(b, q + 14) / 8000.0, a: space_i16(b, q + 16).to_u32(), b: space_i16(b, q + 18).to_u32(), w: space_i16(b, q + 20) / 32000.0, kind: space_i16(b, q + 22).to_u32() })
+    }
+    let m: Vec<f32> = Vec.with_capacity<f32>(bones * frames * 12)
+    for i in 0..bones * frames * 12 { m.push(std.f32.from_bits(std.bytes.load_u32_le(b, 20 + n * 24 + i * 4))) }
+    SpaceBody { grains: move g, bones, frames, from, moves: move m }
+}
+
+/// Where all bones are at frame `n` of the film. It can lie between two frames, for a grain's streak.
+pub fn SpaceBody.pose_at(b: SpaceBody, n: f64) -> Vec<SpacePose> {
+    let o: Vec<SpacePose> = []
+    if b.frames == 0 { return o }
+    let x = std.num.max(0.0, std.num.min(n - b.from.to_f64(), (b.frames - 1).to_f64()))
+    let i = x.to_u64()
+    let j = std.num.min(i + 1, b.frames - 1)
+    let k = (x - i.to_f64()).to_f32()
+    for q in 0..b.bones {
+        let m: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for r in 0..12u64 { let u = b.moves[(i * b.bones + q) * 12 + r]; m[r] = u + (b.moves[(j * b.bones + q) * 12 + r] - u) * k }
+        o.push(SpacePose { m })
+    }
+    o
+}
+
+@inline
+fn SpacePose.turned(p: SpacePose, q: P3) -> P3 { let m = p.m; P3 { x: m[0] * q.x + m[1] * q.y + m[2] * q.z, y: m[4] * q.x + m[5] * q.y + m[6] * q.z, z: m[8] * q.x + m[9] * q.y + m[10] * q.z } }
+
+/// Where the camera stands.
+pub fn SpaceCam.eye(c: SpaceCam) -> P3 {
+    let m = c.m
+    let a = p3(m[0], m[1], m[2])
+    let b = p3(m[4], m[5], m[6])
+    let d = p3(m[8], m[9], m[10])
+    let bd = b.cross(d)
+    let da = d.cross(a)
+    let ab = a.cross(b)
+    let k = -1.0 / a.dot(bd)
+    p3((m[3] * bd.x + m[7] * da.x + m[11] * ab.x) * k, (m[3] * bd.y + m[7] * da.y + m[11] * ab.y) * k, (m[3] * bd.z + m[7] * da.z + m[11] * ab.z) * k)
+}
+
+/// How a body is lit and drawn.
+@derive(Copy)
+pub struct SpaceBodyLook {
+    /// Turns, moves and sizes the whole body. `size` is the pose's scale.
+    pub pose: SpacePose
+    pub size: f32 = 1.0
+    /// All of its light, and that of hard faces, of shining edges, of the soft shell and of flat drawings.
+    pub light: f32 = 1.0
+    pub face: f32 = 0.16
+    pub edge: f32 = 0.9
+    pub shell: f32 = 0.5
+    pub flat: f32 = 1.0
+    /// The way to the cool light, and how strong it is.
+    pub moon: P3
+    pub shine: f32 = 0.55
+    /// The way to a warm light, such as a fire. It goes to the second sheet.
+    pub fire: P3
+    pub warm: f32 = 0.0
+    /// How far behind the nearest surface a grain is still seen, in metres, and the light of hidden ones.
+    pub deep: f32 = 0.012
+    pub hidden: f32 = 0.05
+    /// From 0 to 1, how much the grains differ from each other.
+    pub grit: f32 = 0.6
+}
+
+/// Draws a body as `cam` sees it: `bones` comes from `pose_at`, or is empty. `f(i, place)` says for each grain where it is now, where its streak
+/// begins, and times what its light is. Give back (place, place, 1) for a body in one piece.
+@overflow(wrap)
+@inline(always)
+pub fn SpaceSheet.body(mut s: SpaceSheet, mut warm: SpaceSheet, cam: SpaceCam, b: SpaceBody, bones: Vec<SpacePose>, k: SpaceBodyLook, f: (u64, P3) -> (P3, P3, f32)) requires warm.w == s.w && warm.h == s.h {
+    let n = b.grains.len()
+    let eye = cam.eye()
+    let moon = k.moon.unit()
+    let fire = k.fire.unit()
+    let cell = std.num.max(s.h / 360, 1)
+    let gw = s.w / cell + 2
+    let gh = s.h / cell + 2
+    let near: Vec<f32> = Vec.filled<f32>(gw * gh, 1000000000.0)
+    let at: Vec<P3> = Vec.with_capacity<P3>(n)
+    let was: Vec<P3> = Vec.with_capacity<P3>(n)
+    let lit: Vec<(f32, f32)> = Vec.with_capacity<(f32, f32)>(n)
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let area = k.size * k.size * cam.zoom * cam.zoom
+    for i in 0..n {
+        let g = b.grains[i]
+        let p = g.p
+        let d = g.n
+        if bones.len() > 0 {
+            let u = bones[g.a.to_u64()]
+            if g.w < 0.999 {
+                let v = bones[g.b.to_u64()]
+                p = v.at(p).toward(u.at(p), g.w)
+                d = v.turned(d).toward(u.turned(d), g.w)
+            } else { p = u.at(p); d = u.turned(d) }
+        }
+        p = k.pose.at(p)
+        d = k.pose.turned(d)
+        let (now, before, more) = f(i, p)
+        let c = cam.at(now)
+        if c.z < 0.03 || more <= 0.0 { at.push(p3(0.0, 0.0, -1.0)); was.push(p3(0.0, 0.0, -1.0)); lit.push((0.0, 0.0)); continue }
+        let ip = 1.0 / c.z
+        let x = c.x * ip
+        let y = c.y * ip
+        if !(x > -40.0 && y > -40.0 && x < w + 40.0 && y < h + 40.0) { at.push(p3(0.0, 0.0, -1.0)); was.push(p3(0.0, 0.0, -1.0)); lit.push((0.0, 0.0)); continue }
+        let q = cam.at(before)
+        let iq = if q.z > 0.03 { 1.0 / q.z } else { ip }
+        at.push(p3(x, y, c.z))
+        was.push(if q.z > 0.03 { p3(q.x * iq, q.y * iq, q.z) } else { p3(x, y, c.z) })
+        let v = eye.sub(now)
+        let facing = d.dot(v) / std.f32.max(v.len() * d.len(), 0.000001)
+        // Rounding can take `facing` just past 1, and the root of a number below 0 would spoil the whole picture.
+        let rim = std.f32.max(1.0 - std.f32.abs(facing), 0.0)
+        let front = if facing > 0.0 { facing } else { 0.0 }
+        let cool = k.flat
+        let hot = k.flat * k.warm * 0.35
+        if g.kind == 0 {
+            if facing < -0.1 { at[i] = p3(0.0, 0.0, -1.0); lit.push((0.0, 0.0)); continue }
+            let dl = std.f32.max(d.len(), 0.000001)
+            let a = std.f32.max(d.dot(moon) / dl, 0.0)
+            let e = std.f32.max(d.dot(fire) / dl, 0.0)
+            let edge = rim * rim * std.f32.sqrt(rim)
+            cool = k.face + k.shine * a * front + k.edge * edge
+            hot = k.warm * e * (0.25 + 0.75 * edge + 0.5 * front)
+        } else if g.kind == 1 {
+            let dl = std.f32.max(d.len(), 0.000001)
+            cool = k.shell * (0.09 + rim * rim * rim)
+            hot = k.warm * std.f32.max(d.dot(fire) / dl, 0.0) * rim * rim * 0.7
+        }
+        // Hard grains hide what's behind them, but only while they're part of the body.
+        if g.kind == 0 && more > 0.5 {
+            let cx = (std.f32.max(x, 0.0) / cell.to_f32()).to_u64()
+            let cy = (std.f32.max(y, 0.0) / cell.to_f32()).to_u64()
+            if cx < gw && cy < gh { let j = cy * gw + cx; if c.z < near[j] { near[j] = c.z } }
+        }
+        // A grain has the light of the surface around it, so a body is as bright from near as from far.
+        let l = g.light * more * k.light * g.area * area * ip * ip * (1.0 - k.grit + 2.0 * k.grit * space_random(i, 23))
+        lit.push((cool * l, hot * l))
+    }
+    for i in 0..n {
+        let p = at[i]
+        if p.z < 0.0 { continue }
+        let (l, e) = lit[i]
+        if l + e < 0.0005 { continue }
+        let cx = (std.f32.max(p.x, 0.0) / cell.to_f32()).to_u64()
+        let cy = (std.f32.max(p.y, 0.0) / cell.to_f32()).to_u64()
+        let kind = b.grains[i].kind
+        let dim: f32 = 1.0
+        if cx < gw && cy < gh && p.z > near[cy * gw + cx] + k.deep { dim = if kind == 0 { k.hidden } else { 0.5 } }
+        let q = was[i]
+        s.speck(p.x, p.y, q.x, q.y, l * dim)
+        if e > 0.0005 { warm.speck(p.x, p.y, q.x, q.y, e * dim) }
+    }
+}
+
+/// A dot over four pixels, or a streak, with `l` pixels' worth of light in all.
+@overflow(wrap)
+@inline
+fn SpaceSheet.speck(mut s: SpaceSheet, x0: f32, y0: f32, x1: f32, y1: f32, l: f32) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let far = std.f32.abs(dx) + std.f32.abs(dy)
+    if far > 1.5 {
+        let long = std.f32.sqrt(dx * dx + dy * dy)
+        let a = l / (long + 1.0) * 1.5
+        if a > 0.001 && long < 400.0 { let w = s.w; let h = s.h; space_line(mut s.px.items.slice_mut(0, w * h), s.grain.view_of(), w, h, x0, y0, x1, y1, 1.0, 0.7, a, a * 0.4, 0.0) }
+        return
+    }
+    // Bright grains are larger, not only brighter.
+    if l > 1.6 { s.spot(x0, y0, std.f32.sqrt(l * 0.9) + 0.4, 1.0); return }
+    let fx = x0 - 0.5
+    let fy = y0 - 0.5
+    if !(fx >= 0.0 && fy >= 0.0 && fx < (s.w - 1).to_f32() && fy < (s.h - 1).to_f32()) { return }
+    let ix = fx.to_u64()
+    let iy = fy.to_u64()
+    let ax = fx - ix.to_f32()
+    let ay = fy - iy.to_f32()
+    let at = iy * s.w + ix
+    s.px[at] = s.px[at] + l * (1.0 - ax) * (1.0 - ay)
+    s.px[at + 1] = s.px[at + 1] + l * ax * (1.0 - ay)
+    s.px[at + s.w] = s.px[at + s.w] + l * (1.0 - ax) * ay
+    s.px[at + s.w + 1] = s.px[at + s.w + 1] + l * ax * ay
+}
+
+/// Keeps the light only where `m` is white: a byte a pixel, for things that stand in front.
+@overflow(wrap)
+pub fn SpaceSheet.keep(mut s: SpaceSheet, m: [u8]) requires m.len >= s.px.len() {
+    for i in 0..s.px.len() { s.px[i] = s.px[i] * m[i].to_f32() * 0.003921569 }
+}
+
+/// Lays the light on as paint or powder of one colour, lit like the surface it lies on: `white` is the same view with every surface as white as
+/// thick chalk. `rgb` is the powder's colour.
+@overflow(wrap)
+pub fn SpaceSheet.lay_lit(s: SpaceSheet, mut f: blotion.Frame, white: blotion.Frame, rgb: u32, opacity: f32) requires s.w == f.w && s.h == f.h && white.w == f.w && white.h == f.h {
+    if f.plan { return }
+    let c = blotion.ink(rgb)
+    let n = s.w * s.h
+    let ky = (c.y.to_f32() - 16.0) / 219.0
+    let ku = c.u.to_f32() - 128.0
+    let kv = c.v.to_f32() - 128.0
+    for i in 0..n {
+        let x = s.px[i]
+        if x <= 0.002 { continue }
+        let a = space_solid(x) * opacity
+        let lit = 16.0 + (white.px[i].to_f32() - 16.0) * ky
+        let v = f.px[i].to_f32()
+        f.px[i] = (v + (lit - v) * a + 0.5).to_u8()
+    }
+    let half = s.w / 2
+    for y in 0..s.h / 2 {
+        for x in 0..half {
+            let q = y * 2 * s.w + x * 2
+            let e = (s.px[q] + s.px[q + 1] + s.px[q + s.w] + s.px[q + s.w + 1]) * 0.25
+            if e <= 0.002 { continue }
+            let a = space_solid(e) * opacity
+            let l = (white.px[q].to_f32() - 16.0) / 219.0
+            for p in 0..2u64 {
+                let at = n + p * n / 4 + y * half + x
+                let v = f.px[at].to_f32()
+                let to = 128.0 + (white.px[at].to_f32() - 128.0) * 0.4 + (if p == 0 { ku } else { kv }) * l
+                f.px[at] = (v + (to - v) * a + 0.5).to_u8()
+            }
+        }
+    }
+}
