@@ -1,7 +1,8 @@
 namespace blotion
 
 // Effects that move pixels, blur them, bend the picture into a shape or break it up. This file moves them, and hands the
-// rest on to `fx_blur`, `fx_lens`, `fx_edge`, `fx_wipe`, `fx_solid`, `fx_rough` and `fx_weather`.
+// rest on to `fx_blur`, `fx_lens`, `fx_edge`, `fx_wipe`, `fx_solid`, `fx_rough`,
+// `fx_weather` and `fx_shatter`.
 // Remotion's shaders count upwards from the bottom, which shows in which way some of these turn. That's copied here.
 
 /// Fills every pixel from somewhere else: `how` gets the middle of a pixel and says where to look, both in pixels from the
@@ -176,23 +177,25 @@ pub fn Sheet.pattern(mut s: Sheet, o: Pattern) {
     let ph = th + o.gapY.to_f32()
     let ox = (o.origin[0] + o.offsetU).to_f32() * w
     let oy = (o.origin[1] + o.offsetV).to_f32() * h
-    let turns: u64 = if o.rowOffset != 0.0 && o.columnOffset != 0.0 { 3 } else { 1 }
     let (ro, re, co, ce) = (o.rowOffset.to_f32(), o.rowOffsetEvery.to_f32(), o.columnOffset.to_f32(), o.columnOffsetEvery.to_f32())
+    // Columns that slide can bring a tile in from rows away. Look at every row that could reach.
+    let most = std.f32.abs(co) * (if ce > 0.0 { ce } else { std.f32.ceil((std.num.max(w, h) * 2.0 + std.f32.abs(ro) * h / ph) / pw) + 1.0 })
+    let reach = if co == 0.0 { 0i64 } else { std.f32.ceil(most / ph).to_i64() + 1 }
     s.pull { x, y => {
         let dx = x - ox
         let dy = y - oy
-        // Rows move columns and columns move rows, so settle them in turns.
-        let gx = dx
-        let gy = dy
-        for _ in 0..turns {
+        let base = std.f32.floor(dy / ph)
+        let found = (-9.0f32, -9.0f32)
+        for i in 0..2 * reach + 1 {
+            let row = base + (i - reach).to_f32()
+            let gx = dx - ro * (if re > 0.0 { modulo(row, re) } else { row })
             let col = std.f32.floor(gx / pw)
-            gy = dy - co * (if ce > 0.0 { modulo(col, ce) } else { col })
-            let row = std.f32.floor(gy / ph)
-            gx = dx - ro * (if re > 0.0 { modulo(row, re) } else { row })
+            let gy = dy - row * ph - co * (if ce > 0.0 { modulo(col, ce) } else { col })
+            let lx = gx - col * pw
+            // Where two tiles meet in one place, the one from the row above shows.
+            if gy >= 0.0 && gy < th && lx < tw && (o.wrap || (col >= 0.0 && row >= 0.0)) { found = (left + lx / k, top + gy / k); break }
         }
-        let lx = modulo(gx, pw)
-        let ly = modulo(gy, ph)
-        if lx >= tw || ly >= th || (!o.wrap && (gx < 0.0 || gy < 0.0)) { (-9.0f32, -9.0f32) } else { (left + lx / k, top + ly / k) }
+        found
     } }
 }
 
@@ -308,6 +311,6 @@ fn Sheet.shape_effect(mut s: Sheet, name: str, o: Options) -> bool {
     else if name == "uv-translate" { s.uv_translate(UvTranslate { u: o.num("u", 0.0), v: o.num("v", 0.0) }) }
     else if name == "xy-translate" { s.xy_translate(XyTranslate { x: o.num("x", 0.0), y: o.num("y", 0.0) }) }
     else if name == "wave" { let d = Wave {}; s.wave(Wave { phase: o.num("phase", d.phase), direction: o.text("direction", d.direction), amplitude: o.num("amplitude", d.amplitude), wavelength: o.num("wavelength", d.wavelength) }) }
-    else { return s.blur_effect(name, o) || s.edge_effect(name, o) || s.wipe_effect(name, o) || s.solid_effect(name, o) }
+    else { return s.blur_effect(name, o) || s.edge_effect(name, o) || s.wipe_effect(name, o) || s.solid_effect(name, o) || s.rough_effect(name, o) || s.weather_effect(name, o) }
     true
 }
