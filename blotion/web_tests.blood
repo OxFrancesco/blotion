@@ -1,0 +1,80 @@
+namespace blotion
+
+// The parts of the page engine that numbers can check. `bench/match` compares whole pages with Chrome.
+
+fn page(src: str) -> Tree { let t = Tree.read(src, 640.0, 360.0); t }
+fn laid(src: str) -> Tree needs { Native, std.sys.Fs } {
+    let t = page(src)
+    let w = Web.new()
+    let f = Frame.new(640, 360)
+    t.lay(mut w, mut f, 0, 640.0, 360.0, 640.0, 360.0) catch { _ => {} }
+    t
+}
+
+test "css reads lengths, colours and shorthands" {
+    let k = Units { em: 20.0, rem: 16.0, vw: 640.0, vh: 360.0 }
+    assert css_len("12px", k).px == 12.0
+    assert css_len("1.5em", k).px == 30.0
+    assert css_len("50%", k).of(300.0) == 150.0
+    assert css_len("10vw", k).px == 64.0
+    assert css_len("calc(100% - 20px)", k).of(300.0) == 280.0
+    let f = css_four("1px 2px 3px", k)
+    assert f[0].px == 1.0 && f[1].px == 2.0 && f[2].px == 3.0 && f[3].px == 2.0
+    assert css_name("backgroundColor") == "background-color"
+    assert css_split("a, rgba(1,2,3), b", ',').len() == 3
+}
+
+test "markup keeps attributes, entities and nesting" {
+    let t = page("<div class='a'><b title=\"x > y\">1 &lt; 2</b><br/>end</div>")
+    assert t.nodes[1].tag == "div" && t.nodes[1].attr("class") == "a"
+    assert t.nodes[2].tag == "b" && t.nodes[2].attr("title") == "x > y"
+    assert t.nodes[3].text == "1 < 2"
+    assert t.nodes[4].tag == "br" && t.nodes[4].up == 1
+    assert html_text("a < b & c") == "a &lt; b &amp; c"
+}
+
+test "flex shares out the room" {
+    provide { Native } {
+        let t = laid("<div style='display:flex;gap:10px;width:310px;height:50px'><div style='width:100px'></div><div style='flex:1'></div><div style='flex:3'></div></div>")
+        assert t.nodes[2].w == 100.0 && t.nodes[2].x == 0.0
+        assert std.f64.abs(t.nodes[3].w - 47.5) < 0.001 && t.nodes[3].x == 110.0
+        assert std.f64.abs(t.nodes[4].w - 142.5) < 0.001
+        assert t.nodes[4].h == 50.0
+    }
+}
+
+test "margins join, and absolute boxes find their edges" {
+    provide { Native } {
+        let t = laid("<div style='margin:20px 0;height:10px'></div><div style='margin:30px 0;height:10px'></div><div style='position:absolute;right:10px;bottom:20px;width:100px;height:40px'></div>")
+        assert t.nodes[1].y == 20.0
+        assert t.nodes[2].y == 60.0
+        assert t.nodes[3].x == 530.0 && t.nodes[3].y == 300.0
+    }
+}
+
+test "grids place their cells" {
+    provide { Native } {
+        let t = laid("<div style='display:grid;grid-template-columns:100px 1fr 2fr;gap:10px;width:420px'><div style='height:20px'></div><div></div><div></div><div style='height:5px'></div></div>")
+        assert t.nodes[3].x == 110.0 && t.nodes[3].w == 100.0
+        assert t.nodes[4].x == 220.0 && t.nodes[4].w == 200.0
+        assert t.nodes[5].y == 30.0
+    }
+}
+
+test "gradients settle their stops" {
+    let c = Px { a: 1.0 }
+    let (s, a, z) = settle([Mark2 { c, at: .None }, Mark2 { c, at: .None }, Mark2 { c, at: .Some(Len { part: 0.8 }) }], 100.0)
+    assert a == 0.0 && z == 0.8 && s[1].at == 0.5
+    assert grade_at(1.25, 0.0, 1.0, true) == 0.25
+}
+
+test "svg transforms and dashes" {
+    let k = Units { em: 16.0, rem: 16.0, vw: 100.0, vh: 100.0 }
+    let (x, y) = svg_turn("translate(10, 20) scale(2)", k).at(5.0, 5.0)
+    assert x == 20.0 && y == 30.0
+    let (u, v) = svg_turn("rotate(90 50 50)", k).at(50.0, 0.0)
+    assert std.f64.abs(u - 100.0) < 0.0001 && std.f64.abs(v - 50.0) < 0.0001
+    let d = Path.parse("M0 0 L100 0").dashes([10.0, 15.0], 0.0)
+    assert std.f64.abs(d.length() - 40.0) < 0.001
+    assert svg_name("strokeWidth") == "stroke-width" && svg_name("viewBox") == "viewBox"
+}

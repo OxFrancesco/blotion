@@ -18,7 +18,7 @@ fn Web.tidy(mut w: Web) {
 /// Names a font file. `weight` of 0 means the file holds a range of weights.
 pub fn Web.font(mut w: Web, family: str, path: str, weight: f64) needs { Native } fails { Refused } {
     let slot = w.type.font(path)?
-    w.fonts.push(Family { name: family.clone(), slot, weight, slant: path.contains("Italic") || path.contains("Oblique"), color: path.contains("Emoji") || path.contains("Color") })
+    w.fonts.push(Family { name: family.clone(), slot, weight, slant: path.contains("Italic") || path.contains("Oblique"), color: Native.in_color(w.type.faces[slot]) != 0 })
 }
 
 /// The font for a style and a character: the first family that has it, in the nearest weight, then any font at all.
@@ -189,7 +189,8 @@ fn Tree.wants(mut t: Tree, mut w: Web, mut f: Frame, i: u64, least: bool) -> f64
     if t.nodes[i].is_media() {
         let (nw, nh) = t.natural(mut w, mut f, i)?
         let high = t.nodes[i].style.outer(t.nodes[i].style.height, -1.0, 0.0)
-        return t.nodes[i].style.clamp_x(if high >= 0.0 && nh > 0.0 { high * nw / nh } else { nw }, -1.0)
+        let fy = t.nodes[i].style.frame_y(0.0)
+        return t.nodes[i].style.clamp_x(if high >= 0.0 && nh > 0.0 { std.num.max(0.0, high - fy) * nw / nh + fr } else { nw + fr }, -1.0)
     }
     let kids = t.nodes[i].kids.clone()
     let show = t.nodes[i].style.show
@@ -274,7 +275,7 @@ fn Tree.lay(mut t: Tree, mut w: Web, mut f: Frame, i: u64, aw: f64, ah: f64, fw:
     t.nodes[i].rows.clear()
     if t.nodes[i].is_media() {
         let (nw, nh) = t.natural(mut w, mut f, i)?
-        if t.nodes[i].style.width.auto && fw < 0.0 && high >= 0.0 && nh > 0.0 { t.nodes[i].w = high * nw / nh }
+        if t.nodes[i].style.width.auto && fw < 0.0 && high >= 0.0 && nh > 0.0 { t.nodes[i].w = std.num.max(0.0, high - fy) * nw / nh + fx }
         t.nodes[i].h = if high >= 0.0 { high } else if nw > 0.0 { t.nodes[i].style.clamp_y((t.nodes[i].w - fx) * nh / nw + fy, ah, aw) } else { 0.0 }
         return
     }

@@ -644,6 +644,9 @@ int32_t blot_font_box(int64_t h, double size, double weight, double *out, size_t
   return 0;
 }
 
+// Whether a font holds coloured pictures rather than outlines.
+int32_t blot_in_color(int64_t h) { FT_Face f = ((Face *)P(h))->face; return FT_HAS_COLOR(f) && !FT_IS_SCALABLE(f); }
+
 // Whether a font can draw a character.
 int32_t blot_covers(int64_t h, uint32_t c) { return FT_Get_Char_Index(((Face *)P(h))->face, c) != 0; }
 
