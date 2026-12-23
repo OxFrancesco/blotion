@@ -1,17 +1,20 @@
 // The same scene as ../mix/main.blood, written the way Remotion's docs suggest.
 import React, {useMemo} from 'react';
-import {AbsoluteFill, Audio, Composition, Easing, OffthreadVideo, continueRender, delayRender, interpolate, registerRoot, spring, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
+import {AbsoluteFill, Composition, Easing, continueRender, delayRender, interpolate, registerRoot, spring, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
 import {TransitionSeries, linearTiming} from '@remotion/transitions';
 import {fade} from '@remotion/transitions/fade';
 import {slide} from '@remotion/transitions/slide';
 import {createTikTokStyleCaptions} from '@remotion/captions';
+import {Audio} from '@remotion/media';
+import {Clip} from './clip';
+import {Credits, Dots, Effects, Footage, Slides} from './duel';
 import captions from '../public/captions.json';
 
 const wait = delayRender('font');
 const font = new FontFace('Bold', `url(${staticFile('bold.ttf')})`);
 font.load().then(() => { document.fonts.add(font); continueRender(wait); });
 
-const Scene = ({clip, title}) => {
+const Scene = ({clip, title, tag}) => {
   const t = useCurrentFrame();
   const {fps} = useVideoConfig();
   const s = 0.9 + 0.1 * spring({frame: t, fps, config: {damping: 14}});
@@ -19,9 +22,9 @@ const Scene = ({clip, title}) => {
   const rise = interpolate(t, [0, 18], [60, 0], {...clamp, easing: Easing.bezier(0.22, 1, 0.36, 1)});
   return (
     <AbsoluteFill style={{backgroundColor: 'black', overflow: 'hidden'}}>
-      <OffthreadVideo muted src={staticFile(clip)} style={{position: 'absolute', left: -90, top: -90, width: 1260, height: 2100, maxWidth: 'none', objectFit: 'cover', filter: 'blur(30px) brightness(0.6)'}} />
+      <Clip tag={tag} src={staticFile(clip)} style={{position: 'absolute', left: -90, top: -90, width: 1260, height: 2100, maxWidth: 'none', objectFit: 'cover', filter: 'blur(30px) brightness(0.6)'}} />
       <div style={{position: 'absolute', left: 60, top: 690, width: 960, height: 540, borderRadius: 36, overflow: 'hidden', transform: `scale(${s})`, boxShadow: '0 24px 60px rgba(0,0,0,0.5)'}}>
-        <OffthreadVideo muted src={staticFile(clip)} style={{width: '100%', height: '100%'}} />
+        <Clip tag={tag} src={staticFile(clip)} style={{width: '100%', height: '100%'}} />
       </div>
       <div style={{position: 'absolute', left: 60, width: 960, top: 500, textAlign: 'center', fontFamily: 'Bold', fontSize: 96, lineHeight: '120px', letterSpacing: -2, color: 'white', opacity: interpolate(t, [0, 18], [0, 1], clamp), transform: `translateY(${rise}px)`}}>{title}</div>
     </AbsoluteFill>
@@ -40,14 +43,14 @@ const Captions = () => {
   );
 };
 
-const Mix = () => (
+const Mix = ({tag}) => (
   <AbsoluteFill style={{backgroundColor: 'black'}}>
     <TransitionSeries>
-      <TransitionSeries.Sequence durationInFrames={210}><Scene clip="a.mp4" title="Colour bars" /></TransitionSeries.Sequence>
+      <TransitionSeries.Sequence durationInFrames={210}><Scene clip="a.mp4" title="Colour bars" tag={tag} /></TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={fade()} timing={linearTiming({durationInFrames: 20})} />
-      <TransitionSeries.Sequence durationInFrames={210}><Scene clip="b.mp4" title="Fractal" /></TransitionSeries.Sequence>
+      <TransitionSeries.Sequence durationInFrames={210}><Scene clip="b.mp4" title="Fractal" tag={tag} /></TransitionSeries.Sequence>
       <TransitionSeries.Transition presentation={slide({direction: 'from-right'})} timing={linearTiming({durationInFrames: 20, easing: Easing.inOut(Easing.cubic)})} />
-      <TransitionSeries.Sequence durationInFrames={220}><Scene clip="c.mp4" title="Life" /></TransitionSeries.Sequence>
+      <TransitionSeries.Sequence durationInFrames={220}><Scene clip="c.mp4" title="Life" tag={tag} /></TransitionSeries.Sequence>
     </TransitionSeries>
     <Captions />
     <Audio src={staticFile('tone.wav')} volume={(f) => interpolate(f, [0, 30, 570, 599], [0, 1, 1, 0], {extrapolateRight: 'clamp'})} />
@@ -114,8 +117,13 @@ const Page = () => {
 
 registerRoot(() => (
   <>
-    <Composition id="mix" component={Mix} width={1080} height={1920} fps={30} durationInFrames={600} />
+    <Composition id="mix" component={Mix} width={1080} height={1920} fps={30} durationInFrames={600} defaultProps={{tag: 'media'}} />
+    <Composition id="footage" component={Footage} width={1920} height={1080} fps={30} durationInFrames={600} defaultProps={{tag: 'media'}} />
+    <Composition id="credits" component={Credits} width={1920} height={1080} fps={30} durationInFrames={600} />
+    <Composition id="dots" component={Dots} width={1920} height={1080} fps={30} durationInFrames={300} />
+    <Composition id="effects" component={Effects} width={1920} height={1080} fps={30} durationInFrames={150} />
+    <Composition id="slides" component={Slides} width={1920} height={1080} fps={30} durationInFrames={1800} />
     <Composition id="page" component={Page} width={1920} height={1080} fps={30} durationInFrames={300} />
-  <Composition id="titles" component={Titles} width={1920} height={1080} fps={60} durationInFrames={360} />
+    <Composition id="titles" component={Titles} width={1920} height={1080} fps={60} durationInFrames={360} />
   </>
 ));

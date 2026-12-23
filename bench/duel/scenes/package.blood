@@ -1,0 +1,6 @@
+/// The scenes of the benchmark that have no program of their own. `duel render OUT.mp4 --comp footage -- CLIPS_DIR`.
+Package {
+    name: "duel"
+    entry: "duel.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}
