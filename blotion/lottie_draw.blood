@@ -199,8 +199,10 @@ fn Lottie.mask_layer(l: Lottie, mut g: Frame, mut p: LotPen, y: LotLayer, c: u64
         let s = p.veil(d, false)
         if grow != 0.0 && q.closed {
             let r = Vec.filled<u8>(n, 0u8)
-            if s is .Some(x) { lot_veil(mut r, g.w, x, 255, 'a') }
+            // Growing adds a line around the outline, and lottie-web leaves that line solid. Shrinking takes one off.
+            if s is .Some(x) { lot_veil(mut r, g.w, x, if grow > 0.0 { solid } else { 255 }, 'a') }
             if p.line(d, Matrix {}, std.f64.abs(grow) * 2.0 * lot_scale(m), .Butt, .Miter, 4.0) is .Some(x) { lot_veil(mut r, g.w, x, 255, if grow > 0.0 { 'a' } else { 's' }) }
+            if grow > 0.0 { solid = 255 }
             s = .Some(Stamp.of(g.w, g.h, move r))
         }
         if s is .Some(x) { lot_veil(mut a, g.w, x, solid, k.mode) } else if k.mode == 'i' { fill(mut a.items.slice_mut(0, n), 0) }
@@ -514,6 +516,8 @@ fn Lottie.words(l: Lottie, mut f: Frame, mut p: LotPen, y: LotLayer, t: f64, m: 
         // Lines are drawn at the letter's own size, so their width isn't scaled with the letters.
         let own = lot_through(g.d, Matrix { a: size, e: size })
         let n = q.m.then(m)
+        // Browsers rest upright letters from a font on whole rows of pixels.
+        if !l.own_letters && lot_square(n) && !(q.edge is .Some(_)) && !p.measure { n.f = std.f64.floor(n.f + 0.5) }
         let d = lot_through(own, n)
         if p.measure { let b = svg.path_bbox(d); if b.valid { p.saw(Place { x: b.min_x, y: b.min_y, w: b.max_x - b.min_x, h: b.max_y - b.min_y }) }; continue }
         let line = q.edge is .Some(_) && q.pen > 0.0

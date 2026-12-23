@@ -31,14 +31,14 @@ const go = async () => {
     const i = at++;
     try {
       await page.goto(`http://127.0.0.1:${server.address().port}/${i}/`);
-      await page.evaluate(async () => {
-        const data = await (await fetch('data.json')).json();
-        window.item = lottie.loadAnimation({container: document.getElementById('a'), renderer: 'svg', loop: false, autoplay: false, animationData: data});
-        item.addEventListener('error', (e) => console.error('lottie-web: ' + (e.nativeError && e.nativeError.stack || e.type)));
-        if (!item.isLoaded) await Promise.race([new Promise((k) => item.addEventListener('DOMLoaded', k)), new Promise((k) => setTimeout(k, 5000))]);
-      });
+      await page.evaluate(async () => { window.data = await (await fetch('data.json')).text(); });
       for (const j of jobs.filter((x) => x.file === files[i])) {
+        // A fresh player for every moment: Chrome doesn't always repaint masks inside masks when one is moved on.
         await page.evaluate(async (f) => {
+          if (window.item) item.destroy();
+          window.item = lottie.loadAnimation({container: document.getElementById('a'), renderer: 'svg', loop: false, autoplay: false, animationData: JSON.parse(data)});
+          item.addEventListener('error', (e) => console.error('lottie-web: ' + (e.nativeError && e.nativeError.stack || e.type)));
+          if (!item.isLoaded) await Promise.race([new Promise((k) => item.addEventListener('DOMLoaded', k)), new Promise((k) => setTimeout(k, 5000))]);
           item.goToAndStop(f, true);
           await Promise.all([...document.querySelectorAll('image')].map((e) => { const m = new Image(); m.src = e.href.baseVal; return m.decode().catch(() => {}); }));
           await new Promise((k) => requestAnimationFrame(() => requestAnimationFrame(k)));

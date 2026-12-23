@@ -2,9 +2,9 @@
 # match.sh [FILE.json...]: draws five moments of each Lottie with lottie-web and with Blotion and scores how alike they are (SSIM), worst first. 1 is identical.
 # Without files it takes the ones beside this script. Pictures land in out/lottie: r/ is lottie-web, b/ is Blotion, sheet.png the worst eight with lottie-web on top.
 # WEB is a folder where `npm install lottie-web puppeteer-core` has run, CHROME a headless Chrome. `blood build lottiematch.main -o out/lottiematch` comes first.
-# FRAMES is how many moments to take. TIME=1 also measures how long reading and drawing take.
+# OUT is another folder for the pictures, so that two runs can go side by side. FRAMES is how many moments to take. TIME=1 also measures how long reading and drawing take.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd); web=${WEB:-$HOME/lottie-oracle}; o=$root/out/lottie; rm -rf "$o/b"; mkdir -p "$o/r"
+here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd); web=${WEB:-$HOME/lottie-oracle}; o=${OUT:-$root/out/lottie}; rm -rf "$o/b"; mkdir -p "$o/r"
 chrome=${CHROME:-$(ls -d "$HOME"/oracle/node_modules/.remotion/chrome-headless-shell/*/linux64/*/chrome-headless-shell | head -1)}
 [ $# -gt 0 ] || set -- "$here"/*.json
 python3 -I - "$o" "${FRAMES:-5}" "$@" <<'P'
