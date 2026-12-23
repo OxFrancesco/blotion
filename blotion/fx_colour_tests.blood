@@ -1,0 +1,44 @@
+namespace blotion
+
+fn swatch(p: [u8; 4]) -> Sheet {
+    let px: Vec<u8> = []
+    for _ in 0..64u64 { for v in p { px.push(v) } }
+    Sheet { w: 8, h: 8, px, plan: false, mark: 0 }
+}
+fn run_on(p: [u8; 4], name: str, json: str) -> Vec<u8> fails { Refused } {
+    let s = swatch(p)
+    if !s.effect(name, Options.parse(json)?) { fail Refused { why: "no effect called $name" } }
+    s.px.view_of()[0..4].to_vec()
+}
+fn note_of(name: str, json: str) -> u64 fails { Refused } {
+    let s = Sheet { w: 8, h: 8, px: [], plan: true, mark: 7 }
+    if !s.effect(name, Options.parse(json)?) { fail Refused { why: "no effect called $name" } }
+    s.mark
+}
+
+const ALL: [str; 45] = ["contrast", "color-correction", "curves", "duotone", "exposure", "grayscale", "hue", "invert", "levels", "lut", "saturation", "shadows-highlights", "thermal-vision", "tint", "linear-gradient-tint", "vibrance", "vignette", "white-balance", "white-noise", "noise", "color-key", "burlap", "checkerboard", "contour-lines", "dot-grid", "emboss", "flannel", "fractal-noise", "gridlines", "halftone-linear-gradient", "light-leak", "linear-gradient", "lines", "liquid-contours", "paper", "repeating-linear-gradient", "rings", "scanlines", "shine", "shrinkwrap", "speckle", "starburst", "tv-signal-off", "waves", "zigzag"]
+
+test "every effect takes notes on the dry run, and different ones" {
+    let seen: Set<u64> = Set.new()
+    for name in ALL { assert seen.insert(note_of(name, "{}")?) }
+    assert note_of("curves", "{\"points\": [[0, 0], [1, 1]]}")? != note_of("curves", "{\"points\": [[0, 0.1], [1, 1]]}")?
+    assert note_of("paper", "{\"fade\": 0.1}")? != note_of("paper", "{}")?
+}
+
+test "effects that change nothing by default leave a colour alone" {
+    for name in ["contrast", "color-correction", "curves", "exposure", "hue", "levels", "saturation", "shadows-highlights", "vibrance", "white-balance"] {
+        let q = run_on([200, 100, 40, 255], name, "{}")?
+        assert q[0] == 200 && q[1] == 100 && q[2] == 40 && q[3] == 255
+    }
+}
+
+test "colour effects give Remotion's numbers" {
+    let a = run_on([200, 100, 40, 255], "invert", "{}")?
+    assert a[0] == 55 && a[1] == 155 && a[2] == 215
+    let b = run_on([128, 128, 128, 255], "exposure", "{\"stops\": 1}")?
+    assert b[0] >= 175 && b[0] <= 177
+    let c = run_on([0, 255, 0, 255], "color-key", "{}")?
+    assert c[3] == 0
+    let d = run_on([10, 10, 10, 0], "tint", "{\"color\": \"red\", \"amount\": 1}")?
+    assert d[0] == 0 && d[3] == 0
+}
