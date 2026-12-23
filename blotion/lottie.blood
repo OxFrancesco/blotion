@@ -1,0 +1,258 @@
+namespace blotion
+
+// Lottie animations, drawn straight onto the frame. Remotion's `@remotion/lottie`, which plays them with lottie-web in a browser.
+// Where the format leaves room, this does what lottie-web's SVG player does (https://github.com/airbnb/lottie-web, MIT).
+//
+// Drawn: shape layers with every kind of outline, fill, line, dash and gradient, trim paths, rounded corners, pucker and bloat, zig-zag
+// and repeaters, solids, pictures, text, precomps with time remapping, nulls, parents, masks, track mattes, blend modes, and the effects
+// fill, tint, tritone, levels, drop shadow, stroke, set matte, Gaussian blur and transform.
+// Skipped without a word: expressions other than a plain `loopOut()`, sound, cameras and perspective, offset paths, layer styles, other effects,
+// slots, and text for which there's neither a letter shape in the file nor a font from `Lottie.font`.
+
+/// How a Lottie plays. Remotion's options, with its names and defaults. For a speed that changes, work out the seconds you pass yourself.
+pub struct LottiePlay {
+    /// Higher is faster.
+    pub playbackRate: f64 = 1.0
+    /// `forward` or `backward`.
+    pub direction: str = "forward"
+    pub r#loop: bool = false
+}
+
+/// What `getLottieMetadata` tells.
+@derive(Copy)
+pub struct LottieMetadata { pub width: f64, pub height: f64, pub fps: f64, pub durationInFrames: u64, pub durationInSeconds: f64 }
+
+/// A Lottie animation, read once and drawn on any number of frames.
+pub struct Lottie {
+    pub play: LottiePlay
+    /// Cuts shapes with each other where the file says so (merge paths). lottie-web, and so Remotion, draws them whole. Fills only.
+    pub mergePaths: bool
+    w: f64, h: f64, fps: f64, from: f64, to: f64, key: u64
+    comps: Vec<LotComp>, pics: Vec<LotPic>, faces: Vec<LotFace>, glyphs: Vec<LotGlyph>, own_letters: bool
+}
+
+struct LotComp { id: str, w: f64, h: f64, layers: Vec<LotLayer> }
+struct LotPic { id: str, w: f64, h: f64, file: str, pic: Option<Pic> }
+
+@derive(Copy, Eq)
+enum LotKind { Comp, Solid, Picture, Null, Shape, Text, Other }
+
+/// `soft` masks are more than a plain cut-out: see-through, inverted, grown or taken away.
+struct LotMask { mode: u8, inv: bool, soft: bool, form: LotForm, opacity: LotTrack, grow: LotTrack }
+/// An effect. `room` is how far around the layer's shapes it reaches, in parts of their box: x, y, width and height.
+struct LotFx { kind: u64, v: Vec<LotTrack>, room: [f64; 4] }
+
+struct LotLayer {
+    kind: LotKind, ind: f64, parent: Option<u64>, from: f64, to: f64, start: f64, stretch: f64, mover: LotMover, opacity: LotTrack, hidden: bool, source: bool, blend: Blend
+    w: f64, h: f64, rgb: u32, asset: Option<u64>, remap: Option<LotTrack>
+    drawing: LotDrawing, text: Option<LotText>, masks: Vec<LotMask>, matte: u64, matte_by: Option<u64>, shown_by: Option<u64>, fx: Vec<LotFx>
+}
+
+// ---- reading
+
+/// Reads a Lottie file's text. Pictures inside it are read too. For ones beside it, call `assets`, or use `Lottie.load`.
+pub fn Lottie.parse(json: str) -> Lottie fails { Refused } {
+    let v = std.json.Value.parse(json) catch { _ => fail Refused { why: "this Lottie is not JSON" } }
+    let .Some(layers) = v.get_view("layers") else { fail Refused { why: "this is not a Lottie: it has no layers" } }
+    let b = std.bytes.of_str(json)
+    let l = Lottie { play: LottiePlay {}, mergePaths: false, w: lot_num(v, "w", 0.0), h: lot_num(v, "h", 0.0), fps: lot_num(v, "fr", 0.0), from: lot_num(v, "ip", 0.0), to: lot_num(v, "op", 0.0), key: std.hash.wyhash(b.view_of(), 0x107713), comps: [], pics: [], faces: [], glyphs: [], own_letters: false }
+    if l.w <= 0.0 || l.h <= 0.0 || l.fps <= 0.0 { fail Refused { why: "this Lottie doesn't say how large or how fast it is" } }
+    l.read_fonts(v)
+    let age = lot_age(lot_text(v, "v"))
+    l.comps.push(LotComp { id: "", w: l.w, h: l.h, layers: [] })
+    if v.get_view("assets") is .Some(a) {
+        for i in 0..a.len() {
+            let .Some(x) = a.at_view(i) else { continue }
+            if x.get_view("layers") is .Some(_) { l.comps.push(LotComp { id: lot_id(x, "id"), w: lot_num(x, "w", l.w), h: lot_num(x, "h", l.h), layers: [] }) }
+            else if x.get_view("p") is .Some(_) { l.pics.push(lot_pic(x)) }
+        }
+    }
+    let r = l.read_layers(layers, age)
+    l.comps[0].layers = move r
+    let c: u64 = 1
+    if v.get_view("assets") is .Some(a) { for i in 0..a.len() { if a.at_view(i) is .Some(x) { if x.get_view("layers") is .Some(y) { let q = l.read_layers(y, age); l.comps[c].layers = move q; c += 1 } } } }
+    l
+}
+
+/// A version such as 4.4.18 as one number, to tell older files apart.
+fn lot_age(v: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    for p in v.split(".") { if i < 3 { n = n * 1000 + (std.num.parse_u64(p) catch { _ => 0 }) }; i += 1 }
+    if i < 3 { std.u64.MAX } else { n }
+}
+/// Names of assets can be words or numbers.
+fn lot_id(v: std.json.Value, k: str) -> str { if v.get_view(k) is .Some(x) { if x.is_str() { x.as_str() ?? "" } else { x.encode() } } else { "" } }
+
+fn Lottie.read_fonts(mut l: Lottie, v: std.json.Value) {
+    if v.get_view("fonts") is .Some(f) { if f.get_view("list") is .Some(q) { for i in 0..q.len() { if q.at_view(i) is .Some(x) { l.faces.push(LotFace { name: lot_text(x, "fName"), family: lot_text(x, "fFamily"), style: lot_text(x, "fStyle"), up: lot_num(x, "ascent", 0.0) }) } } } }
+    let .Some(c) = v.get_view("chars") else { return }
+    for i in 0..c.len() {
+        let .Some(x) = c.at_view(i) else { continue }
+        let d = svg.path_buf_new(16)
+        // lottie-web leaves out the letters of files older than 4.7.99.
+        if lot_age(lot_text(v, "v")) >= 4007099 { if x.get_view("data") is .Some(q) { if q.get_view("shapes") is .Some(s) { lot_letter(s, mut d) } } }
+        let all = lot_chars(lot_text(x, "ch"))
+        if all.len() == 0 { continue }
+        let ch = all[0]
+        for k in 0..l.faces.len() { if l.faces[k].family == lot_text(x, "fFamily") && l.faces[k].style == lot_text(x, "style") { l.glyphs.push(LotGlyph { ch, face: k, width: lot_num(x, "w", 0.0), d: svg.PathBuf { cmds: d.cmds.clone() } }) } }
+        l.own_letters = true
+    }
+}
+fn lot_letter(s: std.json.Value, mut d: svg.PathBuf) {
+    for i in 0..s.len() {
+        let .Some(x) = s.at_view(i) else { continue }
+        if x.get_view("it") is .Some(it) { lot_letter(it, mut d) }
+        else if lot_text(x, "ty") == "sh" { let p = LotForm.read(x, "ks", .None).at(0.0); p.closed = true; p.trace(Matrix {}, mut d) }
+    }
+}
+
+fn lot_pic(x: std.json.Value) -> LotPic {
+    let p = lot_text(x, "p")
+    let o = LotPic { id: lot_id(x, "id"), w: lot_num(x, "w", 0.0), h: lot_num(x, "h", 0.0), file: "", pic: .None }
+    if !p.starts_with("data:") { o.file = "${lot_text(x, "u")}$p"; return o }
+    let at = p.find("base64,") catch { _ => return o }
+    let b = std.bytes.of_str(p)
+    let raw = std.enc.base64_decode_vec(b.view_of()[at + 7..], .Standard) catch { _ => return o }
+    let i = image.decode(raw.view_of(), image.Caps.default()) catch { _ => return o }
+    o.take(i)
+    o
+}
+/// Fills the picture's box and cuts the overhang, as lottie-web does.
+fn LotPic.take(mut o: LotPic, i: image.Image) {
+    let (w, h) = (i.w.to_u64(), i.h.to_u64())
+    if o.w <= 0.0 || o.h <= 0.0 { o.w = w.to_f64(); o.h = h.to_f64() }
+    let k = std.num.max(o.w / w.to_f64(), o.h / h.to_f64())
+    let cw = std.num.max(std.num.min((o.w / k + 0.5).to_u64(), w), 1)
+    let ch = std.num.max(std.num.min((o.h / k + 0.5).to_u64(), h), 1)
+    if cw == w && ch == h { o.pic = .Some(Pic.of_rgba(w, h, i.pixels.view_of())); return }
+    let (x, y) = ((w - cw) / 2, (h - ch) / 2)
+    let c: Vec<u8> = Vec.with_capacity<u8>(cw * ch * 4)
+    for j in 0..ch { for q in 0..cw * 4 { c.push(i.pixels[((y + j) * w + x) * 4 + q]) } }
+    o.pic = .Some(Pic.of_rgba(cw, ch, c.view_of()))
+}
+
+/// Reads a Lottie file and the pictures beside it.
+pub fn Lottie.load(path: str) -> Lottie needs { std.sys.Fs } fails { Refused } {
+    let l = Lottie.parse(std.sys.Fs.read_text(path) catch { _ => fail Refused { why: "cannot read the Lottie $path" } })?
+    l.assets(std.path.parent(path) catch { _ => "." })?
+    l
+}
+
+/// Loads the pictures the file names from a folder. Remotion's `assetsPath`.
+pub fn Lottie.assets(mut l: Lottie, assetsPath: str) needs { std.sys.Fs } fails { Refused } {
+    for i in 0..l.pics.len() {
+        if l.pics[i].file == "" { continue }
+        let path = std.path.join(assetsPath, l.pics[i].file)
+        let b = std.sys.Fs.read(path) catch { _ => fail Refused { why: "cannot read picture $path" } }
+        let m = image.decode(b.view_of(), image.Caps.default()) catch { _ => fail Refused { why: "$path is not a picture Blotion can read" } }
+        l.pics[i].take(m)
+        l.key = std.hash.wyhash(b.view_of(), l.key)
+    }
+}
+
+/// Gives the letters of the font called `name` in the file, by its name or its family. Files that hold their letters as shapes don't need it.
+pub fn Lottie.font(mut l: Lottie, name: str, path: str) needs { Native } fails { Refused } {
+    let t = Setter.new()
+    let slot = t.font(path)?
+    let f = Font { slot, size: 1000.0 }
+    let r = t.reach(f)
+    let base = std.f64.floor(r.up + 0.5)
+    let p = std.bytes.of_str(path)
+    l.key = std.hash.wyhash(p.view_of(), l.key)
+    for k in 0..l.faces.len() {
+        if l.faces[k].name != name && l.faces[k].family != name { continue }
+        for c in 0..l.comps.len() { for y in 0..l.comps[c].layers.len() {
+            if l.comps[c].layers[y].text is .Some(x) {
+                for d in x.docs { if d.face == k { for ch in lot_chars(d.text) {
+                    if ch < 32 || lot_glyph(l.glyphs, k, ch) is .Some(_) { continue }
+                    let s = std.text.from_scalar(ch)
+                    let o = t.letters(s, f, r.up + r.down)?.each { px, py => (px / 10.0, (py - base) / 10.0) }
+                    l.glyphs.push(LotGlyph { ch, face: k, width: t.width(s, f)? / 10.0, d: svg.PathBuf { cmds: o.d.cmds.clone() } })
+                } } }
+            }
+        } }
+    }
+    for c in 0..l.comps.len() { for y in 0..l.comps[c].layers.len() { l.comps[c].layers[y].set_text(l.glyphs) } }
+}
+fn LotLayer.set_text(mut y: LotLayer, g: Vec<LotGlyph>) { let x: Option<LotText> = .None; std.mem.swap(mut x, mut y.text); if x is .Some(q) { let r = q.clone(); r.set(g); y.text = .Some(move r) } }
+
+fn Lottie.read_layers(l: Lottie, v: std.json.Value, age: u64) -> Vec<LotLayer> {
+    let o: Vec<LotLayer> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { let y = l.read_layer(x, age); y.set_text(l.glyphs); o.push(move y) } }
+    // Parents and mattes go by number, not by place.
+    for i in 0..o.len() {
+        let .Some(x) = v.at_view(i) else { continue }
+        if x.get_view("parent") is .Some(p) { o[i].parent = lot_by_ind(o, lot_one(p, -1.0)) }
+        for k in 0..o[i].fx.len() { if o[i].fx[k].kind == 28 { o[i].shown_by = lot_by_ind(o, o[i].fx[k].at(0, 0.0)) } }
+        if o[i].matte > 0 { o[i].matte_by = if x.get_view("tp") is .Some(p) { lot_by_ind(o, lot_one(p, -1.0)) } else if i > 0 { .Some(i - 1) } else { .None } }
+    }
+    o
+}
+fn lot_by_ind(o: Vec<LotLayer>, n: f64) -> Option<u64> { for i in 0..o.len() { if o[i].ind == n { return .Some(i) } }; .None }
+
+fn Lottie.read_layer(l: Lottie, x: std.json.Value, age: u64) -> LotLayer {
+    let none = std.json.Value.Null
+    let ks = x.get_view("ks") ?? none
+    let ty = lot_num(x, "ty", 99.0).to_u64()
+    let kind: LotKind = if ty == 0 { .Comp } else if ty == 1 { .Solid } else if ty == 2 { .Picture } else if ty == 3 { .Null } else if ty == 4 { .Shape } else if ty == 5 { .Text } else { .Other }
+    let stretch = lot_num(x, "sr", 1.0)
+    let y = LotLayer { kind, ind: lot_num(x, "ind", -2.0), parent: .None, from: lot_num(x, "ip", 0.0), to: lot_num(x, "op", 0.0), start: lot_num(x, "st", 0.0), stretch: if stretch == 0.0 { 1.0 } else { stretch }, mover: LotMover.read(ks, lot_num(x, "ao", 0.0) != 0.0), opacity: lot_track(ks, "o", [100.0]), hidden: lot_num(x, "hd", 0.0) != 0.0, source: lot_num(x, "td", 0.0) != 0.0, blend: lot_blend(lot_num(x, "bm", 0.0)), w: lot_num(x, if kind is .Solid { "sw" } else { "w" }, 0.0), h: lot_num(x, if kind is .Solid { "sh" } else { "h" }, 0.0), rgb: 0, asset: .None, remap: .None, drawing: LotDrawing.new(), text: .None, masks: [], matte: lot_num(x, "tt", 0.0).to_u64(), matte_by: .None, shown_by: .None, fx: lot_fxs(x) }
+    let id = lot_id(x, "refId")
+    if kind is .Comp { for i in 1..l.comps.len() { if l.comps[i].id == id { y.asset = .Some(i) } }; if x.get_view("tm") is .Some(m) { y.remap = .Some(LotTrack.read(m, [0.0])) } }
+    if kind is .Picture { for i in 0..l.pics.len() { if l.pics[i].id == id { y.asset = .Some(i) } } }
+    if kind is .Solid { y.rgb = lot_css(lot_text(x, "sc")) }
+    if kind is .Shape { if x.get_view("shapes") is .Some(s) { y.drawing = LotDrawing.read(s, age < 4004018, age < 4001009) } }
+    if kind is .Text { if x.get_view("t") is .Some(t) { y.text = .Some(LotText.read(t, l.faces)) } }
+    if lot_num(x, "hasMask", 0.0) != 0.0 { if x.get_view("masksProperties") is .Some(m) { for i in 0..m.len() { if m.at_view(i) is .Some(q) { y.masks.push(lot_mask(q, age < 4004018)) } } } }
+    y
+}
+fn lot_css(s: str) -> u32 { let p = css(s); (p.r * 255.0 + 0.5).to_u32() << 16 | (p.g * 255.0 + 0.5).to_u32() << 8 | (p.b * 255.0 + 0.5).to_u32() }
+
+fn lot_mask(q: std.json.Value, old: bool) -> LotMask {
+    let m = std.bytes.of_str(lot_text(q, "mode"))
+    let mode: u8 = if m.len() > 0 { m[0] } else { 'n' }
+    let inv = lot_num(q, "inv", 0.0) != 0.0
+    let o = lot_track(q, "o", [100.0])
+    let x = lot_track(q, "x", [0.0])
+    LotMask { mode, inv, soft: mode != 'a' && mode != 'n' || inv || o.moves() || o.one(0.0) != 100.0 || mode != 'n' && (x.moves() || x.one(0.0) != 0.0), form: LotForm.read(q, "pt", if old { .Some(lot_num(q, "cl", 1.0) != 0.0) } else { .None }), opacity: move o, grow: move x }
+}
+
+fn lot_fxs(x: std.json.Value) -> Vec<LotFx> {
+    let o: Vec<LotFx> = []
+    let .Some(e) = x.get_view("ef") else { return o }
+    for i in 0..e.len() {
+        let .Some(q) = e.at_view(i) else { continue }
+        let kind = lot_num(q, "ty", 0.0).to_u64()
+        if !(kind == 20 || kind == 21 || kind == 22 || kind == 28 || kind == 23 || kind == 24 || kind == 25 || kind == 29 || kind == 35) { continue }
+        let f = LotFx { kind, v: [], room: [0.0, 0.0, 1.0, 1.0] }
+        if q.get_view("fs") is .Some(r) { f.room = [lot_part(r, "x", 0.0), lot_part(r, "y", 0.0), lot_part(r, "width", 1.0), lot_part(r, "height", 1.0)] }
+        if q.get_view("ef") is .Some(p) { for k in 0..p.len() { if p.at_view(k) is .Some(y) { f.v.push(lot_track(y, "v", [0.0, 0.0, 0.0, 0.0])) } } }
+        o.push(move f)
+    }
+    o
+}
+
+/// A size such as `120%`.
+fn lot_part(v: std.json.Value, k: str, other: f64) -> f64 {
+    let s = lot_text(v, k)
+    if s == "" { return other }
+    let n = std.num.parse_f64(s.replace("%", "")) catch { _ => return other }
+    if s.ends_with("%") { n / 100.0 } else { n }
+}
+
+// ---- time
+
+/// Size, speed and length. `getLottieMetadata`.
+pub fn Lottie.metadata(l: Lottie) -> LottieMetadata { LottieMetadata { width: l.w, height: l.h, fps: l.fps, durationInFrames: std.f64.floor(l.to - l.from).to_u64(), durationInSeconds: (l.to - l.from) / l.fps } }
+
+/// The animation's own frame at `seconds`. Without `loop` it stays on its last frame, and backwards it starts there, as measured on Remotion.
+fn Lottie.frame_at(l: Lottie, seconds: f64) -> f64 {
+    let n = std.num.max(std.f64.floor(l.to - l.from), 1.0)
+    let x = std.num.max(seconds * l.fps * l.play.playbackRate, 0.0)
+    // Seconds are rarely exact, and a hair before a keyframe is the wrong side of it.
+    if std.f64.abs(x - std.f64.round(x)) < 1.0e-6 { x = std.f64.round(x) }
+    x = if l.play.r#loop { x - std.f64.floor(x / n) * n } else { std.num.min(x, n - 1.0) }
+    if l.play.direction == "backward" { x = std.num.max(n - 1.0 - x, 0.0) }
+    x + std.f64.round(l.from)
+}

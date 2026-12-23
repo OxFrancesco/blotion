@@ -1,0 +1,60 @@
+namespace lottiematch
+
+/// A Lottie file, the frames of it to draw, and the fonts its text needs: a family and a file each.
+@derive(std.Json)
+struct Item { file: str, frames: Vec<f64>, fonts: Vec<Vec<str>> }
+
+const SIZE: u64 = 500
+
+fn load(i: Item) -> blotion.Lottie needs { blotion.Native, std.sys.Fs } fails { blotion.Refused } {
+    let l = blotion.Lottie.load(i.file)?
+    for f in i.fonts { l.font(f[0], f[1])? }
+    l
+}
+
+/// Draws every frame of every file and says how long reading and drawing took.
+fn time(items: Vec<Item>) needs { blotion.Native, std.sys.Host } fails { blotion.Refused, std.sys.IoError } {
+    let f = blotion.Frame.new(SIZE, SIZE)
+    for i in items {
+        let a = std.perf.now_ns()
+        let l = load(i)?
+        let read = std.perf.now_ns() - a
+        let m = l.metadata()
+        let n = std.num.min(m.durationInFrames, 240)
+        let worst: u64 = 0
+        let sum: u64 = 0
+        for k in 0..n {
+            let b = std.perf.now_ns()
+            f.lottie(l, k.to_f64() / m.fps, blotion.place(0, 0, SIZE, SIZE), blotion.Look {})
+            let d = std.perf.now_ns() - b
+            sum += d
+            worst = std.num.max(worst, d)
+        }
+        std.sys.Stdio.write_out("${i.file}: read in ${read / 1000} us, a frame in ${sum / n / 1000} us, the slowest in ${worst / 1000} us\n")?
+    }
+}
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = blotion.cli()?
+    if c.args.len() == 0 { fail blotion.Refused { why: "usage: lottiematch sequence FOLDER --transparent -- LIST.json, or lottiematch info -- LIST.json to time it" } }
+    let items = std.json.decode<Vec<Item>>(std.sys.Fs.read_text(c.args[0])?)?
+    if c.verb == "info" { time(items)?; return }
+    let all: Vec<blotion.Lottie> = []
+    let at: Vec<(u64, f64)> = []
+    for i in 0..items.len() { all.push(load(items[i])?); for x in items[i].frames { at.push((i, x)) } }
+    let j = c.start(blotion.Video { w: SIZE, h: SIZE, fps: 30, frames: at.len() })?
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) {
+        let l = all[at[n].0]
+        f.lottie(l, at[n].1 / l.metadata().fps, blotion.place(0, 0, SIZE, SIZE), blotion.Look {})
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch {
+            blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 }
+            _ => { std.sys.Stdio.eprintln("cannot read the list"); 1 }
+        }
+    }
+}

@@ -1,0 +1,137 @@
+namespace blotion
+
+/// A 100 by 100 Lottie of 50 frames at 60 a second, with these layers.
+fn lot_test(layers: str) -> Lottie fails { Refused } { Lottie.parse("{\"v\":\"5.9.0\",\"fr\":60,\"ip\":0,\"op\":50,\"w\":100,\"h\":100,\"assets\":[],\"layers\":[$layers]}")? }
+fn lot_solid(rgb: str, ks: str, more: str) -> str { "{\"ty\":1,\"ind\":1,\"sw\":20,\"sh\":20,\"sc\":\"$rgb\",\"ip\":0,\"op\":50,\"st\":0,\"ks\":{$ks}$more}" }
+fn lot_shapes(items: str) -> str { "{\"ty\":4,\"ind\":1,\"ip\":0,\"op\":50,\"st\":0,\"ks\":{},\"shapes\":[$items]}" }
+
+/// How bright the pixel at (`x`, `y`) is after drawing on black, in video levels.
+fn lot_seen(l: Lottie, frame: f64, x: u64, y: u64) -> u8 {
+    let f = Frame.new(100, 100)
+    f.lottie(l, frame / 60.0, place(0, 0, 100, 100), Look {})
+    f.px[y * 100 + x]
+}
+
+test "a Lottie says how large, fast and long it is, as getLottieMetadata does" {
+    let m = Lottie.parse("{\"v\":\"5.9.6\",\"fr\":29.9700012207031,\"ip\":0,\"op\":90.0000036657751,\"w\":1920,\"h\":1080,\"layers\":[]}")?.metadata()
+    assert m.durationInFrames == 90 && m.width == 1920.0 && m.height == 1080.0 && m.fps == 29.9700012207031
+    assert near(m.durationInSeconds, 3.0030030030030037, 1.0e-12)
+}
+
+test "rate, direction and loop pick the frames Remotion picks" {
+    // Measured on Remotion 4.0.550 with a Lottie of 50 frames.
+    let l = lot_test("")?
+    let at: [f64; 8] = [0.0, 1.0, 25.0, 48.0, 49.0, 50.0, 51.0, 99.0]
+    let plain: [f64; 8] = [0.0, 1.0, 25.0, 48.0, 49.0, 49.0, 49.0, 49.0]
+    let looped: [f64; 8] = [0.0, 1.0, 25.0, 48.0, 49.0, 0.0, 1.0, 49.0]
+    let fast: [f64; 8] = [0.0, 1.5, 37.5, 22.0, 23.5, 25.0, 26.5, 48.5]
+    for i in 0..8u64 {
+        l.play = LottiePlay {}
+        assert near(l.frame_at(at[i] / 60.0), plain[i], 1.0e-6)
+        l.play.direction = "backward"
+        assert near(l.frame_at(at[i] / 60.0), 49.0 - plain[i], 1.0e-6)
+        l.play.r#loop = true
+        assert near(l.frame_at(at[i] / 60.0), 49.0 - looped[i], 1.0e-6)
+        l.play.direction = "forward"
+        assert near(l.frame_at(at[i] / 60.0), looped[i], 1.0e-6)
+        l.play.playbackRate = 1.5
+        assert near(l.frame_at(at[i] / 60.0), fast[i], 1.0e-6)
+    }
+}
+
+fn lot_keys(json: str) -> LotTrack fails { std.json.Bad } { LotTrack.read(std.json.Value.parse(json)?, [0.0]) }
+
+test "keyframes hold, ease, bend and repeat" {
+    let hold = lot_keys("{\"k\":[{\"t\":0,\"s\":[5],\"h\":1},{\"t\":10,\"s\":[9]}]}")?
+    assert hold.one(-3.0) == 5.0 && hold.one(9.9) == 5.0 && hold.one(10.0) == 9.0 && hold.one(50.0) == 9.0
+    // Older files say where a step ends, and leave the last one empty.
+    let old = lot_keys("{\"k\":[{\"t\":0,\"s\":[0],\"e\":[10],\"o\":{\"x\":[0.5],\"y\":[0]},\"i\":{\"x\":[0.5],\"y\":[1]}},{\"t\":10}]}")?
+    assert near(old.one(5.0), 5.0, 1.0e-6) && old.one(2.0) < 1.5 && old.one(12.0) == 10.0
+    let each = lot_keys("{\"k\":[{\"t\":0,\"s\":[0,0],\"o\":{\"x\":[0,0.9],\"y\":[0,0]},\"i\":{\"x\":[1,0.9],\"y\":[1,0]}},{\"t\":10,\"s\":[10,10]}]}")?
+    assert near(each.at(5.0, 0), 5.0, 1.0e-6) && each.at(5.0, 1) < 1.0
+    // A quarter turn: half way along, both sides are as far.
+    let bend = lot_keys("{\"k\":[{\"t\":0,\"s\":[0,100],\"to\":[0,-55.2],\"ti\":[-55.2,0]},{\"t\":10,\"s\":[100,0]}]}")?
+    assert near(bend.at(5.0, 0), 29.3, 0.1) && near(bend.at(5.0, 1), 29.3, 0.1)
+    let again = lot_keys("{\"k\":[{\"t\":0,\"s\":[0]},{\"t\":10,\"s\":[10]}],\"x\":\"var $$bm_rt;\\n$$bm_rt = loopOut();\"}")?
+    assert near(again.one(13.0), 3.0, 1.0e-9) && near(again.one(10.0), 10.0, 1.0e-9)
+    let swing = lot_keys("{\"k\":[{\"t\":0,\"s\":[0]},{\"t\":10,\"s\":[10]}],\"x\":\"$$bm_rt = loopOut('pingpong');\"}")?
+    assert near(swing.one(13.0), 7.0, 1.0e-9) && near(swing.one(23.0), 3.0, 1.0e-9)
+    let other = lot_keys("{\"k\":[{\"t\":0,\"s\":[0]},{\"t\":10,\"s\":[10]}],\"x\":\"$$bm_rt = wiggle(2, 5);\"}")?
+    assert other.one(13.0) == 10.0
+}
+
+test "layers land where they should, through parents, and only while they last" {
+    let l = lot_test(lot_solid("#ffffff", "\"p\":{\"k\":[40,40]},\"o\":{\"k\":50}", ""))?
+    assert lot_seen(l, 0.0, 50, 50) >= 124 && lot_seen(l, 0.0, 50, 50) <= 127
+    assert lot_seen(l, 0.0, 38, 50) == 16 && lot_seen(l, 0.0, 61, 50) == 16
+    let child = "{\"ty\":1,\"ind\":2,\"parent\":9,\"sw\":20,\"sh\":20,\"sc\":\"#fff\",\"ip\":10,\"op\":20,\"st\":0,\"ks\":{\"p\":{\"k\":[10,0]}}}"
+    let up = "{\"ty\":3,\"ind\":9,\"ip\":0,\"op\":50,\"st\":0,\"ks\":{\"p\":{\"k\":[50,50]},\"r\":{\"k\":90}}}"
+    let q = lot_test("$child,$up")?
+    assert lot_seen(q, 12.0, 40, 70) == 235 && lot_seen(q, 12.0, 70, 40) == 16
+    assert lot_seen(q, 9.0, 40, 70) == 16 && lot_seen(q, 20.0, 40, 70) == 16
+}
+
+const LOT_BOX: str = "{\"ty\":\"rc\",\"p\":{\"k\":[50,50]},\"s\":{\"k\":[60,60]},\"r\":{\"k\":0}}"
+const LOT_HOLE: str = "{\"ty\":\"rc\",\"p\":{\"k\":[50,50]},\"s\":{\"k\":[20,20]},\"r\":{\"k\":0}}"
+const LOT_WHITE: str = "{\"ty\":\"fl\",\"c\":{\"k\":[1,1,1,1]},\"o\":{\"k\":100}}"
+
+test "merge paths wait to be asked for, as lottie-web ignores them" {
+    let l = lot_test(lot_shapes("{\"ty\":\"gr\",\"it\":[$LOT_HOLE,$LOT_BOX,{\"ty\":\"mm\",\"mm\":3},$LOT_WHITE,{\"ty\":\"tr\"}]}"))?
+    assert lot_seen(l, 0.0, 50, 50) == 235 && lot_seen(l, 0.0, 30, 30) == 235
+    l.mergePaths = true
+    assert lot_seen(l, 0.0, 50, 50) == 16 && lot_seen(l, 0.0, 30, 30) == 235 && lot_seen(l, 0.0, 10, 10) == 16
+}
+
+test "trimmed lines, repeated shapes and masks" {
+    let line = "{\"ty\":\"sh\",\"ks\":{\"k\":{\"v\":[[0,50],[100,50]],\"i\":[[0,0],[0,0]],\"o\":[[0,0],[0,0]],\"c\":false}}}"
+    let l = lot_test(lot_shapes("$line,{\"ty\":\"tm\",\"s\":{\"k\":0},\"e\":{\"k\":50},\"o\":{\"k\":0}},{\"ty\":\"st\",\"c\":{\"k\":[1,1,1,1]},\"o\":{\"k\":100},\"w\":{\"k\":10},\"lc\":1,\"lj\":1}"))?
+    assert lot_seen(l, 0.0, 25, 50) == 235 && lot_seen(l, 0.0, 75, 50) == 16
+    let tr = "{\"p\":{\"k\":[30,0]},\"a\":{\"k\":[0,0]},\"s\":{\"k\":[100,100]},\"r\":{\"k\":0},\"so\":{\"k\":100},\"eo\":{\"k\":100}}"
+    let dot = "{\"ty\":\"gr\",\"it\":[{\"ty\":\"rc\",\"p\":{\"k\":[20,20]},\"s\":{\"k\":[10,10]},\"r\":{\"k\":0}},$LOT_WHITE,{\"ty\":\"tr\"}]}"
+    let r = lot_test(lot_shapes("$dot,{\"ty\":\"rp\",\"c\":{\"k\":2},\"o\":{\"k\":0},\"m\":1,\"tr\":$tr}"))?
+    assert lot_seen(r, 0.0, 20, 20) == 235 && lot_seen(r, 0.0, 50, 20) == 235 && lot_seen(r, 0.0, 80, 20) == 16 && lot_seen(r, 0.0, 35, 20) == 16
+    let half = "{\"mode\":\"a\",\"inv\":false,\"o\":{\"k\":100},\"x\":{\"k\":0},\"pt\":{\"k\":{\"v\":[[0,0],[10,0],[10,20],[0,20]],\"i\":[[0,0],[0,0],[0,0],[0,0]],\"o\":[[0,0],[0,0],[0,0],[0,0]],\"c\":true}}}"
+    let m = lot_test(lot_solid("#ffffff", "\"p\":{\"k\":[40,40]}", ",\"hasMask\":true,\"masksProperties\":[$half]"))?
+    assert lot_seen(m, 0.0, 44, 50) == 235 && lot_seen(m, 0.0, 56, 50) == 16
+}
+
+test "what isn't supported is skipped, and what isn't a Lottie is refused" {
+    let odd = "{\"ty\":13,\"ind\":7,\"ip\":0,\"op\":50,\"st\":0,\"ks\":{}},{\"ty\":6,\"ind\":8,\"ip\":0,\"op\":50,\"st\":0},{\"ty\":0,\"refId\":\"gone\",\"w\":9,\"h\":9,\"ip\":0,\"op\":50,\"st\":0,\"ks\":{}},{\"ty\":4,\"ip\":0,\"op\":50,\"st\":0,\"ks\":{},\"ef\":[{\"ty\":99}],\"shapes\":[{\"ty\":\"op\"},{\"ty\":\"what\"}]}"
+    let l = lot_test("$odd,${lot_solid("#ffffff", "", "")}")?
+    assert lot_seen(l, 0.0, 10, 10) == 235
+    let bad = try { let _ = Lottie.parse("not json")?; false } catch { Refused { .. } => true }
+    let empty = try { let _ = Lottie.parse("{\"w\":1,\"h\":1,\"fr\":30}")?; false } catch { Refused { .. } => true }
+    assert bad && empty
+}
+
+/// The note one frame leaves on the dry run.
+fn lot_mark(l: Lottie, seconds: f64, look: Look) -> u64 {
+    let f = Frame.new(100, 100)
+    f.plan = true
+    f.mark = 0
+    f.lottie(l, seconds, place(0, 0, 100, 100), look)
+    f.mark
+}
+
+test "the dry run tells frames apart, and knows when nothing has changed" {
+    let l = lot_test(lot_solid("#ffffff", "", ""))?
+    let a = lot_mark(l, 0.1, Look {})
+    assert a == lot_mark(l, 0.1, Look {}) && a != lot_mark(l, 0.2, Look {}) && a != lot_mark(l, 0.1, Look { opacity: 0.5 })
+    // After the end nothing moves.
+    assert lot_mark(l, 5.0, Look {}) == lot_mark(l, 6.0, Look {})
+    let other = lot_test(lot_solid("#fffffe", "", ""))?
+    assert a != lot_mark(other, 0.1, Look {})
+    l.mergePaths = true
+    assert a != lot_mark(l, 0.1, Look {})
+}
+
+test "the look moves, fades and rounds the whole animation, and its shape is kept" {
+    let l = lot_test(lot_solid("#ffffff", "\"s\":{\"k\":[500,500]}", ""))?
+    let f = Frame.new(200, 100)
+    f.lottie(l, 0.0, place(0, 0, 200, 100), Look { radius: 20.0 })
+    // In the middle of the wide box, with its corners off.
+    assert f.px[50 * 200 + 40] == 16 && f.px[50 * 200 + 100] == 235 && f.px[1 * 200 + 51] == 16 && f.px[50 * 200 + 160] == 16
+    let g = Frame.new(200, 100)
+    g.lottie(l, 0.0, place(0, 0, 50, 50), Look { opacity: 0.5, matrix: .Some(Matrix {}.scale(2.0, 2.0).move_by(100.0, 0.0)) })
+    assert g.px[50 * 200 + 50] == 16 && g.px[50 * 200 + 150] >= 124 && g.px[50 * 200 + 150] <= 127
+}

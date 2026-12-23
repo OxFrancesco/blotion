@@ -1,0 +1,346 @@
+namespace blotion
+
+// Values that change over a Lottie's time: numbers, places, colours and outlines, with every kind of easing.
+// The behaviour, down to the number of steps along a curved path, follows lottie-web (https://github.com/airbnb/lottie-web, MIT).
+
+/// A number in a JSON object, or `other`. True counts as 1.
+fn lot_num(v: std.json.Value, k: str, other: f64) -> f64 { if v.get_view(k) is .Some(x) { lot_one(x, other) } else { other } }
+fn lot_one(x: std.json.Value, other: f64) -> f64 { if x.is_number() { x.as_f64() ?? other } else if x.is_bool() { if x.as_bool() ?? false { 1.0 } else { 0.0 } } else { other } }
+fn lot_text(v: std.json.Value, k: str) -> str { if v.get_view(k) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+/// A number or a list of numbers.
+fn lot_nums(v: std.json.Value) -> Vec<f64> {
+    if v.is_number() { return [lot_one(v, 0.0)] }
+    let o: Vec<f64> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { o.push(lot_one(x, 0.0)) } }
+    o
+}
+
+/// The bend of a path between two keyframes, as points with the distance walked at each.
+struct LotBend { pts: Vec<[f64; 3]>, at: Vec<f64> }
+
+struct LotStep { t: f64, hold: bool, s: Vec<f64>, e: Vec<f64>, ease: Vec<[f64; 4]>, bend: Option<LotBend> }
+
+/// What a property does after its last keyframe: stay, start over, or go back and forth.
+@derive(Copy, Eq)
+enum LotAfter { Stay, Cycle, Swing }
+
+/// A property: one value, or keyframes.
+struct LotTrack { still: Vec<f64>, steps: Vec<LotStep>, after: LotAfter }
+
+fn LotTrack.of(v: [f64]) -> LotTrack { LotTrack { still: v.to_vec(), steps: [], after: .Stay } }
+
+/// The property `k` of an object, or `other` when it has none.
+fn lot_track(v: std.json.Value, k: str, other: [f64]) -> LotTrack { if v.get_view(k) is .Some(p) { LotTrack.read(p, other) } else { LotTrack.of(other) } }
+
+fn LotTrack.read(p: std.json.Value, other: [f64]) -> LotTrack {
+    if p.is_number() { return LotTrack { still: lot_nums(p), steps: [], after: .Stay } }
+    let .Some(k) = p.get_view("k") else { return LotTrack.of(other) }
+    let keyed = if k.at_view(0) is .Some(x) { x.is_object() } else { false }
+    if !keyed { return LotTrack { still: lot_nums(k), steps: [], after: .Stay } }
+    let o = LotTrack { still: [], steps: [], after: .Stay }
+    for i in 0..k.len() { if k.at_view(i) is .Some(x) { o.steps.push(lot_step(x)) } }
+    o.join()
+    for i in 0..k.len() { if k.at_view(i) is .Some(x) { o.curve(i, x) } }
+    if o.steps.len() > 0 { o.still = o.steps[0].s.clone() }
+    o.after = lot_after(lot_text(p, "x"))
+    o
+}
+
+/// The one expression that most files with expressions use, when it's all there is.
+fn lot_after(x: str) -> LotAfter {
+    let t = x.replace("var $$bm_rt;", "").replace("$$bm_rt", "").replace("=", "").replace(";", "").replace("\n", "").replace(" ", "").replace("\"", "'")
+    if t == "loopOut()" || t == "loopOut('cycle')" || t == "loopOut('cycle',0)" { .Cycle } else if t == "loopOut('pingpong')" || t == "loopOut('pingpong',0)" { .Swing } else { .Stay }
+}
+
+fn lot_step(x: std.json.Value) -> LotStep {
+    let s: Vec<f64> = if x.get_view("s") is .Some(q) { lot_nums(q) } else { [] }
+    let e: Vec<f64> = if x.get_view("e") is .Some(q) { lot_nums(q) } else { [] }
+    LotStep { t: lot_num(x, "t", 0.0), hold: lot_num(x, "h", 0.0) == 1.0, s: move s, e: move e, ease: lot_eases(x), bend: .None }
+}
+
+/// Newer files leave out where a step ends, older ones where the last one starts.
+fn LotTrack.join(mut o: LotTrack) {
+    let n = o.steps.len()
+    for i in 0..n {
+        if i + 1 < n && o.steps[i + 1].s.len() > 0 { o.steps[i].e = o.steps[i + 1].s.clone() }
+        if o.steps[i].s.len() == 0 && i > 0 { o.steps[i].s = o.steps[i - 1].e.clone() }
+        if o.steps[i].e.len() == 0 { o.steps[i].e = o.steps[i].s.clone() }
+    }
+}
+
+/// The easing handles, one set for all numbers or one for each.
+fn lot_eases(x: std.json.Value) -> Vec<[f64; 4]> {
+    let .Some(a) = x.get_view("o") else { return [] }
+    let .Some(b) = x.get_view("i") else { return [] }
+    let ox = lot_side(a, "x")
+    let oy = lot_side(a, "y")
+    let ix = lot_side(b, "x")
+    let iy = lot_side(b, "y")
+    let r: Vec<[f64; 4]> = []
+    if ox.len() == 0 || oy.len() == 0 || ix.len() == 0 || iy.len() == 0 { return r }
+    for i in 0..std.num.max(std.num.max(ox.len(), oy.len()), std.num.max(ix.len(), iy.len())) { r.push([lot_pick(ox, i), lot_pick(oy, i), lot_pick(ix, i), lot_pick(iy, i)]) }
+    r
+}
+fn lot_side(v: std.json.Value, k: str) -> Vec<f64> { if v.get_view(k) is .Some(x) { lot_nums(x) } else { [] } }
+fn lot_pick(v: Vec<f64>, i: u64) -> f64 { if i < v.len() { v[i] } else { v[0] } }
+
+/// Spatial handles, unless they lie on the straight line anyway.
+fn LotTrack.curve(mut o: LotTrack, i: u64, x: std.json.Value) {
+    if i + 1 >= o.steps.len() || o.steps[i].hold { return }
+    let to = lot_side(x, "to")
+    let ti = lot_side(x, "ti")
+    if to.len() < 2 || ti.len() < 2 || o.steps[i].s.len() < 2 || o.steps[i].e.len() < 2 { return }
+    let a = lot_three(o.steps[i].s)
+    let b = lot_three(o.steps[i].e)
+    let u = lot_three(to)
+    let v = lot_three(ti)
+    let flat = a[2] == b[2] && u[2] == 0.0 && v[2] == 0.0
+    let same = a[0] == b[0] && a[1] == b[1] && flat
+    if same && u[0] == 0.0 && u[1] == 0.0 && v[0] == 0.0 && v[1] == 0.0 { return }
+    if flat && !same && lot_in_line(a, b, u, a) && lot_in_line(a, b, v, b) { return }
+    o.steps[i].bend = .Some(lot_bend(a, b, u, v))
+}
+fn lot_three(v: Vec<f64>) -> [f64; 3] { [v[0], v[1], if v.len() > 2 { v[2] } else { 0.0 }] }
+
+/// Whether `at` plus the handle `h` lies on the line from `a` to `b`.
+fn lot_in_line(a: [f64; 3], b: [f64; 3], h: [f64; 3], at: [f64; 3]) -> bool {
+    let x = at[0] + h[0]
+    let y = at[1] + h[1]
+    std.f64.abs(a[0] * b[1] + a[1] * x + b[0] * y - x * b[1] - y * a[0] - b[0] * a[1]) < 0.001
+}
+
+const LOT_PIECES: u64 = 150
+
+fn lot_bend(a: [f64; 3], b: [f64; 3], u: [f64; 3], v: [f64; 3]) -> LotBend {
+    let o = LotBend { pts: [], at: [] }
+    let far = 0.0f64
+    let last = a
+    for k in 0..LOT_PIECES {
+        let t = k.to_f64() / (LOT_PIECES - 1).to_f64()
+        let q = 1.0 - t
+        let p: [f64; 3] = [0.0, 0.0, 0.0]
+        let d = 0.0f64
+        for i in 0..3u64 {
+            p[i] = q * q * q * a[i] + 3.0 * q * q * t * (a[i] + u[i]) + 3.0 * q * t * t * (b[i] + v[i]) + t * t * t * b[i]
+            d += (p[i] - last[i]) * (p[i] - last[i])
+        }
+        far += std.f64.sqrt(d)
+        o.pts.push(p)
+        o.at.push(far)
+        last = p
+    }
+    o
+}
+
+/// The place `far` along the bend, from 0 to 1.
+fn LotBend.point(b: LotBend, part: f64, i: u64) -> f64 {
+    let n = b.at.len()
+    let far = part * b.at[n - 1]
+    if far <= 0.0 { return b.pts[0][i] }
+    let lo: u64 = 0
+    let hi = n - 1
+    while lo + 1 < hi { let m = (lo + hi) / 2; if b.at[m] <= far { lo = m } else { hi = m } }
+    let d = b.at[hi] - b.at[lo]
+    if far >= b.at[n - 1] || d <= 0.0 { return b.pts[hi][i] }
+    b.pts[lo][i] + (b.pts[hi][i] - b.pts[lo][i]) * (far - b.at[lo]) / d
+}
+
+/// CSS `cubic-bezier`. Handles that make a straight line cost nothing.
+fn lot_ease(e: [f64; 4], x: f64) -> f64 {
+    if e[0] == e[1] && e[2] == e[3] { return x }
+    bezier(e[0], e[1], e[2], e[3]).at(x)
+}
+
+/// The last keyframe at or before `t`.
+fn LotTrack.seek(k: LotTrack, t: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = k.steps.len()
+    while lo + 1 < hi { let m = (lo + hi) / 2; if k.steps[m].t <= t { lo = m } else { hi = m } }
+    lo
+}
+
+/// Number `i` of the value at the time `when`, counted in the composition's frames.
+fn LotTrack.at(k: LotTrack, when: f64, i: u64) -> f64 {
+    let n = k.steps.len()
+    if n == 0 { return if i < k.still.len() { k.still[i] } else { 0.0 } }
+    let t = k.around(when)
+    let j = k.seek(t)
+    let s = k.steps[j]
+    if i >= s.s.len() { return 0.0 }
+    if j + 1 == n || s.hold || t < s.t { return s.s[i] }
+    let x = (t - s.t) / (k.steps[j + 1].t - s.t)
+    let p = if s.ease.len() == 0 { x } else { lot_ease(s.ease[if i < s.ease.len() { i } else { 0 }], x) }
+    if s.bend is .Some(b) { if i < 3 { return b.point(if s.ease.len() == 0 { x } else { lot_ease(s.ease[0], x) }, i) } }
+    s.s[i] + ((if i < s.e.len() { s.e[i] } else { s.s[i] }) - s.s[i]) * p
+}
+/// The moment whose value counts at `t`.
+fn LotTrack.around(k: LotTrack, t: f64) -> f64 {
+    let first = k.steps[0].t
+    let last = k.steps[k.steps.len() - 1].t
+    if k.after is .Stay || t <= last || last <= first { return t }
+    let turns = std.f64.floor((t - first) / (last - first))
+    let far = t - first - turns * (last - first)
+    if k.after is .Swing && turns - std.f64.floor(turns / 2.0) * 2.0 == 1.0 { last - far } else { first + far }
+}
+fn LotTrack.one(k: LotTrack, t: f64) -> f64 { k.at(t, 0) }
+fn LotTrack.size(k: LotTrack) -> u64 { if k.steps.len() > 0 { k.steps[0].s.len() } else { k.still.len() } }
+fn LotTrack.moves(k: LotTrack) -> bool { k.steps.len() > 0 }
+/// The largest first number it ever takes.
+fn LotTrack.most(k: LotTrack) -> f64 {
+    if k.steps.len() == 0 { return k.one(0.0) }
+    let m = k.steps[0].s[0]
+    for s in k.steps { if s.s.len() > 0 { m = std.num.max(m, s.s[0]) }; if s.e.len() > 0 { m = std.num.max(m, s.e[0]) } }
+    m
+}
+
+// ---- outlines
+
+/// An outline as Lottie keeps it. Each point holds itself, the handle before it and the handle after it, all in full coordinates.
+struct LotPath { closed: bool, p: Vec<[f64; 6]> }
+
+struct LotFormStep { t: f64, hold: bool, ease: [f64; 4], s: LotPath, e: LotPath }
+struct LotForm { still: LotPath, steps: Vec<LotFormStep> }
+
+/// `closed` is what older files say outside the outline.
+fn lot_path(v: std.json.Value, closed: Option<bool>) -> LotPath {
+    let c = if closed is .Some(x) { x } else { lot_num(v, "c", 0.0) != 0.0 }
+    let o = LotPath { closed: c, p: [] }
+    let .Some(p) = v.get_view("v") else { return o }
+    let .Some(a) = v.get_view("i") else { return o }
+    let .Some(b) = v.get_view("o") else { return o }
+    for k in 0..p.len() {
+        let q = lot_pair(p, k)
+        let i = lot_pair(a, k)
+        let u = lot_pair(b, k)
+        o.p.push([q.0, q.1, q.0 + i.0, q.1 + i.1, q.0 + u.0, q.1 + u.1])
+    }
+    o
+}
+fn lot_pair(v: std.json.Value, k: u64) -> (f64, f64) {
+    let .Some(q) = v.at_view(k) else { return (0.0, 0.0) }
+    (if q.at_view(0) is .Some(x) { lot_one(x, 0.0) } else { 0.0 }, if q.at_view(1) is .Some(x) { lot_one(x, 0.0) } else { 0.0 })
+}
+
+fn LotForm.read(v: std.json.Value, k: str, closed: Option<bool>) -> LotForm {
+    let none = LotForm { still: LotPath { closed: false, p: [] }, steps: [] }
+    let .Some(p) = v.get_view(k) else { return none }
+    let .Some(q) = p.get_view("k") else { return none }
+    if q.is_object() { return LotForm { still: lot_path(q, closed), steps: [] } }
+    let o = none
+    for i in 0..q.len() {
+        let .Some(x) = q.at_view(i) else { continue }
+        let s = lot_first(x, "s", closed)
+        let e = lot_first(x, "e", closed)
+        let a = lot_eases(x)
+        o.steps.push(LotFormStep { t: lot_num(x, "t", 0.0), hold: lot_num(x, "h", 0.0) == 1.0, ease: if a.len() > 0 { a[0] } else { [0.0, 0.0, 1.0, 1.0] }, s: move s, e: move e })
+    }
+    let n = o.steps.len()
+    for i in 0..n {
+        if i + 1 < n && o.steps[i + 1].s.p.len() > 0 { o.steps[i].e = o.steps[i + 1].s.clone() }
+        if o.steps[i].s.p.len() == 0 && i > 0 { o.steps[i].s = o.steps[i - 1].e.clone() }
+    }
+    if n > 0 { o.still = o.steps[0].s.clone() }
+    o
+}
+fn lot_first(x: std.json.Value, k: str, closed: Option<bool>) -> LotPath {
+    if x.get_view(k) is .Some(q) { if q.at_view(0) is .Some(r) { return lot_path(r, closed) }; if q.is_object() { return lot_path(q, closed) } }
+    LotPath { closed: false, p: [] }
+}
+
+fn LotForm.at(k: LotForm, t: f64) -> LotPath {
+    let n = k.steps.len()
+    if n == 0 || t < k.steps[0].t { return k.still.clone() }
+    let j: u64 = 0
+    while j + 1 < n && k.steps[j + 1].t <= t { j += 1 }
+    let s = k.steps[j]
+    if j + 1 == n || s.hold { return s.s.clone() }
+    let p = lot_ease(s.ease, (t - s.t) / (k.steps[j + 1].t - s.t))
+    let o = LotPath { closed: k.still.closed, p: Vec.with_capacity<[f64; 6]>(s.s.p.len()) }
+    for i in 0..std.num.min(s.s.p.len(), s.e.p.len()) {
+        let q = s.s.p[i]
+        for c in 0..6u64 { q[c] += (s.e.p[i][c] - q[c]) * p }
+        o.p.push(q)
+    }
+    o
+}
+
+// ---- placing
+
+/// A transform with depth: where x, y and z go, then the shift. Points are multiplied from the left, as in lottie-web.
+@derive(Copy)
+struct LotMat { m: [f64; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] }
+
+/// `n` after `m`.
+fn LotMat.then(m: LotMat, n: LotMat) -> LotMat {
+    let o = LotMat {}
+    for r in 0..4u64 {
+        for c in 0..3u64 {
+            let x = m.m[r * 3] * n.m[c] + m.m[r * 3 + 1] * n.m[3 + c] + m.m[r * 3 + 2] * n.m[6 + c]
+            o.m[r * 3 + c] = if r == 3 { x + n.m[9 + c] } else { x }
+        }
+    }
+    o
+}
+fn LotMat.shift(m: LotMat, x: f64, y: f64, z: f64) -> LotMat { let o = m; o.m[9] += x; o.m[10] += y; o.m[11] += z; o }
+fn LotMat.scale(m: LotMat, x: f64, y: f64, z: f64) -> LotMat { m.then(LotMat { m: [x, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, z, 0.0, 0.0, 0.0] }) }
+/// Clockwise about z, in degrees.
+fn LotMat.turn(m: LotMat, deg: f64) -> LotMat {
+    if deg == 0.0 { return m }
+    let (s, c) = std.f64.sin_cos(deg * PI / 180.0)
+    m.then(LotMat { m: [c, s, 0.0, 0.0 - s, c, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] })
+}
+fn LotMat.turn_y(m: LotMat, deg: f64) -> LotMat {
+    if deg == 0.0 { return m }
+    let (s, c) = std.f64.sin_cos(deg * PI / 180.0)
+    m.then(LotMat { m: [c, 0.0, s, 0.0, 1.0, 0.0, 0.0 - s, 0.0, c, 0.0, 0.0, 0.0] })
+}
+fn LotMat.turn_x(m: LotMat, deg: f64) -> LotMat {
+    if deg == 0.0 { return m }
+    let (s, c) = std.f64.sin_cos(deg * PI / 180.0)
+    m.then(LotMat { m: [1.0, 0.0, 0.0, 0.0, c, 0.0 - s, 0.0, s, c, 0.0, 0.0, 0.0] })
+}
+fn LotMat.skew(m: LotMat, deg: f64, axis: f64) -> LotMat {
+    if deg == 0.0 { return m }
+    m.turn(axis).then(LotMat { m: [1.0, 0.0, 0.0, 0.0 - std.f64.tan(deg * PI / 180.0), 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] }).turn(0.0 - axis)
+}
+/// Seen from the front.
+fn LotMat.flat(m: LotMat) -> Matrix { Matrix { a: m.m[0], b: m.m[3], c: m.m[9], d: m.m[1], e: m.m[4], f: m.m[10] } }
+
+/// Anchor, place, scale, skew and turn. Layers, groups and repeaters all have one.
+struct LotMover { a: LotTrack, p: LotTrack, apart: bool, py: LotTrack, pz: LotTrack, s: LotTrack, r: LotTrack, rx: LotTrack, ry: LotTrack, or: LotTrack, sk: LotTrack, sa: LotTrack, deep: bool, face: bool }
+
+fn LotMover.read(v: std.json.Value, face: bool) -> LotMover {
+    let none: [f64; 3] = [0.0, 0.0, 0.0]
+    let deep = v.get_view("rx") is .Some(_)
+    let o = LotMover { a: lot_track(v, "a", none), p: LotTrack.of(none), apart: false, py: LotTrack.of(none), pz: LotTrack.of(none), s: lot_track(v, "s", [100.0, 100.0, 100.0]), r: lot_track(v, if deep { "rz" } else { "r" }, none), rx: lot_track(v, "rx", none), ry: lot_track(v, "ry", none), or: lot_track(v, "or", none), sk: lot_track(v, "sk", none), sa: lot_track(v, "sa", none), deep, face }
+    if v.get_view("p") is .Some(p) {
+        if lot_num(p, "s", 0.0) != 0.0 {
+            o.apart = true
+            o.p = lot_track(p, "x", none)
+            o.py = lot_track(p, "y", none)
+            o.pz = lot_track(p, "z", none)
+        } else { o.p = LotTrack.read(p, none) }
+    }
+    o
+}
+
+fn LotMover.spot(o: LotMover, t: f64) -> [f64; 3] { if o.apart { [o.p.one(t), o.py.one(t), o.pz.one(t)] } else { [o.p.at(t, 0), o.p.at(t, 1), o.p.at(t, 2)] } }
+
+fn LotMover.at(o: LotMover, t: f64) -> LotMat {
+    let m = LotMat {}.shift(0.0 - o.a.at(t, 0), 0.0 - o.a.at(t, 1), o.a.at(t, 2)).scale(o.s.at(t, 0) / 100.0, o.s.at(t, 1) / 100.0, if o.s.size() > 2 { o.s.at(t, 2) / 100.0 } else { 1.0 }).skew(o.sk.one(t), o.sa.one(t)).turn(o.r.one(t))
+    if o.deep { m = m.turn_y(o.ry.one(t)).turn_x(o.rx.one(t)).turn(o.or.at(t, 2)).turn_y(o.or.at(t, 1)).turn_x(o.or.at(t, 0)) }
+    if o.face { m = m.turn(o.heading(t)) }
+    let p = o.spot(t)
+    m.shift(p[0], p[1], 0.0 - p[2])
+}
+
+/// The direction it moves in, for layers that face along their path.
+fn LotMover.heading(o: LotMover, t: f64) -> f64 {
+    let n = o.p.steps.len()
+    if n == 0 { return 0.0 }
+    let first = o.p.steps[0].t
+    let last = o.p.steps[n - 1].t
+    let (a, b) = if t <= first { (o.spot(first), o.spot(first + 0.01)) } else if t >= last { (o.spot(last - 0.05), o.spot(last)) } else { (o.spot(t - 0.01), o.spot(t)) }
+    std.f64.atan2(b[1] - a[1], b[0] - a[0]) * 180.0 / PI
+}

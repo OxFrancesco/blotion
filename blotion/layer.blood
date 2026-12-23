@@ -7,11 +7,14 @@ pub fn Frame.open(mut f: Frame) -> Frame { f.open_as(true) }
 /// The same for a scene that fills the whole frame, which is quicker.
 pub fn Frame.open_solid(mut f: Frame) -> Frame { f.open_as(false) }
 
-fn Frame.open_as(mut f: Frame, glass: bool) -> Frame {
+fn Frame.open_as(mut f: Frame, glass: bool) -> Frame { let (w, h) = (f.w, f.h); f.open_sized(w, h, glass) }
+
+/// A group of any even size.
+fn Frame.open_sized(mut f: Frame, w: u64, h: u64, glass: bool) -> Frame {
     let g = Frame.new(2, 2)
     let found = false
-    for i in 0..f.spare.len() { if !found && f.spare[i].w == f.w && f.spare[i].h == f.h && (f.spare[i].alpha.len() > 0) == glass { std.mem.swap(mut g, mut f.spare[i]); found = true } }
-    if !found { if f.plan { g.w = f.w; g.h = f.h; if glass { g.alpha = [0u8] } } else { g = if glass { Frame.glass(f.w, f.h) } else { Frame.new(f.w, f.h) } } }
+    for i in 0..f.spare.len() { if !found && f.spare[i].w == w && f.spare[i].h == h && (f.spare[i].alpha.len() > 0) == glass { std.mem.swap(mut g, mut f.spare[i]); found = true } }
+    if !found { if f.plan { g.w = w; g.h = h; if glass { g.alpha = [0u8] } } else { g = if glass { Frame.glass(w, h) } else { Frame.new(w, h) } } }
     g.plan = f.plan
     g.lean = f.lean
     g.turn = f.turn

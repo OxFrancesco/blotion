@@ -39,6 +39,7 @@ You need Debian 13 on x86-64. Setup takes under a minute.
 | [`overlay`](examples/overlay/main.blood) | A see-through name tag that takes props |
 | [`gallery`](examples/gallery/main.blood) | One page for each kind of thing it draws |
 | [`bench/mix`](bench/mix/main.blood) | Blurred backdrops, transitions, captions and a volume curve, with [the same scene in Remotion](bench/remotion/src/index.jsx) |
+| [`bench/lottie`](bench/lottie/match.sh) | Small Lottie files for every feature the player has, scored against lottie-web |
 
 ## How a video is written
 
@@ -67,6 +68,7 @@ while j.next(mut f)? is .Some(n) {
 | `interpolate()`, `spring()` | `track`, `Spring.at` |
 | `<Sequence>`, `<TransitionSeries>` | `sequence`, `Series` |
 | `<OffthreadVideo>`, `<Audio>`, `<Img>` | `Frame.video`, `Frame.sound`, `Frame.picture` |
+| `<Lottie>` | `Lottie.load`, then `Frame.lottie` |
 | Text in a `<div>` | `Setter.set`, then `Frame.stamp` |
 | Styles | `Look`: opacity, round corners, clipping, transform, blend mode |
 | A wrapper with its own opacity or filter | `Frame.open`, draw, `Frame.close` |
