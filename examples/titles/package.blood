@@ -2,5 +2,5 @@
 Package {
     name: "titles"
     entry: "titles.main"
-    deps: [Dep { name: "blotion", allow_ffi: true }, Dep { name: "motion" }]
+    deps: [Dep { name: "blotion", allow_ffi: true }]
 }

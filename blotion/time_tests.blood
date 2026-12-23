@@ -1,18 +1,117 @@
 namespace blotion
 
+fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
 test "round goes half up like JavaScript" {
-    assert blotion.round(2.5) == 3
-    assert blotion.round(-2.5) == -2
-    assert blotion.round(249.23) == 249
+    assert round(2.5) == 3
+    assert round(-2.5) == -2
+    assert round(249.23) == 249
 }
 
 test "track clamps and hits its keys" {
     let k: Vec<f64> = [0.0, 10.0, 30.0]
     let v: Vec<f64> = [1.0, 2.0, 0.0]
-    let e = motion.Ease.Bezier { x1: 0.77, y1: 0.0, x2: 0.175, y2: 1.0 }
-    assert blotion.track(-5.0, k.view_of(), v.view_of(), e) == 1.0
-    assert blotion.track(10.0, k.view_of(), v.view_of(), e) == 2.0
-    assert blotion.track(99.0, k.view_of(), v.view_of(), e) == 0.0
-    let mid = blotion.track(5.0, k.view_of(), v.view_of(), e)
+    let e = bezier(0.77, 0.0, 0.175, 1.0)
+    assert track(-5.0, k.view_of(), v.view_of(), e) == 1.0
+    assert track(10.0, k.view_of(), v.view_of(), e) == 2.0
+    assert track(99.0, k.view_of(), v.view_of(), e) == 0.0
+    let mid = track(5.0, k.view_of(), v.view_of(), e)
     assert mid > 1.4 && mid < 1.6
+}
+
+// The numbers below are what Remotion 4.0.550 answers for the same questions.
+
+test "interpolate treats the outside as Remotion does" {
+    assert near(interpolate(15.0, [0.0, 10.0], [0.0, 1.0], linear(), .Extend, .Extend), 1.5, 1.0e-9)
+    assert near(interpolate(-5.0, [0.0, 10.0], [0.0, 1.0], linear(), .Extend, .Extend), -0.5, 1.0e-9)
+    assert near(interpolate(15.0, [0.0, 10.0], [0.0, 1.0], linear(), .Extend, .Clamp), 1.0, 1.0e-9)
+    assert near(interpolate(15.0, [0.0, 10.0], [0.0, 1.0], linear(), .Extend, .Wrap), 0.5, 1.0e-9)
+    assert near(interpolate(15.0, [0.0, 10.0], [0.0, 1.0], linear(), .Extend, .Identity), 15.0, 1.0e-9)
+    assert near(interpolate(23.0, [0.0, 10.0, 40.0], [0.0, 5.0, -20.0], linear(), .Extend, .Extend), -5.833333, 1.0e-6)
+}
+
+fn matches(e: Ease, want: [f64; 6]) -> bool {
+    let at: [f64; 6] = [0.0, 0.1, 0.25, 0.5, 0.8, 1.0]
+    for i in 0..6u64 { if !near(e.at(at[i]), want[i], 2.0e-5) { return false } }
+    true
+}
+
+test "easings match Remotion's" {
+    assert matches(ease(.Quad), [0.0, 0.01, 0.0625, 0.25, 0.64, 1.0])
+    assert matches(ease(.Cubic), [0.0, 0.001, 0.015625, 0.125, 0.512, 1.0])
+    assert matches(ease(.Poly(4.0)), [0.0, 0.0001, 0.003906, 0.0625, 0.4096, 1.0])
+    assert matches(ease(.Sin), [0.0, 0.012312, 0.07612, 0.292893, 0.690983, 1.0])
+    assert matches(ease(.Circle), [0.0, 0.005013, 0.031754, 0.133975, 0.4, 1.0])
+    assert matches(ease(.Exp), [0.000977, 0.001953, 0.005524, 0.03125, 0.25, 1.0])
+    assert matches(ease(.Elastic(1.0)), [0.0, 0.08364, 0.442389, 1.0, 1.023873, 1.0])
+    assert matches(ease(.Elastic(2.0)), [0.0, 0.220498, 1.0, 1.353553, 0.990881, 1.0])
+    assert matches(ease(.Back(1.70158)), [0.0, -0.014314, -0.064137, -0.087698, 0.294198, 1.0])
+    assert matches(ease(.Bounce), [0.0, 0.075625, 0.472656, 0.765625, 0.94, 1.0])
+    assert matches(bezier(0.42, 0.0, 1.0, 1.0), [0.0, 0.017027, 0.093465, 0.315357, 0.691634, 1.0])
+    assert matches(bezier(0.77, 0.0, 0.175, 1.0), [0.0, 0.006445, 0.052889, 0.595971, 0.974362, 1.0])
+    assert matches(ease(.Cubic).out(), [0.0, 0.271, 0.578125, 0.875, 0.992, 1.0])
+    assert matches(ease(.Cubic).in_out(), [0.0, 0.004, 0.0625, 0.5, 0.968, 1.0])
+    assert matches(ease(.Step0), [0.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    assert matches(ease(.Step1), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+}
+
+fn springs(s: Spring, want: [f64; 8]) -> bool {
+    let at: [f64; 8] = [0.0, 1.0, 3.0, 7.0, 12.0, 20.0, 35.0, 60.0]
+    for i in 0..8u64 { if !near(s.at(at[i], 30.0), want[i], 2.0e-5) { return false } }
+    true
+}
+
+test "springs match Remotion's" {
+    assert springs(Spring {}, [0.0, 0.049415, 0.3403, 0.973534, 1.153123, 0.978909, 1.003341, 1.000024])
+    assert springs(Spring { stiffness: 200.0, damping: 20.0, mass: 0.5 }, [0.0, 0.144305, 0.593994, 0.946713, 0.996981, 0.999977, 1.0, 1.0])
+    assert springs(Spring { damping: 200.0 }, [0.0, 0.044625, 0.264241, 0.67676, 0.908422, 0.990243, 0.999891, 1.0])
+    assert springs(Spring { clamp: true }, [0.0, 0.049415, 0.3403, 0.973534, 1.0, 0.978909, 1.0, 1.0])
+    assert springs(Spring { frames: 40.0 }, [0.0, 0.02511, 0.189072, 0.679194, 1.092398, 1.10414, 0.981225, 1.0])
+    assert springs(Spring { delay: 5.0 }, [0.0, 0.0, 0.0, 0.173816, 0.973534, 1.074591, 1.00217, 1.000113])
+    assert springs(Spring { frames: 40.0, reverse: true }, [0.996846, 0.994185, 0.987921, 0.975663, 0.981963, 1.10414, 0.430479, 0.0])
+}
+
+test "a spring settles when Remotion says so" {
+    assert Spring {}.settles(30.0) == 28.0
+    assert Spring { damping: 200.0 }.settles(30.0) == 23.0
+    assert Spring { stiffness: 200.0, damping: 20.0, mass: 0.5 }.settles(60.0) == 23.0
+    assert Spring { rest: 0.001 }.settles(30.0) == 39.0
+}
+
+test "colours mix as in Remotion" {
+    assert track_rgb(0.5, [0.0, 1.0], [0xff0000, 0x0000ff]) == 0x800080
+    assert track_rgb(12.0, [0.0, 10.0, 20.0], [0xff0000, 0x00ff00, 0x0000ff]) == 0x00cc33
+}
+
+test "random is steady and spread out" {
+    assert random("a") == random("a") && random("a") != random("b")
+    let sum: f64 = 0.0
+    for i in 0..2000u64 { sum += random("x$i") }
+    assert near(sum / 2000.0, 0.5, 0.03)
+}
+
+test "sequences, loops and freezes" {
+    assert sequence(4, 5, 10) == .None && sequence(15, 5, 10) == .None
+    assert sequence(7, 5, 10) == .Some(2) && sequence(0, -3, 10) == .Some(3)
+    assert repeat(25, 10, 3) == .Some((2, 5)) && repeat(30, 10, 3) == .None && repeat(30, 10, 0) == .Some((3, 0))
+    assert freeze(12, 10, 10, 20) == 10 && freeze(20, 10, 10, 20) == 20
+}
+
+test "a transition overlaps its scenes and shortens the whole" {
+    let s = Series.new(30)
+    s.scene(60)
+    s.transition(.Fade, even_timing(20))
+    s.scene(60)
+    s.overlay(10)
+    assert s.frames() == 100
+    assert s.at(39).len() == 1 && s.at(60).len() == 1
+    let both = s.at(45)
+    assert both.len() == 2 && both[0].frame == 45 && both[1].frame == 5 && near(both[1].progress, 0.25, 1.0e-9)
+    assert s.overlay_at(94) == .None && s.overlay_at(95) == .Some((0, 0, 10))
+}
+
+test "spring timing lasts as long as Remotion's" {
+    let t = Timing.Springy(Spring { damping: 200.0 })
+    assert t.frames(30.0) == 23
+    assert near(t.at(10.0, 30.0), 0.845413, 1.0e-4)
 }

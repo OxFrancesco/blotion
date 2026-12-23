@@ -1,0 +1,69 @@
+namespace mix
+
+const FPS: u64 = 30
+const TITLES: [str; 3] = ["Colour bars", "Fractal", "Life"]
+
+/// What every scene needs, drawn once.
+struct Kit { dir: str, titles: Vec<blotion.Stamp>, shade: blotion.Stamp, said: blotion.Captions }
+
+/// Scene `i` at its own frame `t`: the clip blurred behind, and sharp in a card that settles in.
+fn scene(mut f: blotion.Frame, k: Kit, i: u64, t: u64) needs { blotion.Native } fails { blotion.Refused } {
+    let clip = "${k.dir}/${["a", "b", "c"][i]}.mp4"
+    let at = t.to_f64() / FPS.to_f64()
+    let all = blotion.place(0, 0, 1080, 1920)
+    f.video(clip, at, all.inset(-90.0).fit(1920, 1080, true), blotion.Look {})?
+    f.blur(30.0)
+    f.tone(blotion.Tone {}.brightness(0.6), .None)
+    let s = 0.9 + 0.1 * blotion.Spring { damping: 14.0 }.at(t.to_f64(), FPS.to_f64())
+    let card = blotion.Place { x: 60.0, y: 690.0, w: 960.0, h: 540.0 }
+    let look = blotion.Look { matrix: .Some(blotion.Matrix {}.scale(s, s).around(540.0, 960.0)) }
+    f.stamp(k.shade, card.x, card.y + 24.0, blotion.ink(0), blotion.Look { opacity: 0.5, matrix: look.matrix })
+    f.video(clip, at, card, blotion.Look { radius: 36.0, matrix: look.matrix })?
+    let rise = blotion.track(t.to_f64(), [0.0, 18.0], [60.0, 0.0], blotion.bezier(0.22, 1.0, 0.36, 1.0))
+    let show = blotion.track(t.to_f64(), [0.0, 18.0], [0.0, 1.0], blotion.linear())
+    f.stamp(k.titles[i], 60.0, 500.0 + rise, blotion.ink(0xffffff), blotion.Look { opacity: show })
+}
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused, std.sys.IoError, std.Malformed } {
+    let c = blotion.cli()?
+    if c.args.len() != 1 { fail blotion.Refused { why: "usage: mix render OUT.mp4 -- CLIPS_DIR" } }
+    let dir = c.args[0].clone()
+    let type = blotion.Setter.new()
+    let bold = type.font("$dir/bold.ttf")?
+    let title = blotion.Font { slot: bold, size: 96.0, tracking: -2.0 }
+    let words = blotion.parse_captions(std.sys.Fs.read_text("$dir/captions.json")?)?
+    let kit = Kit {
+        dir: dir.clone(),
+        titles: [type.block([s.clone()], title, 120.0, 960.0, 0.5)? for s in TITLES],
+        shade: blotion.shadow(960.0, 540.0, 36.0, 60.0),
+        said: type.captions(blotion.pages(words, 1200.0), blotion.CaptionStyle { font: blotion.Font { slot: bold, size: 72.0 }, x: 540.0, y: 1500.0, width: 920.0, line: 1.2, active: 0xffd400, outline: 8.0 })?,
+    }
+    let show = blotion.Series.new(FPS)
+    show.scene(210)
+    show.transition(.Fade, blotion.even_timing(20))
+    show.scene(210)
+    show.transition(.Slide(.Right), blotion.Timing.Even { frames: 20, ease: blotion.ease(.Cubic).in_out() })
+    show.scene(220)
+    let j = c.start(blotion.Video { w: 1080, h: 1920, fps: FPS, frames: show.frames() })?
+    let f = j.frame()
+    while j.next(mut f)? is .Some(n) {
+        for s in show.at(n) {
+            if s.into is .Some(how) {
+                let g = f.open_solid()
+                scene(mut g, kit, s.index, s.frame)?
+                f.transition(move g, how, s.progress)
+            } else { scene(mut f, kit, s.index, s.frame)? }
+        }
+        f.captions(kit.said, n.to_f64() * 1000.0 / FPS.to_f64())
+        f.sound("$dir/tone.wav", n.to_f64() / FPS.to_f64(), blotion.Sound { volume: blotion.track(n.to_f64(), [0.0, 30.0, 570.0, 599.0], [0.0, 1.0, 1.0, 0.0], blotion.linear()) })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch {
+            blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 }
+            _ => { std.sys.Stdio.eprintln("cannot read the captions"); 1 }
+        }
+    }
+}

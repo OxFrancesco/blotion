@@ -3,7 +3,7 @@ namespace titles
 const LINES: [str; 3] = ["Video from code", "Drawn in Blood", "On every core"]
 const BARS: [u32; 3] = [0xdc1f3a, 0x3a7bdc, 0xe8b840]
 
-fn out() -> motion.Ease { motion.Ease.Bezier { x1: 0.16, y1: 1.0, x2: 0.3, y2: 1.0 } }
+fn out() -> blotion.Ease { blotion.bezier(0.16, 1.0, 0.3, 1.0) }
 
 /// Frame `n`: a bar grows from the left, and the line rises out from behind it.
 fn draw(mut f: blotion.Frame, lines: Vec<blotion.Stamp>, n: u64) {

@@ -30,6 +30,9 @@ pub extern service Native {
     fn cores() -> u32 = "blot_cores"
     fn workdir(near: [u8], mut out: [u8]) -> i64 = "blot_workdir"
     fn unlink(path: [u8]) = "blot_unlink"
+    fn serve(port: u32) -> i32 = "blot_serve"
+    fn request(mut path: [u8]) -> i64 = "blot_request"
+    fn reply(kind: [u8], body: [u8]) = "blot_reply"
 }
 
 /// Something Blotion was asked for and can't do, in words.

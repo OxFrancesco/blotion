@@ -1,0 +1,102 @@
+namespace blotion
+
+/// Colour filters as one step, however many you chain. CSS `filter`, except `blur`, which is `Frame.blur`.
+@derive(Copy)
+pub struct Tone { a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 0.0, e: f64 = 0.0, f: f64 = 1.0, g: f64 = 0.0, h: f64 = 0.0, i: f64 = 0.0, j: f64 = 0.0, k: f64 = 1.0, l: f64 = 0.0 }
+
+fn Tone.then(m: Tone, n: Tone) -> Tone {
+    Tone {
+        a: n.a * m.a + n.b * m.e + n.c * m.i, b: n.a * m.b + n.b * m.f + n.c * m.j, c: n.a * m.c + n.b * m.g + n.c * m.k, d: n.a * m.d + n.b * m.h + n.c * m.l + n.d,
+        e: n.e * m.a + n.f * m.e + n.g * m.i, f: n.e * m.b + n.f * m.f + n.g * m.j, g: n.e * m.c + n.f * m.g + n.g * m.k, h: n.e * m.d + n.f * m.h + n.g * m.l + n.h,
+        i: n.i * m.a + n.j * m.e + n.k * m.i, j: n.i * m.b + n.j * m.f + n.k * m.j, k: n.i * m.c + n.j * m.g + n.k * m.k, l: n.i * m.d + n.j * m.h + n.k * m.l + n.l,
+    }
+}
+
+pub fn Tone.brightness(t: Tone, x: f64) -> Tone { t.then(Tone { a: x, f: x, k: x }) }
+pub fn Tone.contrast(t: Tone, x: f64) -> Tone { let o = 0.5 - 0.5 * x; t.then(Tone { a: x, f: x, k: x, d: o, h: o, l: o }) }
+pub fn Tone.saturate(t: Tone, s: f64) -> Tone {
+    t.then(Tone { a: 0.213 + 0.787 * s, b: 0.715 - 0.715 * s, c: 0.072 - 0.072 * s, e: 0.213 - 0.213 * s, f: 0.715 + 0.285 * s, g: 0.072 - 0.072 * s, i: 0.213 - 0.213 * s, j: 0.715 - 0.715 * s, k: 0.072 + 0.928 * s })
+}
+pub fn Tone.grayscale(t: Tone, x: f64) -> Tone { t.saturate(1.0 - unit(x)) }
+pub fn Tone.sepia(t: Tone, x: f64) -> Tone {
+    let s = 1.0 - unit(x)
+    t.then(Tone { a: 0.393 + 0.607 * s, b: 0.769 - 0.769 * s, c: 0.189 - 0.189 * s, e: 0.349 - 0.349 * s, f: 0.686 + 0.314 * s, g: 0.168 - 0.168 * s, i: 0.272 - 0.272 * s, j: 0.534 - 0.534 * s, k: 0.131 + 0.869 * s })
+}
+pub fn Tone.invert(t: Tone, x: f64) -> Tone { let k = 1.0 - 2.0 * unit(x); t.then(Tone { a: k, f: k, k, d: unit(x), h: unit(x), l: unit(x) }) }
+pub fn Tone.hue(t: Tone, deg: f64) -> Tone {
+    let (s, c) = std.f64.sin_cos(deg * PI / 180.0)
+    t.then(Tone {
+        a: 0.213 + c * 0.787 - s * 0.213, b: 0.715 - c * 0.715 - s * 0.715, c: 0.072 - c * 0.072 + s * 0.928,
+        e: 0.213 - c * 0.213 + s * 0.143, f: 0.715 + c * 0.285 + s * 0.140, g: 0.072 - c * 0.072 - s * 0.283,
+        i: 0.213 - c * 0.213 - s * 0.787, j: 0.715 - c * 0.715 + s * 0.715, k: 0.072 + c * 0.928 + s * 0.072,
+    })
+}
+/// Pulls everything towards one colour. `x` of 1 is only that colour.
+pub fn Tone.tint(t: Tone, rgb: u32, x: f64) -> Tone {
+    let k = 1.0 - x
+    t.then(Tone { a: k, f: k, k, d: ((rgb >> 16) & 255).to_f64() / 255.0 * x, h: ((rgb >> 8) & 255).to_f64() / 255.0 * x, l: (rgb & 255).to_f64() / 255.0 * x })
+}
+
+/// Changes the colours of everything drawn so far, all over or inside one box.
+pub fn Frame.tone(mut f: Frame, t: Tone, inside: Option<Place>) {
+    let q = inside ?? place(0, 0, f.w, f.h)
+    if f.noted(12, [t.a, t.b, t.c, t.d, t.e, t.f, t.g, t.h, t.i, t.j, t.k, t.l, q.x, q.y, q.w, q.h]) { return }
+    // The same step in video's own numbers: to RGB, through the filter and back, folded into one.
+    let to: Tone = Tone { a: 1.0 / 219.0, b: 0.0, c: 1.5748 / 224.0, e: 1.0 / 219.0, f: -0.187324 / 224.0, g: -0.468124 / 224.0, i: 1.0 / 219.0, j: 1.8556 / 224.0, k: 0.0 }
+    let m = to.then(t)
+    let y: Tone = Tone { a: 0.2126 * 219.0, b: 0.7152 * 219.0, c: 0.0722 * 219.0, e: -0.114572 * 224.0, f: -0.385428 * 224.0, g: 0.5 * 224.0, i: 0.5 * 224.0, j: -0.454153 * 224.0, k: -0.045847 * 224.0 }
+    let r = m.then(y)
+    let n: [i32; 12] = [0; 12]
+    let v: [f64; 12] = [r.a, r.b, r.c, r.d, r.e, r.f, r.g, r.h, r.i, r.j, r.k, r.l]
+    for i in 0..12u64 { n[i] = std.f64.round(v[i] * 4096.0).to_i32() }
+    let e = edge_of(q, 0.0).span(f.w, f.h)
+    let x0 = e.x / 2
+    let y0 = e.y / 2
+    let x1 = (e.x + e.w) / 2
+    let y1 = (e.y + e.h) / 2
+    if x1 <= x0 { return }
+    let w = x1 - x0
+    let n4 = f.w * f.h
+    let glass = f.alpha.len() > 0
+    let us: Vec<i32> = Vec.filled<i32>(w, 0i32)
+    let vs: Vec<i32> = Vec.filled<i32>(w, 0i32)
+    let ls: Vec<i32> = Vec.filled<i32>(w, 0i32)
+    let al: Vec<i32> = Vec.filled<i32>(w, 255i32)
+    for row in y0..y1 {
+        let c = n4 + row * f.w / 2 + x0
+        let a = row * 2 * f.w + x0 * 2
+        let b = a + f.w
+        tone_read(f.px.view_of()[c..c + w], f.px.view_of()[c + n4 / 4..c + n4 / 4 + w], f.px.view_of()[a..a + w * 2], f.px.view_of()[b..b + w * 2], mut us.items.slice_mut(0, w), mut vs.items.slice_mut(0, w), mut ls.items.slice_mut(0, w))
+        if glass { for i in 0..w { al[i] = f.alpha[a + i * 2].to_i32() } }
+        tone_light(mut f.px.items.slice_mut(a, a + w * 2), us.view_of(), vs.view_of(), al.view_of(), n)
+        tone_light(mut f.px.items.slice_mut(b, b + w * 2), us.view_of(), vs.view_of(), al.view_of(), n)
+        tone_colour(mut f.px.items.slice_mut(c, c + w), ls.view_of(), us.view_of(), vs.view_of(), al.view_of(), n[4], n[5], n[6], n[7])
+        tone_colour(mut f.px.items.slice_mut(c + n4 / 4, c + n4 / 4 + w), ls.view_of(), us.view_of(), vs.view_of(), al.view_of(), n[8], n[9], n[10], n[11])
+    }
+}
+
+/// The colours of a row, and how light each pair of pixels is with the pair below.
+@overflow(wrap)
+fn tone_read(u: [u8], v: [u8], a: [u8], b: [u8], mut us: [i32], mut vs: [i32], mut ls: [i32]) requires u.len == us.len && v.len == us.len && vs.len == us.len && ls.len == us.len && a.len == us.len * 2 && b.len == us.len * 2 {
+    for i in 0..us.len {
+        us[i] = u[i].to_i32() - 128
+        vs[i] = v[i].to_i32() - 128
+        ls[i] = ((a[i * 2].to_i32() + a[i * 2 + 1].to_i32() + b[i * 2].to_i32() + b[i * 2 + 1].to_i32() + 2) >> 2) - 16
+    }
+}
+
+@overflow(wrap)
+fn tone_light(mut d: [u8], us: [i32], vs: [i32], al: [i32], n: [i32; 12]) requires d.len == us.len * 2 && vs.len == us.len && al.len == us.len {
+    let (kl, ku, kv, ko) = (n[0], n[1], n[2], n[3] / 255)
+    for i in 0..us.len {
+        let o = ku * us[i] + kv * vs[i] + ko * al[i] + 2048
+        d[i * 2] = clamp8(16 + ((kl * (d[i * 2].to_i32() - 16) + o) >> 12))
+        d[i * 2 + 1] = clamp8(16 + ((kl * (d[i * 2 + 1].to_i32() - 16) + o) >> 12))
+    }
+}
+
+@overflow(wrap)
+fn tone_colour(mut d: [u8], ls: [i32], us: [i32], vs: [i32], al: [i32], kl: i32, ku: i32, kv: i32, ko: i32) requires ls.len == d.len && us.len == d.len && vs.len == d.len && al.len == d.len {
+    let o = ko / 255
+    for i in 0..d.len { d[i] = clamp8(128 + ((kl * ls[i] + ku * us[i] + kv * vs[i] + o * al[i] + 2048) >> 12)) }
+}

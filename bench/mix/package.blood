@@ -1,0 +1,6 @@
+/// The second benchmark: blurred backdrops, shadows, transitions, captions and sound. `mix render OUT.mp4 -- CLIPS_DIR`.
+Package {
+    name: "mix"
+    entry: "mix.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

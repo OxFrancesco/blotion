@@ -763,3 +763,54 @@ int64_t blot_workdir(const uint8_t *near, size_t n, uint8_t *out, size_t cap) {
   return k;
 }
 void blot_unlink(const uint8_t *path, size_t n) { char *p = text_of(path, n); if (remove(p)) { /* already gone */ } free(p); }
+
+// ---------------------------------------------------------------- preview server, for this computer only
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+static int door = -1, caller = -1;
+
+int32_t blot_serve(uint32_t port) {
+  signal(SIGPIPE, SIG_IGN);
+  int on = 1;
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  door = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+  if (door < 0 || bind(door, (struct sockaddr *)&a, sizeof a) || listen(door, 16)) FAIL("cannot listen on port %u: %s", port, strerror(errno));
+  return 0;
+}
+
+// Waits for a request and returns the path it asks for.
+int64_t blot_request(uint8_t *out, size_t cap) {
+  for (;;) {
+    caller = accept4(door, NULL, NULL, SOCK_CLOEXEC);
+    if (caller < 0) { if (errno == EINTR) continue; FAIL("the preview stopped: %s", strerror(errno)); }
+    struct timeval t = {.tv_sec = 2};
+    setsockopt(caller, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
+    char b[4096];
+    size_t n = 0;
+    while (n < sizeof b - 1) {
+      ssize_t r = recv(caller, b + n, sizeof b - 1 - n, 0);
+      if (r <= 0) break;
+      n += r; b[n] = 0;
+      if (strstr(b, "\r\n\r\n")) break;
+    }
+    b[n] = 0;
+    char *p = strncmp(b, "GET ", 4) ? NULL : b + 4, *e = p ? strchr(p, ' ') : NULL;
+    if (e && (size_t)(e - p) <= cap) { memcpy(out, p, e - p); return e - p; }
+    close(caller);
+  }
+}
+
+void blot_reply(const uint8_t *kind, size_t kn, const uint8_t *body, size_t n) {
+  char h[300];
+  int k = snprintf(h, sizeof h, "HTTP/1.1 %s\r\nContent-Type: %.*s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", kn ? "200 OK" : "404 Not Found", (int)(kn ? kn : 10), kn ? (const char *)kind : "text/plain", n);
+  const struct { const char *p; size_t n; } part[2] = {{h, k}, {(const char *)body, n}};
+  for (int i = 0; i < 2; i++) for (size_t at = 0; at < part[i].n;) {
+    ssize_t r = send(caller, part[i].p + at, part[i].n - at, 0);
+    if (r <= 0) { close(caller); return; }
+    at += r;
+  }
+  close(caller);
+}

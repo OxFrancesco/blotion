@@ -53,9 +53,9 @@ pub struct Look {
 }
 
 /// Working memory, kept between frames so drawing allocates nothing.
-pub struct Scratch { ix: Vec<u32>, fx: Vec<u16>, a: Vec<u16>, b: Vec<u16>, ca: Vec<u16>, cb: Vec<u16>, row: Vec<u8>, cov: Vec<u8>, keep: Vec<u8> }
+pub struct Scratch { cols: Cols, a: Vec<i16>, b: Vec<i16>, ca: Vec<i16>, cb: Vec<i16>, row: Vec<u8>, cov: Vec<u8>, keep: Vec<u8> }
 
-fn Scratch.new() -> Scratch { Scratch { ix: [], fx: [], a: [], b: [], ca: [], cb: [], row: [], cov: [], keep: [] } }
+fn Scratch.new() -> Scratch { Scratch { cols: Cols { ix: [], fx: [], base: [], ia: [], ib: [], wa: [], wb: [], quick: false }, a: [], b: [], ca: [], cb: [], row: [], cov: [], keep: [] } }
 
 /// One picture in planar 4:2:0, the layout decoders give and encoders want. Both sides are even.
 /// With transparency, `alpha` holds a byte a pixel and colours are already multiplied by it, over black.
@@ -235,21 +235,75 @@ fn run_over(mut d: [u8], s: [u8], m: [u8], base: i32, a: i32) requires s.len == 
 @overflow(wrap)
 fn run_dim(mut m: [u8], a: u32) { if a < 255 { for x in mut m { x = ((x.to_u32() * a + 127) / 255).to_u8() } } }
 
-/// One source row squeezed or stretched to the output's columns, 8 fraction bits kept.
+/// Which source samples each output column mixes: the left one, and how much of its neighbour in 128ths.
+/// The rest is the same thing arranged for shuffles, 16 columns from two loads of 16 bytes.
+struct Cols { ix: Vec<u32>, fx: Vec<u16>, base: Vec<u32>, ia: Vec<u8>, ib: Vec<u8>, wa: Vec<i16>, wb: Vec<i16>, quick: bool }
+
+/// Works out the columns, up to the next multiple of 16.
+fn Cols.plan(mut c: Cols, from: u64, w: u64, k: f64, at: f64, sw: u64) {
+    c.ix.clear(); c.fx.clear(); c.base.clear(); c.ia.clear(); c.ib.clear(); c.wa.clear(); c.wb.clear()
+    let n = (w + 15) / 16 * 16
+    for i in 0..n {
+        let (s, part) = split((from + i).to_f64() * k + at, sw)
+        let f = ((part + 1) / 2).to_i16()
+        c.ix.push(s.to_u32())
+        c.fx.push(f.to_u16())
+        c.wa.push(128 - f)
+        c.wb.push(f)
+    }
+    c.quick = sw >= 16
+    if !c.quick { return }
+    for g in 0..n / 8 {
+        let base = std.num.min(c.ix[g * 8].to_u64(), sw - 16)
+        c.base.push(base.to_u32())
+        // Even groups land in the low half of 16 bytes, odd ones in the high half. 0x80 leaves a zero.
+        for q in 0..16u64 {
+            if (q >= 8) == (g % 2 == 1) {
+                let s = c.ix[g * 8 + q % 8].to_u64() - base
+                if s + 1 > 15 { c.quick = false }
+                c.ia.push(s.to_u8())
+                c.ib.push((s + 1).to_u8())
+            } else { c.ia.push(0x80); c.ib.push(0x80) }
+        }
+    }
+}
+
+/// One source row squeezed or stretched to the output's columns, 7 fraction bits kept.
+fn across(row: [u8], c: Cols, mut out: [i16]) requires out.len % 16 == 0 {
+    if c.quick { across_quick(row, c.base.view_of(), c.ia.view_of(), c.ib.view_of(), c.wa.view_of(), c.wb.view_of(), mut out) }
+    else { across_plain(row, c.ix.view_of()[0..out.len], c.fx.view_of()[0..out.len], mut out) }
+}
+
 @overflow(wrap)
-fn across(row: [u8], ix: [u32], fx: [u16], mut out: [u16]) requires ix.len == out.len && fx.len == out.len {
+fn across_plain(row: [u8], ix: [u32], fx: [u16], mut out: [i16]) requires ix.len == out.len && fx.len == out.len {
     for i in 0..out.len {
         let s = ix[i].to_u64()
-        let f = fx[i].to_u32()
-        out[i] = (row[s].to_u32() * (256 - f) + row[s + 1].to_u32() * f).to_u16()
+        let f = fx[i].to_i32()
+        out[i] = (row[s].to_i32() * (128 - f) + row[s + 1].to_i32() * f).to_i16()
+    }
+}
+
+@overflow(wrap)
+fn across_quick(row: [u8], base: [u32], ia: [u8], ib: [u8], wa: [i16], wb: [i16], mut out: [i16]) requires out.len % 16 == 0 {
+    let g: u64 = 0
+    while g * 16 < out.len {
+        let u = std.simd.u8x16.load(row, base[g * 2].to_u64())
+        let v = std.simd.u8x16.load(row, base[g * 2 + 1].to_u64())
+        let at = g * 32
+        let a = std.simd.u8x16.swizzle(u, std.simd.u8x16.load(ia, at)) | std.simd.u8x16.swizzle(v, std.simd.u8x16.load(ia, at + 16))
+        let b = std.simd.u8x16.swizzle(u, std.simd.u8x16.load(ib, at)) | std.simd.u8x16.swizzle(v, std.simd.u8x16.load(ib, at + 16))
+        let s = std.simd.i16x16.widen_u8(a) * std.simd.i16x16.load_slice(wa, g * 16) + std.simd.i16x16.widen_u8(b) * std.simd.i16x16.load_slice(wb, g * 16)
+        std.simd.i16x16.store_slice(s, mut out, g * 16)
+        g += 1
     }
 }
 
 /// Two such rows blended into one line of the picture.
 @overflow(wrap)
-fn down(a: [u16], b: [u16], g: u32, mut out: [u8]) requires a.len == out.len && b.len == out.len {
-    let k = 256 - g
-    for i in 0..out.len { out[i] = ((a[i].to_u32() * k + b[i].to_u32() * g + 32768) >> 16).to_u8() }
+fn down(a: [i16], b: [i16], g: u32, mut out: [u8]) requires a.len == out.len && b.len == out.len {
+    let k = 256 - g.to_i32()
+    let q = g.to_i32()
+    for i in 0..out.len { out[i] = ((a[i].to_i32() * k + b[i].to_i32() * q + 16384) >> 15).to_u8() }
 }
 
 /// Splits a source position into a whole sample and 256ths, staying inside `n` samples.
@@ -261,7 +315,7 @@ fn split(p: f64, n: u64) -> (u64, u32) {
     (i.to_u64(), ((p - i) * 256.0 + 0.5).to_u32())
 }
 
-fn room16(mut v: Vec<u16>, n: u64) { while v.len() < n { v.push(0) } }
+fn room16(mut v: Vec<i16>, n: u64) { while v.len() < (n + 15) / 16 * 16 { v.push(0) } }
 fn room8(mut v: Vec<u8>, n: u64) { while v.len() < n { v.push(0) } }
 
 /// Fetches sampled rows of one plane, in order, keeping the last two so none is stretched twice.
@@ -269,13 +323,14 @@ struct Rows { a: u64, b: u64 }
 
 fn Rows.new() -> Rows { Rows { a: std.u64.MAX, b: std.u64.MAX } }
 
-fn Rows.get(mut r: Rows, src: [u8], sw: u64, row: u64, g: u32, ix: [u32], fx: [u16], mut a: Vec<u16>, mut b: Vec<u16>, mut out: [u8]) {
+fn Rows.get(mut r: Rows, src: [u8], sw: u64, row: u64, g: u32, c: Cols, mut a: Vec<i16>, mut b: Vec<i16>, mut out: [u8]) {
     let w = out.len
+    let n = (w + 15) / 16 * 16
     if r.a != row {
         if r.b == row { std.mem.swap(mut a, mut b); r.a = row; r.b = std.u64.MAX }
-        else { across(src[row * sw..(row + 1) * sw], ix, fx, mut a.items.slice_mut(0, w)); r.a = row }
+        else { across(src[row * sw..(row + 1) * sw], c, mut a.items.slice_mut(0, n)); r.a = row }
     }
-    if r.b != row + 1 { across(src[(row + 1) * sw..(row + 2) * sw], ix, fx, mut b.items.slice_mut(0, w)); r.b = row + 1 }
+    if r.b != row + 1 { across(src[(row + 1) * sw..(row + 2) * sw], c, mut b.items.slice_mut(0, n)); r.b = row + 1 }
     down(a.view_of()[0..w], b.view_of()[0..w], g, mut out)
 }
 
@@ -303,13 +358,7 @@ fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e
     let unit = m.kx == 1.0 && m.ky == 1.0 && std.f64.floor(m.x) == m.x && std.f64.floor(m.y) == m.y
         && b.x.to_f64() + m.x >= 0.0 && b.y.to_f64() + m.y >= 0.0 && (b.x + b.w).to_f64() + m.x <= sw.to_f64() && (b.y + b.h).to_f64() + m.y <= sh.to_f64()
     if !unit {
-        s.ix.clear()
-        s.fx.clear()
-        for i in 0..b.w {
-            let (at, part) = split((b.x + i).to_f64() * m.kx + m.x, sw)
-            s.ix.push(at.to_u32())
-            s.fx.push(part.to_u16())
-        }
+        s.cols.plan(b.x, b.w, m.kx, m.x, sw)
         room16(mut s.a, b.w); room16(mut s.b, b.w)
         if sa.len > 0 { room16(mut s.ca, b.w); room16(mut s.cb, b.w) }
     }
@@ -334,10 +383,9 @@ fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e
                 copy(mut s.keep.items.slice_mut(b.w - edge, b.w), dst[at + b.w - edge..at + b.w])
             }
             if unit { copy(mut dst[at..at + b.w], src[from..from + b.w]) }
-            else { rows.get(src, sw, row, g, s.ix.view_of(), s.fx.view_of(), mut s.a, mut s.b, mut dst[at..at + b.w]) }
+            else { rows.get(src, sw, row, g, s.cols, mut s.a, mut s.b, mut dst[at..at + b.w]) }
             if a < 255 {
-                let inner = b.w - 2 * b.rim
-                if inner > 0 { run_fade(mut dst[at + b.rim..at + b.rim + inner], s.keep.view_of()[b.rim..b.rim + inner], 255 - a) }
+                if b.w > 2 * b.rim { run_fade(mut dst[at + b.rim..at + b.w - b.rim], s.keep.view_of()[b.rim..b.w - b.rim], 255 - a) }
             }
             for i in 0..b.rim {
                 let l = e.at(b.x + i, y) * p.a / 255
@@ -348,14 +396,14 @@ fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e
             continue
         }
         if unit { copy(mut s.cov.items.slice_mut(0, b.w), sa[from..from + b.w]) }
-        else { covs.get(sa, sw, row, g, s.ix.view_of(), s.fx.view_of(), mut s.ca, mut s.cb, mut s.cov.items.slice_mut(0, b.w)) }
+        else { covs.get(sa, sw, row, g, s.cols, mut s.ca, mut s.cb, mut s.cov.items.slice_mut(0, b.w)) }
         if p.flat {
             shade(mut s.cov, e, b, y, full * p.a / 255, p.a)
             run_mask(mut dst[at..at + b.w], p.c, s.cov.view_of()[0..b.w])
             continue
         }
         if unit { copy(mut s.row.items.slice_mut(0, b.w), src[from..from + b.w]) }
-        else { rows.get(src, sw, row, g, s.ix.view_of(), s.fx.view_of(), mut s.a, mut s.b, mut s.row.items.slice_mut(0, b.w)) }
+        else { rows.get(src, sw, row, g, s.cols, mut s.a, mut s.b, mut s.row.items.slice_mut(0, b.w)) }
         let rim = b.rim
         if b.w > 2 * rim { run_over(mut dst[at + rim..at + b.w - rim], s.row.view_of()[rim..b.w - rim], s.cov.view_of()[rim..b.w - rim], p.base, (full * p.a / 255).to_i32()) }
         for i in 0..rim {

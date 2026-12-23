@@ -10,7 +10,7 @@ enum Mode { Plan, Work, Still, Studio, Done }
 struct Stretch { from: u64, to: u64, cost: u64 }
 
 /// Asks for one frame after another until the video is done. Behind it is a dry run, then a worker per share of the cores.
-pub struct Job { pub video: Video, cli: Cli, mode: Mode, n: u64, first: u64, last: u64, going: bool, keys: Vec<u64>, cues: Vec<Vec<Cue>>, sounds: Vec<Heard>, plan: Vec<Stretch>, turn: u64, shared: i64, enc: i64, dir: str, small: Vec<Frame>, server: Vec<Desk> }
+pub struct Job { pub video: Video, cli: Cli, mode: Mode, n: u64, first: u64, last: u64, going: bool, keys: Vec<u64>, cues: Vec<Vec<Cue>>, sounds: Vec<Heard>, plan: Vec<Stretch>, turn: u64, shared: i64, enc: i64, dir: str, small: Vec<Frame>, desk: Desk }
 
 /// Starts on what the command line asked for.
 pub fn Cli.start(move c: Cli, move v: Video) -> Job needs { Native, std.sys.Stdio } fails { Refused } {
@@ -22,7 +22,7 @@ pub fn Cli.start(move c: Cli, move v: Video) -> Job needs { Native, std.sys.Stdi
     if c.verb == "still" && c.at >= v.frames { fail Refused { why: "there are only ${v.frames} frames" } }
     if c.verb == "info" { std.sys.Stdio.write_out("{\"id\":\"${v.name}\",\"width\":${v.w},\"height\":${v.h},\"fps\":${v.fps},\"durationInFrames\":${v.frames}}\n") catch { _ => () } }
     let first = c.first
-    Job { video: move v, cli: move c, mode: move mode, n: first, first, last, going: false, keys: [], cues: [], sounds: [], plan: [], turn: 0, shared: 0, enc: 0, dir: "", small: [], server: [] }
+    Job { video: move v, cli: move c, mode: move mode, n: first, first, last, going: false, keys: [], cues: [], sounds: [], plan: [], turn: 0, shared: 0, enc: 0, dir: "", small: [], desk: Desk { asked: .None, sound: [], ready: false } }
 }
 
 /// The frame to draw on. See-through when the output keeps transparency.
@@ -30,12 +30,12 @@ pub fn Job.frame(j: Job) -> Frame {
     let glass = j.cli.clear || j.cli.pixels.starts_with("yuva")
     let f = if glass { Frame.glass(j.video.w, j.video.h) } else { Frame.new(j.video.w, j.video.h) }
     f.lean = 0.5 / j.video.fps.to_f64() - 0.0002
-    f.plan = j.mode is .Plan
+    f.plan = j.mode is .Plan || j.mode is .Studio
     f
 }
 
 /// The number of the next frame to draw on `f`, or `.None` when everything is done.
-pub fn Job.next(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio, std.sys.Net, std.sys.Fs } fails { Refused } {
+pub fn Job.next(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio, std.sys.Fs } fails { Refused } {
     if j.mode is .Plan {
         if j.going { j.take_notes(mut f); j.n += j.cli.every }
         j.going = true

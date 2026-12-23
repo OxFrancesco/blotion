@@ -1,0 +1,233 @@
+namespace blotion
+
+fn from_points(p: Vec<(f64, f64)>) -> Path {
+    let o = Path.new()
+    for i in 0..p.len() { if i == 0 { o.d.move_to(p[i].0, p[i].1) } else { o.d.line_to(p[i].0, p[i].1) } }
+    o.d.close()
+    o
+}
+
+/// A closed shape through `p`, its corners rounded: each is cut `r` away and joined through the point.
+pub fn rounded(p: Vec<(f64, f64)>, r: f64) -> Path {
+    let n = p.len()
+    if r <= 0.0 || n < 3 { return from_points(p) }
+    let o = Path.new()
+    for i in 0..n {
+        let a = p[(i + n - 1) % n]
+        let c = p[i]
+        let b = p[(i + 1) % n]
+        let la = std.f64.hypot(a.0 - c.0, a.1 - c.1)
+        let lb = std.f64.hypot(b.0 - c.0, b.1 - c.1)
+        let k = std.num.min(r, std.num.min(la, lb) / 2.0)
+        let sx = c.0 + (a.0 - c.0) * k / la
+        let sy = c.1 + (a.1 - c.1) * k / la
+        if i == 0 { o.d.move_to(sx, sy) } else { o.d.line_to(sx, sy) }
+        o.d.cubic_to(c.0, c.1, c.0, c.1, c.0 + (b.0 - c.0) * k / lb, c.1 + (b.1 - c.1) * k / lb)
+    }
+    o.d.close()
+    o
+}
+
+/// `makeRect`.
+pub fn rect_path(w: f64, h: f64, r: f64) -> Path { let o = Path.new(); svg.build_rect_path(mut o.d, 0.0, 0.0, w, h, r, r); o }
+/// `makeEllipse`.
+pub fn ellipse(rx: f64, ry: f64) -> Path { let o = Path.new(); svg.build_ellipse_path(mut o.d, rx, ry, rx, ry); o }
+/// `makeCircle`.
+pub fn circle(r: f64) -> Path { ellipse(r, r) }
+
+/// Which way a shape points.
+@derive(Copy, Eq)
+pub enum Side { Left, Right, Up, Down }
+
+/// `makeTriangle`: all sides `length` long.
+pub fn triangle(length: f64, to: Side, r: f64) -> Path {
+    let h = length * std.f64.sqrt(3.0) / 2.0
+    let half = length / 2.0
+    let p: Vec<(f64, f64)> = match to {
+        .Right => [(0.0, 0.0), (0.0, length), (h, half)],
+        .Left => [(h, 0.0), (h, length), (0.0, half)],
+        .Up => [(0.0, h), (length, h), (half, 0.0)],
+        .Down => [(0.0, 0.0), (length, 0.0), (half, h)],
+    }
+    rounded(p, r)
+}
+
+fn ring(n: u64, r: f64, q: f64) -> Path {
+    let p: Vec<(f64, f64)> = []
+    for i in 0..n {
+        let k = if q > 0.0 && i % 2 == 1 { q } else { r }
+        let (s, c) = std.f64.sin_cos(i.to_f64() / n.to_f64() * 2.0 * PI)
+        p.push((k * s, 0.0 - k * c))
+    }
+    from_points(p).reset()
+}
+/// `makeStar`.
+pub fn star(points: u64, inner: f64, outer: f64) -> Path { ring(points * 2, outer, inner) }
+/// `makePolygon`.
+pub fn polygon(points: u64, r: f64) -> Path { ring(points, r, 0.0) }
+
+/// `makePie`: a slice from the top, clockwise. `closed` joins it to the middle, otherwise it's an arc to stroke. `turn` is in degrees.
+pub fn pie(r: f64, progress: f64, turn: f64, closed: bool, backwards: bool) -> Path {
+    let o = Path.new()
+    let p = unit(progress)
+    let n = std.num.max(1, std.f64.ceil(p * 8.0).to_u64())
+    let way: f64 = if backwards { -1.0 } else { 1.0 }
+    let step = p * 2.0 * PI / n.to_f64() * way
+    let k = 4.0 / 3.0 * std.f64.tan(step / 4.0)
+    for i in 0..n {
+        let a = turn * PI / 180.0 + step * i.to_f64()
+        let (s0, c0) = std.f64.sin_cos(a)
+        let (s1, c1) = std.f64.sin_cos(a + step)
+        if i == 0 { o.d.move_to(r + r * s0, r - r * c0) }
+        o.d.cubic_to(r + r * (s0 + k * c0), r - r * (c0 - k * s0), r + r * (s1 - k * c1), r - r * (c1 + k * s1), r + r * s1, r - r * c1)
+    }
+    if closed { if p < 1.0 { o.d.line_to(r, r) }; o.d.close() }
+    o
+}
+
+/// `makeHeart`: `height` tall and a tenth wider.
+pub fn heart(height: f64) -> Path {
+    let k = height / 100.0
+    Path.parse("M 55 100 C 32 69 0 60 0 25 C 0 13 13 0 27.5 0 C 42 0 50 7 55 17 C 60 7 70 0 82.5 0 C 97 0 110 13 110 25 C 110 60 78 69 55 100 Z").each { x, y => (x * k, y * k) }
+}
+
+/// `makeArrow`.
+pub fn arrow(length: f64, head: f64, head_length: f64, shaft: f64, to: Side) -> Path {
+    let a = (head - shaft) / 2.0
+    let b = (head + shaft) / 2.0
+    let n = length - head_length
+    let p = from_points([(0.0, a), (n, a), (n, 0.0), (length, head / 2.0), (n, head), (n, b), (0.0, b)])
+    match to {
+        .Right => p,
+        .Left => p.each { x, y => (length - x, y) },
+        .Down => p.each { x, y => (y, x) },
+        .Up => p.each { x, y => (y, length - x) },
+    }
+}
+
+/// `makeCallout`: a box with a pointer in the middle of one side.
+pub fn callout(w: f64, h: f64, pointer: f64, base: f64, r: f64, to: Side) -> Path {
+    let mx = w / 2.0
+    let my = h / 2.0
+    let b = base / 2.0
+    let tip: Vec<(f64, f64)> = match to {
+        .Down => [(mx + b, h), (mx, h + pointer), (mx - b, h)],
+        .Up => [(mx - b, 0.0), (mx, 0.0 - pointer), (mx + b, 0.0)],
+        .Right => [(w, my - b), (w + pointer, my), (w, my + b)],
+        .Left => [(0.0, my + b), (0.0 - pointer, my), (0.0, my - b)],
+    }
+    // The box is rounded, the pointer stays sharp.
+    let o = rect_path(w, h, r)
+    let t = from_points(tip)
+    for c in t.d.cmds { o.d.cmds.push(c) }
+    o.reset()
+}
+
+const ROUND: f64 = 0.5522847498307936
+
+/// `makeSpark`: a four-pointed star with curved sides.
+pub fn spark(w: f64, h: f64) -> Path {
+    let x = w / 2.0
+    let y = h / 2.0
+    let a = 1.0 - ROUND
+    let o = Path.new()
+    o.d.move_to(x, 0.0)
+    o.d.cubic_to(x, y * ROUND, x + x * a, y, w, y)
+    o.d.cubic_to(x + x * a, y, x, y + y * a, x, h)
+    o.d.cubic_to(x, y + y * a, x * ROUND, y, 0.0, y)
+    o.d.cubic_to(x * ROUND, y, x, y * ROUND, x, 0.0)
+    o.d.close()
+    o
+}
+
+/// One outline around lines of text of different widths, as TikTok and Instagram draw them. `createRoundedTextBox`.
+/// `widths` are the lines' own, `line` the height of each. `align` is 0 for left, 0.5 for centred and 1 for right.
+pub fn text_box(widths: Vec<f64>, line: f64, pad: f64, r: f64, align: f64) -> Path requires widths.len() > 0 {
+    let ws: Vec<f64> = [w + 2.0 * pad for w in widths]
+    let side = std.num.max(align, 1.0 - align)
+    // Lines of nearly the same width share an edge, so no tiny steps show.
+    for _ in 0..ws.len() {
+        for i in 1..ws.len() {
+            if std.f64.abs(ws[i] - ws[i - 1]) * side < 2.0 * r { let m = std.num.max(ws[i], ws[i - 1]); ws[i] = m; ws[i - 1] = m }
+        }
+    }
+    let most: f64 = 0.0
+    for w in ws { most = std.num.max(most, w) }
+    let p: Vec<(f64, f64)> = []
+    for i in 0..ws.len() { let x = (most - ws[i]) * align + ws[i]; p.push((x, i.to_f64() * line)); p.push((x, (i + 1).to_f64() * line)) }
+    for k in 0..ws.len() { let i = ws.len() - 1 - k; let x = (most - ws[i]) * align; p.push((x, (i + 1).to_f64() * line)); p.push((x, i.to_f64() * line)) }
+    // Only real corners.
+    let q: Vec<(f64, f64)> = []
+    for i in 0..p.len() {
+        let a = p[(i + p.len() - 1) % p.len()]
+        let c = p[i]
+        if std.f64.hypot(c.0 - a.0, c.1 - a.1) < 0.001 { continue }
+        let j = i + 1
+        while std.f64.hypot(p[j % p.len()].0 - c.0, p[j % p.len()].1 - c.1) < 0.001 { j += 1 }
+        let b = p[j % p.len()]
+        if std.f64.abs((c.0 - a.0) * (b.1 - c.1) - (c.1 - a.1) * (b.0 - c.0)) > 0.001 { q.push(c) }
+    }
+    let o = Path.new()
+    let k = 1.0 - ROUND
+    for i in 0..q.len() {
+        let a = q[(i + q.len() - 1) % q.len()]
+        let c = q[i]
+        let b = q[(i + 1) % q.len()]
+        let la = std.f64.hypot(a.0 - c.0, a.1 - c.1)
+        let lb = std.f64.hypot(b.0 - c.0, b.1 - c.1)
+        let s = std.num.min(r, std.num.min(la, lb) / 2.0)
+        let ax = (a.0 - c.0) / la * s
+        let ay = (a.1 - c.1) / la * s
+        let bx = (b.0 - c.0) / lb * s
+        let by = (b.1 - c.1) / lb * s
+        if i == 0 { o.d.move_to(c.0 + ax, c.1 + ay) } else { o.d.line_to(c.0 + ax, c.1 + ay) }
+        o.d.cubic_to(c.0 + ax * k, c.1 + ay * k, c.0 + bx * k, c.1 + by * k, c.0 + bx, c.1 + by)
+    }
+    o.d.close()
+    o
+}
+
+/// The marks of `@remotion/rough-notation`, drawn by hand around or through the box of a word. Stroke `evolve(progress)` of one.
+@derive(Copy, Eq)
+pub enum Mark { Underline, Box, Circle, StrikeThrough, CrossedOff, Bracket, Highlight }
+
+pub fn rough(m: Mark, at: Place, seed: u32) -> Path {
+    let o = Path.new()
+    let i: u64 = 0
+    let x0 = at.x
+    let y0 = at.y
+    let x1 = at.x + at.w
+    let y1 = at.y + at.h
+    let my = (y0 + y1) / 2.0
+    let lines: Vec<[f64; 4]> = match m {
+        .Underline => [[x0, y1, x1, y1], [x1, y1 + 3.0, x0, y1 + 2.0]],
+        .StrikeThrough => [[x0, my, x1, my], [x1, my + 2.0, x0, my + 1.0]],
+        .Highlight => [[x0, my, x1, my], [x1, my, x0, my]],
+        .CrossedOff => [[x0, y0, x1, y1], [x1, y0, x0, y1]],
+        .Bracket => [[x0 + 12.0, y0, x0, y0], [x0, y0, x0, y1], [x0, y1, x0 + 12.0, y1], [x1 - 12.0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x1 - 12.0, y1]],
+        .Box => [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]],
+        .Circle => [],
+    }
+    for l in lines {
+        let j = std.num.min(6.0, std.f64.hypot(l[2] - l[0], l[3] - l[1]) * 0.02 + 1.0)
+        let ax = l[0] + wobble(seed, i) * j
+        let ay = l[1] + wobble(seed, i + 1) * j
+        let bx = l[2] + wobble(seed, i + 2) * j
+        let by = l[3] + wobble(seed, i + 3) * j
+        o.d.move_to(ax, ay)
+        o.d.cubic_to(ax + (bx - ax) / 3.0 + wobble(seed, i + 4) * j, ay + (by - ay) / 3.0 + wobble(seed, i + 5) * j, ax + (bx - ax) * 0.66 + wobble(seed, i + 6) * j, ay + (by - ay) * 0.66 + wobble(seed, i + 7) * j, bx, by)
+        i += 8
+    }
+    if m == Mark.Circle {
+        // Twice around, never quite the same way.
+        for k in 0..73u64 {
+            let e = 1.0 + 0.05 * wander(seed, k.to_f64() / 12.0, 0.0, 0.0)
+            let (s, c) = std.f64.sin_cos(k.to_f64() / 36.0 * 2.0 * PI - 2.3)
+            let x = (x0 + x1) / 2.0 + at.w / 2.0 * e * c
+            let y = my + at.h / 2.0 * e * s
+            if k == 0 { o.d.move_to(x, y) } else { o.d.line_to(x, y) }
+        }
+    }
+    o
+}
+fn wobble(seed: u32, i: u64) -> f64 { noise.Noise { seed }.signed(i.to_i32(), 7, 3, 1).to_f64() }

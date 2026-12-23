@@ -9,7 +9,7 @@ fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
     let info = f.video_info(clip)?
     let window = blotion.place(60, 480, 960, 960)
     while j.next(mut f)? is .Some(n) {
-        let z = blotion.track(n.to_f64(), [0.0, 149.0], [1.0, 1.25], motion.Ease.Bezier { x1: 0.65, y1: 0.0, x2: 0.35, y2: 1.0 })
+        let z = blotion.track(n.to_f64(), [0.0, 149.0], [1.0, 1.25], blotion.bezier(0.65, 0.0, 0.35, 1.0))
         let at = n.to_f64() / 30.0
         f.clear(blotion.ink(0x111214))
         f.video(clip, at, window.fit(info.w, info.h, true).zoom(z, 0.5, 0.5), blotion.Look { inside: .Some(window), radius: 48.0 })?

@@ -1,0 +1,159 @@
+namespace blotion
+
+/// Three box widths that together come close to a Gaussian.
+fn boxes(sigma: f64) -> [u64; 3] {
+    let ideal = std.f64.sqrt(4.0 * sigma * sigma + 1.0)
+    let lo = std.f64.floor(ideal).to_i64()
+    if lo % 2 == 0 { lo -= 1 }
+    let l = lo.to_f64()
+    let m = std.f64.floor((12.0 * sigma * sigma - 3.0 * l * l - 12.0 * l - 9.0) / (-4.0 * l - 4.0) + 0.5).to_i64()
+    let o: [u64; 3] = [0, 0, 0]
+    for i in 0..3u64 { o[i] = ((if i.to_i64() < m { lo } else { lo + 2 }) / 2).to_u64() }
+    o
+}
+
+/// What lies past the edges of a plane: its own last pixels, or nothing, which has a value on every plane.
+@derive(Copy)
+enum Rim { Same, Nothing(u8) }
+
+/// Averages `r` pixels either side along every row.
+fn smear_rows(s: [u8], mut d: [u8], w: u64, h: u64, r: u64, past: Rim) requires s.len == w * h && d.len == w * h && w > 0 {
+    let line: Vec<u8> = Vec.filled<u8>(w + 2 * r, 0u8)
+    for y in 0..h {
+        let a = s[y * w..y * w + w]
+        let (lo, hi) = match past { .Same => (a[0], a[w - 1]), .Nothing(v) => (v, v) }
+        fill(mut line.items.slice_mut(0, r), lo)
+        copy(mut line.items.slice_mut(r, r + w), a)
+        fill(mut line.items.slice_mut(r + w, w + 2 * r), hi)
+        smear_line(line.view_of(), mut d[y * w..y * w + w], 2 * r)
+    }
+}
+@overflow(wrap)
+fn smear_line(a: [u8], mut d: [u8], span: u64) requires a.len == d.len + span {
+    let k = (1u32 << 24) / (span + 1).to_u32()
+    // `sum` holds the window without the pixel about to enter it.
+    let sum: u32 = 0
+    for i in 0..span { sum += a[i].to_u32() }
+    for x in 0..d.len {
+        sum += a[x + span].to_u32()
+        d[x] = ((sum.to_u64() * k.to_u64() + 8388608) >> 24).to_u8()
+        sum -= a[x].to_u32()
+    }
+}
+
+/// The same down every column, a row at a time.
+@overflow(wrap)
+fn smear_cols(s: [u8], mut d: [u8], w: u64, h: u64, r: u64, mut sum: Vec<u32>, past: Rim) requires s.len == w * h && d.len == w * h && h > 0 {
+    while sum.len() < w { sum.push(0) }
+    let n = (2 * r + 1).to_u32()
+    let k = (1u32 << 16) / n
+    let up = 32768 + (65536 - k * n) * 128
+    let t = sum.items.slice_mut(0, w)
+    let none: Vec<u8> = Vec.filled<u8>(w, match past { .Same => 0, .Nothing(v) => v })
+    let same = past is .Same
+    let top = if same { s[0..w] } else { none.view_of() }
+    let end = if same { s[(h - 1) * w..h * w] } else { none.view_of() }
+    for x in 0..w { t[x] = top[x].to_u32() * r.to_u32() }
+    for i in 0..r { add_row(mut t, if i < h { s[i * w..i * w + w] } else { end }) }
+    for y in 0..h {
+        add_row(mut t, if y + r < h { s[(y + r) * w..(y + r) * w + w] } else { end })
+        give_row(t, mut d[y * w..y * w + w], k, up)
+        sub_row(mut t, if y >= r { s[(y - r) * w..(y - r) * w + w] } else { top })
+    }
+}
+@overflow(wrap)
+fn add_row(mut t: [u32], s: [u8]) requires s.len == t.len { for i in 0..t.len { t[i] += s[i].to_u32() } }
+@overflow(wrap)
+fn sub_row(mut t: [u32], s: [u8]) requires s.len == t.len { for i in 0..t.len { t[i] -= s[i].to_u32() } }
+@overflow(wrap)
+fn give_row(t: [u32], mut d: [u8], k: u32, up: u32) requires d.len == t.len { for i in 0..t.len { d[i] = ((t[i] * k + up) >> 16).to_u8() } }
+
+/// Blurs a plane in place.
+fn soften(mut p: [u8], w: u64, h: u64, sigma: f64, past: Rim) {
+    if sigma < 0.3 || w < 2 || h < 2 { return }
+    let n = w * h
+    let t: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let sum: Vec<u32> = []
+    for r in boxes(sigma) {
+        if r == 0 { continue }
+        smear_rows(p[0..n], mut t.items.slice_mut(0, n), w, h, r, past)
+        smear_cols(t.view_of(), mut p[0..n], w, h, r, mut sum, past)
+    }
+}
+
+/// Half the size, for blurs too wide to need every pixel.
+fn quarter(s: [u8], w: u64, h: u64) -> Vec<u8> {
+    let q = w / 2
+    let o: Vec<u8> = Vec.filled<u8>(q * (h / 2), 0u8)
+    for y in 0..h / 2 { quarter_row(s[y * 2 * w..y * 2 * w + q * 2], s[(y * 2 + 1) * w..(y * 2 + 1) * w + q * 2], mut o.items.slice_mut(y * q, y * q + q)) }
+    o
+}
+@overflow(wrap)
+fn quarter_row(a: [u8], b: [u8], mut d: [u8]) requires a.len == d.len * 2 && b.len == d.len * 2 {
+    for x in 0..d.len { d[x] = ((a[x * 2].to_u32() + a[x * 2 + 1].to_u32() + b[x * 2].to_u32() + b[x * 2 + 1].to_u32() + 2) >> 2).to_u8() }
+}
+
+/// Blurs a plane by any amount: wide blurs work on a smaller copy and come back up smoothly.
+fn soften_any(mut p: [u8], w: u64, h: u64, sigma: f64, past: Rim, mut s: Scratch) {
+    if sigma < 8.0 || w < 64 || h < 64 || w % 2 != 0 || h % 2 != 0 { soften(mut p, w, h, sigma, past); return }
+    let small = quarter(p[0..w * h], w, h)
+    soften_any(mut small.items.slice_mut(0, (w / 2) * (h / 2)), w / 2, h / 2, sigma / 2.0, past, mut s)
+    let all = edge_of(place(0, 0, w, h), 0.0)
+    lay(small.view_of(), small.view_of()[0..0], w / 2, h / 2, mut p, w, h, all, map_of(place(0, 0, w, h), w / 2, h / 2), Paint { flat: false, c: 0, base: 0, a: 255 }, mut s)
+}
+
+/// CSS `filter: blur(…px)` on everything drawn so far. `sigma` is the px number.
+/// On a frame from `open`, edges fade out as they do in a browser. On the video's own frame they stay full.
+pub fn Frame.blur(mut f: Frame, sigma: f64) {
+    if f.noted(10, [sigma]) || sigma < 0.3 { return }
+    let (u, v, n, w, h) = (f.at_u(), f.at_v(), f.px.len(), f.w, f.h)
+    let glass = f.alpha.len() > 0
+    soften_any(mut f.px.items.slice_mut(0, u), w, h, sigma, if glass { .Nothing(16) } else { .Same }, mut f.s)
+    soften_any(mut f.px.items.slice_mut(u, v), w / 2, h / 2, sigma / 2.0, if glass { .Nothing(128) } else { .Same }, mut f.s)
+    soften_any(mut f.px.items.slice_mut(v, n), w / 2, h / 2, sigma / 2.0, if glass { .Nothing(128) } else { .Same }, mut f.s)
+    if glass { soften_any(mut f.alpha.items.slice_mut(0, u), w, h, sigma, .Nothing(0), mut f.s) }
+}
+
+/// Blurs only what's behind a box, for frosted glass. CSS `backdrop-filter: blur`.
+pub fn Frame.frost(mut f: Frame, at: Place, sigma: f64, radius: f64) {
+    if f.noted(11, [at.x, at.y, at.w, at.h, sigma, radius]) || sigma < 0.3 { return }
+    // The box and what bleeds into it, in even pixels.
+    let m = std.f64.ceil(sigma * 3.0)
+    let x0 = (std.num.max(0.0, at.x - m)).to_u64() / 4 * 4
+    let y0 = (std.num.max(0.0, at.y - m)).to_u64() / 4 * 4
+    let x1 = std.num.min(((std.num.max(0.0, at.x + at.w + m)).to_u64() + 3) / 4 * 4, f.w)
+    let y1 = std.num.min(((std.num.max(0.0, at.y + at.h + m)).to_u64() + 3) / 4 * 4, f.h)
+    if x1 < x0 + 8 || y1 < y0 + 8 { return }
+    let g = Frame.new(x1 - x0, y1 - y0)
+    let k = Place { x: 0.0 - x0.to_f64(), y: 0.0 - y0.to_f64(), w: f.w.to_f64(), h: f.h.to_f64() }
+    g.lay_picture(f.w, f.h, f.px.view_of(), f.alpha.view_of()[0..0], f.alpha.view_of()[0..0], k, edge_of(place(0, 0, g.w, g.h), 0.0), 255)
+    g.blur(sigma)
+    f.lay_picture(g.w, g.h, g.px.view_of(), g.alpha.view_of(), g.alpha.view_of(), place(x0, y0, g.w, g.h), edge_of(at, radius), 255)
+}
+
+/// The same mask out of focus, a little larger. For glows and `drop-shadow`.
+pub fn Stamp.blur(s: Stamp, sigma: f64) -> Stamp {
+    let m = std.f64.ceil(sigma * 3.0).to_u64() + 1
+    let w = (s.w + 2 * m + 1) / 2 * 2
+    let h = (s.h + 2 * m + 1) / 2 * 2
+    let o: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
+    for j in 0..s.h { copy(mut o.items.slice_mut((j + m) * w + m, (j + m) * w + m + s.w), s.mask.view_of()[j * s.w..(j + 1) * s.w]) }
+    let k = Scratch.new()
+    soften_any(mut o.items.slice_mut(0, w * h), w, h, sigma, .Nothing(0), mut k)
+    let r = Stamp.of(w, h, move o)
+    r.x = s.x - m.to_f64()
+    r.y = s.y - m.to_f64()
+    r
+}
+
+/// The soft shadow of a `w` by `h` box with round corners. CSS `box-shadow` with a blur of `blur` pixels. Stamp it where the box is, plus an offset.
+pub fn shadow(w: f64, h: f64, radius: f64, blur: f64) -> Stamp {
+    let pw = (std.f64.ceil(w).to_u64() + 5) / 2 * 2
+    let ph = (std.f64.ceil(h).to_u64() + 5) / 2 * 2
+    let m: Vec<u8> = Vec.filled<u8>(pw * ph, 0u8)
+    slab(mut m.items.slice_mut(0, pw * ph), pw, ph, edge_of(Place { x: 2.0, y: 2.0, w, h }, radius), 255, 255)
+    let s = Stamp.of(pw, ph, move m)
+    s.x = -2.0
+    s.y = -2.0
+    if blur > 0.0 { s.blur(blur / 2.0) } else { s }
+}

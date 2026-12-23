@@ -2,5 +2,5 @@
 Package {
     name: "footage"
     entry: "footage.main"
-    deps: [Dep { name: "blotion", allow_ffi: true }, Dep { name: "motion" }]
+    deps: [Dep { name: "blotion", allow_ffi: true }]
 }

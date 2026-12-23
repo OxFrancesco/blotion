@@ -3,7 +3,6 @@
 Package {
     name: "blotion"
     deps: [
-        Dep { name: "motion" }
         Dep { name: "svg" }
         Dep { name: "image" }
         Dep { name: "noise" }
