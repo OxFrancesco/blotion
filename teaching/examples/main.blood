@@ -1,0 +1,18 @@
+namespace lessons
+
+fn run() needs { blotion.Native, std.sys.Host } fails { blotion.Refused } {
+    let c = blotion.cli()?
+    let s = teaching.Stage.new(1920, 1080, 30)
+    // Fonts can be given in this order: words, formulas, code. Without them, the ones Debian installs.
+    s.font(if c.args.len() > 0 { c.args[0].clone() } else { "/usr/share/fonts/opentype/inter/Inter-Medium.otf" })?
+    s.maths_font(if c.args.len() > 1 { c.args[1].clone() } else { "/usr/share/texmf/fonts/opentype/public/lm-math/latinmodern-math.otf" })?
+    s.code_font(if c.args.len() > 2 { c.args[2].clone() } else { "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf" })?
+    if c.comp == "sheet" || c.comp == "" { sheet(move c, mut s)?; return }
+    fail blotion.Refused { why: "there is no lesson called ${c.comp}: pythagoras, derivative, next_word or sheet" }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { blotion.Native } {
+        try { run()?; 0 } catch { blotion.Refused { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}

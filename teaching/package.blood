@@ -1,0 +1,5 @@
+/// `teaching`: explainers from code. A stage with a script, maths typesetting, graphs, tables and code, drawn with Blotion.
+Package {
+    name: "teaching"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}

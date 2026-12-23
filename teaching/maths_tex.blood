@@ -1,0 +1,741 @@
+namespace teaching
+
+// Formulas from LaTeX, set by the rules in Appendix G of The TeXbook with the measures of the font's MATH table.
+// Reading and setting happen in one go. Sizes are in parts of the font size, y runs up and 0 is the line letters stand on.
+
+/// A glyph or a filled box, placed.
+struct MathsMark {
+    glyph: u64
+    x: f64
+    y: f64
+    size: f64
+    /// For a filled box: its width and height. The glyph is then 0.
+    w: f64 = 0.0
+    h: f64 = 0.0
+    rgb: Option<u32> = .None
+    from: u64 = 0
+    to: u64 = 0
+    /// Belongs to the mark before it, such as the line of a root.
+    joined: bool = false
+}
+
+struct MathsBox {
+    w: f64
+    up: f64
+    down: f64
+    marks: Vec<MathsMark>
+    /// How far a slanted sign leans out on the right, and where an accent goes.
+    lean: f64
+    top: Option<f64>
+    /// A single sign: indices sit closer to it.
+    sign: bool
+}
+
+fn MathsBox.empty() -> MathsBox { MathsBox { w: 0.0, up: 0.0, down: 0.0, marks: [], lean: 0.0, top: .None, sign: false } }
+fn MathsBox.space(w: f64) -> MathsBox { let b = MathsBox.empty(); b.w = w; b }
+
+/// Puts `b` with its start at (`x`, `y`).
+fn MathsBox.put(mut a: MathsBox, b: MathsBox, x: f64, y: f64) {
+    for m in b.marks { let q = m.clone(); q.x += x; q.y += y; a.marks.push(move q) }
+    a.up = std.num.max(a.up, b.up + y)
+    a.down = std.num.max(a.down, b.down - y)
+    a.w = std.num.max(a.w, x + b.w)
+}
+
+/// How large, and in what face and colour.
+@derive(Copy)
+struct MathsStyle { level: u8, cramped: bool, face: MathsFace, rgb: Option<u32> }
+
+fn MathsStyle.sup(s: MathsStyle) -> MathsStyle { MathsStyle { level: if s.level < 2 { 2 } else { 3 }, ..s } }
+fn MathsStyle.sub(s: MathsStyle) -> MathsStyle { MathsStyle { cramped: true, ..s.sup() } }
+fn MathsStyle.over(s: MathsStyle) -> MathsStyle { MathsStyle { level: if s.level == 0 { 1 } else if s.level == 1 { 2 } else { 3 }, ..s } }
+fn MathsStyle.tight(s: MathsStyle) -> MathsStyle { MathsStyle { cramped: true, ..s } }
+
+struct MathsAtom { kind: u8, b: MathsBox, limits: bool }
+
+/// Reads the source and keeps the shapes of glyphs it has seen.
+struct MathsReader { src: Vec<u8>, at: u64, signs: Map<str, (u64, u8)>, seen: Map<u64, (ThingBox, u64)>, shapes: Vec<Vec<ThingLoop>>, face: i64, raw: Vec<f64> }
+
+fn maths_fail(why: str) -> blotion.Refused { blotion.Refused { why: "formula: $why" } }
+
+fn MathsReader.done(m: MathsReader) -> bool { m.at >= m.src.len() }
+fn MathsReader.peek(m: MathsReader) -> u8 { if m.at < m.src.len() { m.src[m.at] } else { 0 } }
+fn MathsReader.skip(mut m: MathsReader) {
+    while m.at < m.src.len() {
+        let c = m.src[m.at]
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' { m.at += 1 }
+        else if c == '%' { while m.at < m.src.len() && m.src[m.at] != '\n' { m.at += 1 } }
+        else { break }
+    }
+}
+
+/// The command that starts here, without its backslash, and where it ends. Empty when there's none.
+fn MathsReader.command(m: MathsReader) -> (str, u64) {
+    if m.peek() != '\\' || m.at + 1 >= m.src.len() { return ("", m.at) }
+    let e = m.at + 1
+    while e < m.src.len() && stage_letter(m.src[e]) { e += 1 }
+    if e == m.at + 1 { e += 1 }
+    (std.text.from_utf8_lossy(m.src.view_of()[m.at + 1..e]), e)
+}
+
+/// The text between braces, as it stands.
+fn MathsReader.words(mut m: MathsReader) -> str fails { blotion.Refused } {
+    m.skip()
+    if m.peek() != '{' { fail maths_fail("expected { at byte ${m.at}") }
+    let from = m.at + 1
+    let deep: u64 = 0
+    while m.at < m.src.len() {
+        let c = m.src[m.at]
+        m.at += 1
+        if c == '{' { deep += 1 }
+        if c == '}' { deep -= 1; if deep == 0 { return std.text.from_utf8_lossy(m.src.view_of()[from..m.at - 1]) } }
+    }
+    fail maths_fail("a { is never closed")
+}
+
+// ---- glyphs
+
+fn MathsFont.size_of(f: MathsFont, s: MathsStyle) -> f64 { if s.level < 2 { 1.0 } else if s.level == 2 { f.script } else { f.script2 } }
+
+/// The box of a glyph's outline at size 1.
+fn MathsReader.look(mut m: MathsReader, g: u64) -> ThingBox needs { blotion.Native } {
+    if m.seen.get_view(g) is .Some(b) { return b.0 }
+    let n = blotion.Native.outline(m.face, STAGE_EM, 0.0, g.to_u32(), 0.0, 0.0, mut m.raw.items.slice_mut(0, STAGE_OUTLINE))
+    let l = loops_of(m.raw, if n > 0 { n.to_u64() } else { 0 }, 1.0 / STAGE_EM, 0.0, 0.0)
+    let b = ThingBox.nothing()
+    for q in l { q.widen(mut b) }
+    if b.right < b.left { b = ThingBox { left: 0.0, bottom: 0.0, right: 0.0, top: 0.0 } }
+    m.shapes.push(move l)
+    m.seen.insert(g, (b, m.shapes.len() - 1))
+    b
+}
+
+/// One glyph as a box, at `size`.
+fn MathsReader.sign(mut m: MathsReader, f: MathsFont, g: u64, size: f64, s: MathsStyle, from: u64, to: u64) -> MathsBox needs { blotion.Native } {
+    let b = m.look(g)
+    let o = MathsBox { w: f.advance(g) * size, up: b.top * size, down: 0.0 - b.bottom * size, marks: [], lean: f.slant(g) * size, top: .None, sign: true }
+    if f.top(g) is .Some(t) { o.top = .Some(t * size) }
+    o.marks.push(MathsMark { glyph: g, x: 0.0, y: 0.0, size, rgb: s.rgb, from, to })
+    o
+}
+
+/// The glyph for a character, in the drawing meant for its size.
+fn MathsFont.pick(f: MathsFont, c: u64, s: MathsStyle) -> u64 {
+    let g = f.glyph(c)
+    if s.level < 2 { return g }
+    if f.small.get_view(g) is .Some(p) { if s.level == 2 { p.0 } else { p.1 } } else { g }
+}
+
+fn MathsReader.char(mut m: MathsReader, f: MathsFont, c: u64, s: MathsStyle, from: u64, to: u64) -> MathsBox needs { blotion.Native } fails { blotion.Refused } {
+    let g = f.pick(maths_face(c, s.face), s)
+    if g == 0 { g = f.pick(c, s) }
+    if g == 0 { fail maths_fail("the font has no sign for U+${c}") }
+    m.sign(f, g, f.size_of(s), s, from, to)
+}
+
+/// A glyph at least `want` high (or wide), from the font's larger versions or put together from pieces.
+fn MathsReader.stretch(mut m: MathsReader, f: MathsFont, g: u64, want: f64, tall: bool, size: f64, s: MathsStyle, from: u64, to: u64) -> MathsBox needs { blotion.Native } {
+    let (sizes, pieces) = f.sizes(g, tall)
+    let last = g
+    for v in sizes { last = v.0; if v.1 * size >= want { return m.sign(f, v.0, size, s, from, to) } }
+    if pieces.len() == 0 { return m.sign(f, last, size, s, from, to) }
+    let least = f.overlap()
+    let need = want / size
+    // Repeat the pieces that can be, until it's long enough.
+    let times: u64 = 0
+    let all: Vec<MathsPiece> = []
+    loop {
+        all = []
+        for p in pieces { for _ in 0..if p.again { times } else { 1 } { all.push(p) } }
+        let l = 0.0f64
+        for p in all { l += p.full }
+        l -= least * (std.num.max(all.len(), 1) - 1).to_f64()
+        if all.len() > 0 && l >= need || times > 400 { break }
+        times += 1
+    }
+    let l = 0.0f64
+    for p in all { l += p.full }
+    let gaps = (std.num.max(all.len(), 2) - 1).to_f64()
+    let share = std.num.max(least, (l - need) / gaps)
+    let o = MathsBox.empty()
+    let at = 0.0f64
+    let first = true
+    for i in 0..all.len() {
+        let p = all[i]
+        if i > 0 { at -= std.num.max(least, std.num.min(share, std.num.min(all[i - 1].end, p.start))) }
+        let b = m.look(p.glyph)
+        let mark = if tall { MathsMark { glyph: p.glyph, x: 0.0, y: (at - b.bottom) * size, size, rgb: s.rgb, from, to, joined: !first } } else { MathsMark { glyph: p.glyph, x: (at - b.left) * size, y: 0.0, size, rgb: s.rgb, from, to, joined: !first } }
+        o.marks.push(move mark)
+        first = false
+        at += p.full
+        if tall { o.w = std.num.max(o.w, f.advance(p.glyph) * size) } else { o.up = std.num.max(o.up, b.top * size); o.down = std.num.max(o.down, 0.0 - b.bottom * size) }
+    }
+    if tall { o.up = at * size } else { o.w = at * size }
+    o
+}
+
+/// Its middle on the height of a minus sign.
+fn MathsBox.on_axis(b: MathsBox, axis: f64) -> MathsBox { let o = MathsBox.empty(); o.down = -1.0e9; o.up = -1.0e9; o.put(b, 0.0, axis - (b.up - b.down) / 2.0); o.sign = b.sign; o.lean = b.lean; o }
+
+fn maths_bar(x: f64, y: f64, w: f64, h: f64, s: MathsStyle, from: u64, to: u64) -> MathsMark { MathsMark { glyph: 0, x, y, size: 1.0, w, h, rgb: s.rgb, from, to } }
+
+/// A bracket around something that reaches `up` above and `down` below the line.
+fn MathsReader.bracket(mut m: MathsReader, f: MathsFont, c: u64, up: f64, down: f64, s: MathsStyle, from: u64, to: u64) -> MathsBox needs { blotion.Native } {
+    let k = f.size_of(s)
+    if c == 0 { return MathsBox.space(0.12 * k) }
+    let axis = f.say[M_AXIS] * k
+    let full = 2.0 * std.num.max(up - axis, down + axis)
+    m.stretch(f, f.glyph(c), std.num.max(full * 0.901, full - 0.5 * k), true, k, s, from, to).on_axis(axis)
+}
+
+// ---- rows
+
+/// Everything up to a closing brace, a cell's end or the end, as one box.
+fn MathsReader.row(mut m: MathsReader, f: MathsFont, s: MathsStyle) -> MathsBox needs { blotion.Native } fails { blotion.Refused } { m.row_after(f, s, false, 0)?.b }
+
+/// `lead` puts an empty piece first, so a sign such as = keeps its space at the start of a cell. `stop` is one more byte that ends the row.
+fn MathsReader.row_after(mut m: MathsReader, f: MathsFont, style: MathsStyle, lead: bool, stop: u8) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let s = style
+    let all: Vec<MathsAtom> = []
+    if lead { all.push(MathsAtom { kind: ORD, b: MathsBox.empty(), limits: false }) }
+    loop {
+        m.skip()
+        if m.done() { break }
+        let c = m.peek()
+        if c == '}' || c == '&' || stop != 0 && c == stop { break }
+        let (name, end) = m.command()
+        if name == "\\" || name == "cr" || name == "right" || name == "end" { break }
+        if maths_gap(name) is .Some(w) { m.at = end; all.push(MathsAtom { kind: GLUE, b: MathsBox.space(w * f.size_of(s)), limits: false }); continue }
+        if c == '~' { m.at += 1; all.push(MathsAtom { kind: GLUE, b: MathsBox.space(0.333 * f.size_of(s)), limits: false }); continue }
+        if name == "displaystyle" || name == "textstyle" || name == "scriptstyle" || name == "scriptscriptstyle" { s.level = if name == "displaystyle" { 0 } else if name == "textstyle" { 1 } else if name == "scriptstyle" { 2 } else { 3 }; m.at = end; continue }
+        if name == "color" { m.at = end; let w = m.words()?; let .Some(v) = maths_color(w) else { fail maths_fail("no colour called $w") }; s.rgb = .Some(v); continue }
+        if name == "limits" || name == "nolimits" { m.at = end; continue }
+        let a = if c == '^' || c == '_' || c == '\'' { MathsAtom { kind: ORD, b: MathsBox.empty(), limits: false } } else { m.piece(f, s)? }
+        all.push(m.scripts(f, s, move a)?)
+    }
+    // A sign with nothing to join, as in -x, is spaced like a letter.
+    let last: u8 = GLUE
+    let at: u64 = 0
+    for i in 0..all.len() {
+        if all[i].kind == GLUE { continue }
+        if all[i].kind == BIN && (last == GLUE || last == BIN || last == OP || last == REL || last == OPEN || last == PUNCT) { all[i].kind = ORD }
+        if last == BIN && (all[i].kind == REL || all[i].kind == CLOSE || all[i].kind == PUNCT) { all[at].kind = ORD }
+        last = all[i].kind
+        at = i
+    }
+    if last == BIN { all[at].kind = ORD }
+    let o = MathsBox.empty()
+    if all.len() > 0 { o.up = -1.0e9; o.down = -1.0e9 }
+    let x = 0.0f64
+    let before: u8 = GLUE
+    for a in all {
+        if a.kind != GLUE {
+            if before != GLUE {
+                let g = MATHS_GAPS[before.to_u64() * 8 + a.kind.to_u64()]
+                if g < 4 || s.level < 2 { x += (match g % 4 { 1 => 1.0 / 6.0, 2 => 2.0 / 9.0, 3 => 5.0 / 18.0, _ => 0.0f64 }) * f.size_of(s) }
+            }
+            before = a.kind
+            o.put(a.b, x, 0.0)
+        }
+        x += a.b.w
+        o.w = x
+    }
+    if o.up < -1.0e8 { o.up = 0.0; o.down = 0.0 }
+    let kind = ORD
+    if all.len() == 1 { o.sign = all[0].b.sign; o.lean = all[0].b.lean; o.top = all[0].b.top; kind = all[0].kind }
+    MathsAtom { kind, b: move o, limits: false }
+}
+
+/// Spaces that have a name.
+fn maths_gap(name: str) -> Option<f64> {
+    match name { "," => .Some(1.0 / 6.0), ":" | ">" => .Some(2.0 / 9.0), ";" => .Some(5.0 / 18.0), "!" => .Some(-1.0 / 6.0), " " => .Some(0.333), "quad" => .Some(1.0), "qquad" => .Some(2.0), _ => .None }
+}
+
+/// What an argument is: a group in braces, or the next sign.
+fn MathsReader.argument(mut m: MathsReader, f: MathsFont, s: MathsStyle) -> MathsBox needs { blotion.Native } fails { blotion.Refused } {
+    m.skip()
+    if m.done() { fail maths_fail("something is missing at the end") }
+    m.piece(f, s)?.b
+}
+
+/// The index above and the one below, if there are any, and how they're placed.
+fn MathsReader.scripts(mut m: MathsReader, f: MathsFont, s: MathsStyle, move a: MathsAtom) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let sup: Option<MathsBox> = .None
+    let sub: Option<MathsBox> = .None
+    let limits = a.limits
+    loop {
+        m.skip()
+        let c = m.peek()
+        let (name, end) = m.command()
+        if name == "limits" { limits = true; m.at = end; continue }
+        if name == "nolimits" { limits = false; m.at = end; continue }
+        if c == '\'' {
+            let b = MathsBox.empty()
+            b.up = -1.0e9; b.down = -1.0e9
+            while m.peek() == '\'' { let q = m.char(f, 0x2032, s.sup(), m.at, m.at + 1)?; let x = b.w; b.put(q, x, 0.0); m.at += 1 }
+            // x'^2 has both.
+            if m.peek() == '^' { m.at += 1; let q = m.argument(f, s.sup())?; let x = b.w; b.put(q, x, 0.0) }
+            sup = .Some(move b)
+            continue
+        }
+        if c == '^' { m.at += 1; sup = .Some(m.argument(f, s.sup())?); continue }
+        if c == '_' { m.at += 1; sub = .Some(m.argument(f, s.sub())?); continue }
+        break
+    }
+    if sup.is_none() && sub.is_none() {
+        // A slanted letter gets room for its lean when nothing sits beside it.
+        if a.b.sign && a.kind != OP { a.b.w += a.b.lean }
+        return a
+    }
+    let k = f.size_of(s)
+    let n = a.b
+    let o = MathsBox.empty()
+    if limits {
+        let w = n.w
+        if sup is .Some(p) { w = std.num.max(w, p.w) }
+        if sub is .Some(p) { w = std.num.max(w, p.w) }
+        let mid = w / 2.0
+        o.put(n, mid - n.w / 2.0, 0.0)
+        o.up = n.up; o.down = n.down
+        if sup is .Some(p) { let y = n.up + std.num.max(f.say[M_UPPER_GAP] * k + p.down, f.say[M_UPPER_RISE] * k); o.put(p, mid - p.w / 2.0 + n.lean / 2.0, y) }
+        if sub is .Some(p) { let y = n.down + std.num.max(f.say[M_LOWER_GAP] * k + p.up, f.say[M_LOWER_DROP] * k); o.put(p, mid - p.w / 2.0 - n.lean / 2.0, 0.0 - y) }
+        o.w = std.num.max(o.w, w)
+        return MathsAtom { kind: a.kind, b: move o, limits: false }
+    }
+    let u = 0.0f64
+    let v = 0.0f64
+    if sup is .Some(p) {
+        u = std.num.max(f.say[if s.cramped { M_SUP_CRAMPED } else { M_SUP_UP }] * k, p.down + f.say[M_SUP_BOTTOM] * k)
+        if !n.sign { u = std.num.max(u, n.up - f.say[M_SUP_DROP] * k) }
+    }
+    if sub is .Some(p) {
+        v = std.num.max(f.say[M_SUB_DOWN] * k, p.up - f.say[M_SUB_TOP] * k)
+        if !n.sign { v = std.num.max(v, n.down + f.say[M_SUB_DROP] * k) }
+    }
+    if sup is .Some(p) { if sub is .Some(q) {
+        let gap = (u - p.down) - (q.up - v)
+        let need = f.say[M_BOTH_GAP] * k
+        if gap < need {
+            v += need - gap
+            let lift = f.say[M_SUP_BOTTOM_BOTH] * k - (u - p.down)
+            if lift > 0.0 { u += lift; v -= lift }
+        }
+    } }
+    o.put(n, 0.0, 0.0)
+    o.up = n.up; o.down = n.down
+    // An integral leans over its lower bound, so that one moves in.
+    let big = a.kind == OP
+    if sup is .Some(p) { o.put(p, n.w + if big { 0.0 } else { n.lean }, u) }
+    if sub is .Some(p) { o.put(p, n.w - if big { n.lean } else { 0.0 }, 0.0 - v) }
+    o.w += f.say[M_AFTER] * k
+    MathsAtom { kind: a.kind, b: move o, limits: false }
+}
+
+// ---- pieces
+
+fn MathsReader.piece(mut m: MathsReader, f: MathsFont, s: MathsStyle) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let from = m.at
+    let c = m.peek()
+    if c == '{' {
+        m.at += 1
+        let a = m.row_after(f, s, false, 0)?
+        if m.peek() != '}' { fail maths_fail("a { is never closed") }
+        m.at += 1
+        return MathsAtom { kind: ORD, b: move a.b, limits: false }
+    }
+    if c != '\\' {
+        let d = std.text.decode_char(std.text.from_utf8_lossy(m.src.view_of()[from..std.num.min(from + 4, m.src.len())]), 0)
+        let v = d.c.to_u64()
+        let size: u64 = if v < 0x80 { 1 } else if v < 0x800 { 2 } else if v < 0x10000 { 3 } else { 4 }
+        m.at += size
+        let q = if v == 0x2d { 0x2212 } else if v == 0x2a { 0x2217 } else { v }
+        let kind = maths_kind(q)
+        if kind == OP { return m.large(f, q, s, from)? }
+        return MathsAtom { kind, b: m.char(f, q, s, from, m.at)?, limits: false }
+    }
+    let (name, end) = m.command()
+    m.at = end
+    if m.signs.get_cloned(name) is .Some(q) {
+        if q.1 == OP { return m.large(f, q.0, s, from)? }
+        return MathsAtom { kind: q.1, b: m.char(f, q.0, s, from, end)?, limits: false }
+    }
+    let w = maths_word(name)
+    if w > 0 { let b = m.upright(f, if name == "limsup" { "lim sup" } else if name == "liminf" { "lim inf" } else if name == "argmax" { "arg max" } else if name == "argmin" { "arg min" } else { name }, s, from, end)?; return MathsAtom { kind: OP, b: move b, limits: w == 2 && s.level == 0 } }
+    let face: Option<MathsFace> = match name { "mathbb" => .Some(.Double), "mathcal" | "mathscr" => .Some(.Script), "mathfrak" => .Some(.Gothic), "mathbf" => .Some(.Bold), "boldsymbol" | "bm" => .Some(.BoldItalic), "mathrm" => .Some(.Upright), "mathit" => .Some(.Italic), "mathsf" => .Some(.Sans), "mathtt" => .Some(.Typewriter), _ => .None }
+    if face is .Some(x) { return MathsAtom { kind: ORD, b: m.argument(f, MathsStyle { face: x, ..s })?, limits: false } }
+    match name {
+        "{" | "}" => { let v: u64 = if name == "{" { 0x7b } else { 0x7d }; return MathsAtom { kind: if name == "{" { OPEN } else { CLOSE }, b: m.char(f, v, s, from, end)?, limits: false } }
+        "|" => return MathsAtom { kind: ORD, b: m.char(f, 0x2016, s, from, end)?, limits: false }
+        "%" | "$$" | "#" | "&" | "_" => return MathsAtom { kind: ORD, b: m.char(f, name.byte(0).to_u64(), s, from, end)?, limits: false }
+        "text" | "textrm" | "mbox" | "textbf" | "textit" => { m.skip(); let start = m.at + 1; let t = m.words()?; return MathsAtom { kind: ORD, b: m.plain(f, t, s, start, name)?, limits: false } }
+        "operatorname" => { let t = m.words()?; let b = m.upright(f, t, s, from, m.at)?; return MathsAtom { kind: OP, b: move b, limits: false } }
+        "frac" | "dfrac" | "tfrac" | "cfrac" | "binom" => return m.fraction(f, s, name, from)?
+        "sqrt" => return m.root(f, s, from)?
+        "left" => return m.fenced(f, s, from)?
+        "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" => {
+            let h = if name.starts_with("bigg") { 2.4 } else if name.starts_with("Bigg") { 3.0 } else if name.starts_with("big") { 1.2 } else { 1.8 }
+            let c = m.fence()?
+            let k = f.size_of(s)
+            let b = m.stretch(f, f.glyph(c), h * k, true, k, s, from, m.at).on_axis(f.say[M_AXIS] * k)
+            return MathsAtom { kind: if name.ends_with("l") { OPEN } else if name.ends_with("r") { CLOSE } else { ORD }, b: move b, limits: false }
+        }
+        "textcolor" => { let w = m.words()?; let .Some(v) = maths_color(w) else { fail maths_fail("no colour called $w") }; return MathsAtom { kind: ORD, b: m.argument(f, MathsStyle { rgb: .Some(v), ..s })?, limits: false } }
+        "hat" | "bar" | "vec" | "dot" | "ddot" | "tilde" | "check" | "breve" | "acute" | "grave" | "mathring" | "widehat" | "widetilde" | "overrightarrow" => return m.accent(f, s, name, from, end)?
+        "overline" | "underline" => return m.lined(f, s, name == "overline", from)?
+        "underbrace" | "overbrace" => return m.braced(f, s, name == "overbrace", from, end)?
+        "overset" | "stackrel" | "underset" => {
+            let small = m.argument(f, if name == "underset" { s.sub() } else { s.sup() })?
+            let a = m.piece_after_space(f, s)?
+            let k = f.size_of(s)
+            let o = MathsBox.empty()
+            let w = std.num.max(small.w, a.b.w)
+            o.put(a.b, (w - a.b.w) / 2.0, 0.0)
+            if name == "underset" { let y = a.b.down + f.say[M_LOWER_GAP] * k + small.up; o.put(small, (w - small.w) / 2.0, 0.0 - y) } else { let y = a.b.up + f.say[M_UPPER_GAP] * k + small.down; o.put(small, (w - small.w) / 2.0, y) }
+            return MathsAtom { kind: a.kind, b: move o, limits: false }
+        }
+        "phantom" => { let b = m.argument(f, s)?; b.marks.clear(); return MathsAtom { kind: ORD, b: move b, limits: false } }
+        "boxed" => {
+            let b = m.argument(f, MathsStyle { level: 0, ..s })?
+            let (r, t) = (0.3f64, 0.04f64)
+            let o = MathsBox.empty()
+            o.put(b, r, 0.0)
+            o.up += r; o.down += r; o.w += r
+            let (y, h) = (0.0 - o.down, o.up + o.down)
+            o.marks.push(maths_bar(0.0, y, o.w, t, s, from, m.at))
+            for q in [maths_bar(0.0, o.up - t, o.w, t, s, from, m.at), maths_bar(0.0, y, t, h, s, from, m.at), maths_bar(o.w - t, y, t, h, s, from, m.at)] { let z = q.clone(); z.joined = true; o.marks.push(move z) }
+            return MathsAtom { kind: ORD, b: move o, limits: false }
+        }
+        "not" => {
+            let a = m.piece_after_space(f, s)?
+            let l = m.sign(f, f.glyph(0x2f), f.size_of(s), s, from, end)
+            let o = MathsBox.empty()
+            o.put(a.b, 0.0, 0.0)
+            o.put(l, (a.b.w - l.w) / 2.0, 0.0)
+            o.w = a.b.w
+            return MathsAtom { kind: a.kind, b: move o, limits: false }
+        }
+        "begin" => return m.table(f, s, from)?
+        _ => fail maths_fail("\\$name isn't known here")
+    }
+}
+
+fn MathsReader.piece_after_space(mut m: MathsReader, f: MathsFont, s: MathsStyle) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } { m.skip(); if m.done() { fail maths_fail("something is missing at the end") }; m.piece(f, s)? }
+
+/// A sum, a product or an integral: larger when the formula stands by itself.
+fn MathsReader.large(mut m: MathsReader, f: MathsFont, c: u64, s: MathsStyle, from: u64) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let k = f.size_of(s)
+    let g = f.glyph(c)
+    if g == 0 { fail maths_fail("the font has no sign for U+$c") }
+    let b = if s.level == 0 { m.stretch(f, g, f.big * k, true, k, s, from, m.at) } else { m.sign(f, g, k, s, from, m.at) }
+    let integral = c >= 0x222b && c <= 0x222e
+    let o = b.on_axis(f.say[M_AXIS] * k)
+    o.sign = false
+    MathsAtom { kind: OP, b: move o, limits: s.level == 0 && !integral }
+}
+
+/// Upright letters in a row, for the names of functions.
+fn MathsReader.upright(mut m: MathsReader, f: MathsFont, name: str, s: MathsStyle, from: u64, to: u64) -> MathsBox needs { blotion.Native } fails { blotion.Refused } {
+    let o = MathsBox.empty()
+    for c in name.chars() {
+        if c == ' ' { o.w += f.size_of(s) / 6.0; continue }
+        let b = m.char(f, c.to_u64(), MathsStyle { face: .Upright, ..s }, from, to)?
+        let x = o.w
+        o.put(b, x, 0.0)
+    }
+    o
+}
+
+/// Words inside a formula, with their spaces.
+fn MathsReader.plain(mut m: MathsReader, f: MathsFont, words: str, s: MathsStyle, from: u64, how: str) -> MathsBox needs { blotion.Native } fails { blotion.Refused } {
+    let face: MathsFace = if how == "textbf" { .Bold } else if how == "textit" { .Italic } else { .Upright }
+    let o = MathsBox.empty()
+    let at = from
+    for c in words.chars() {
+        let n: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if c == ' ' { o.w += 0.333 * f.size_of(s) } else { let b = m.char(f, c.to_u64(), MathsStyle { face, ..s }, at, at + n)?; let x = o.w; o.put(b, x, 0.0) }
+        at += n
+    }
+    o
+}
+
+fn MathsReader.fraction(mut m: MathsReader, f: MathsFont, style: MathsStyle, name: str, from: u64) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let s = style
+    if name == "dfrac" || name == "cfrac" { s.level = 0 }
+    if name == "tfrac" { s.level = 1 }
+    let inner = if name == "cfrac" { MathsStyle { level: 0, ..s } } else { s.over() }
+    let a = m.argument(f, inner)?
+    let b = m.argument(f, inner.tight())?
+    let k = f.size_of(s)
+    let axis = f.say[M_AXIS] * k
+    let show = s.level == 0
+    let w = std.num.max(a.w, b.w)
+    let o = MathsBox.empty()
+    let side = 0.12 * k
+    if name == "binom" {
+        let u = f.say[M_STACK + if show { 1 } else { 0 }] * k
+        let v = f.say[M_STACK + if show { 3 } else { 2 }] * k
+        let gap = f.say[M_STACK + if show { 5 } else { 4 }] * k - ((u - a.down) - (b.up - v))
+        if gap > 0.0 { u += gap / 2.0; v += gap / 2.0 }
+        let c = MathsBox.empty()
+        c.put(a, (w - a.w) / 2.0, u)
+        c.put(b, (w - b.w) / 2.0, 0.0 - v)
+        let l = m.bracket(f, 0x28, c.up, c.down, s, from, m.at)
+        let r = m.bracket(f, 0x29, c.up, c.down, s, from, m.at)
+        o.put(l, 0.0, 0.0); o.put(c, l.w, 0.0); let x = o.w; o.put(r, x, 0.0)
+        return MathsAtom { kind: INNER, b: move o, limits: false }
+    }
+    let t = f.say[M_RULE] * k
+    let u = std.num.max(f.say[M_FRAC + if show { 1 } else { 0 }] * k, axis + t / 2.0 + f.say[M_FRAC + if show { 5 } else { 4 }] * k + a.down)
+    let v = std.num.max(f.say[M_FRAC + if show { 3 } else { 2 }] * k, 0.0 - axis + t / 2.0 + f.say[M_FRAC + if show { 8 } else { 7 }] * k + b.up)
+    o.put(a, side + (w - a.w) / 2.0, u)
+    o.marks.push(maths_bar(side, axis - t / 2.0, w, t, s, from, m.at))
+    o.put(b, side + (w - b.w) / 2.0, 0.0 - v)
+    o.w = w + 2.0 * side
+    MathsAtom { kind: INNER, b: move o, limits: false }
+}
+
+fn MathsReader.root(mut m: MathsReader, f: MathsFont, s: MathsStyle, from: u64) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let k = f.size_of(s)
+    let sign_to = m.at
+    m.skip()
+    let index: Option<MathsBox> = .None
+    if m.peek() == '[' {
+        m.at += 1
+        index = .Some(m.row_after(f, MathsStyle { level: 3, ..s }, false, ']')?.b)
+        if m.peek() != ']' { fail maths_fail("the [ of a root is never closed") }
+        m.at += 1
+    }
+    let a = m.argument(f, s.tight())?
+    let t = f.say[M_ROOT_RULE] * k
+    let gap = f.say[M_ROOT_GAP + if s.level == 0 { 1 } else { 0 }] * k
+    let g = m.stretch(f, f.glyph(0x221a), a.up + a.down + gap + t, true, k, s, from, sign_to)
+    let h = g.up + g.down
+    if h > a.up + a.down + gap + t { gap = (gap + h - t - a.up - a.down) / 2.0 }
+    let top = a.up + gap + t
+    let o = MathsBox.empty()
+    let x = 0.0f64
+    if index is .Some(i) {
+        let before = f.say[M_ROOT_BEFORE] * k
+        let after = f.say[M_ROOT_AFTER] * k
+        o.put(i, before, top - h + f.degree * h + i.down)
+        x = std.num.max(0.0, before + i.w + after)
+    }
+    o.put(g, x, top - g.up)
+    let bar = maths_bar(x + g.w, top - t, a.w, t, s, from, sign_to)
+    bar.joined = true
+    o.marks.push(move bar)
+    o.put(a, x + g.w, 0.0)
+    o.up = std.num.max(o.up, top + f.say[M_ROOT_EXTRA] * k)
+    MathsAtom { kind: ORD, b: move o, limits: false }
+}
+
+/// The character of the bracket that comes next. 0 for a dot, which stands for none.
+fn MathsReader.fence(mut m: MathsReader) -> u64 fails { blotion.Refused } {
+    m.skip()
+    let c = m.peek()
+    if c != '\\' {
+        m.at += 1
+        return match c { '.' => 0, '(' | ')' | '[' | ']' | '|' | '/' => c.to_u64(), '<' => 0x27e8, '>' => 0x27e9, _ => fail maths_fail("that isn't a bracket, at byte ${m.at - 1}") }
+    }
+    let (name, end) = m.command()
+    m.at = end
+    if name == "{" { return 0x7b }
+    if name == "}" { return 0x7d }
+    if name == "|" { return 0x2016 }
+    if m.signs.get_cloned(name) is .Some(q) { return q.0 }
+    fail maths_fail("\\$name isn't a bracket")
+}
+
+fn MathsReader.fenced(mut m: MathsReader, f: MathsFont, s: MathsStyle, from: u64) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let a = m.fence()?
+    let open = m.at
+    let b = m.row(f, s)?
+    let (name, end) = m.command()
+    if name != "right" { fail maths_fail("a \\left has no \\right") }
+    let close = m.at
+    m.at = end
+    let c = m.fence()?
+    let l = m.bracket(f, a, b.up, b.down, s, from, open)
+    let r = m.bracket(f, c, b.up, b.down, s, close, m.at)
+    let o = MathsBox.empty()
+    o.put(l, 0.0, 0.0)
+    o.put(b, l.w, 0.0)
+    o.w = l.w + b.w
+    let x = o.w
+    o.put(r, x, 0.0)
+    MathsAtom { kind: INNER, b: move o, limits: false }
+}
+
+fn MathsReader.accent(mut m: MathsReader, f: MathsFont, s: MathsStyle, name: str, from: u64, to: u64) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let a = m.argument(f, s.tight())?
+    let k = f.size_of(s)
+    let c: u64 = match name { "hat" | "widehat" => 0x302, "bar" => 0x304, "vec" | "overrightarrow" => 0x20d7, "dot" => 0x307, "ddot" => 0x308, "tilde" | "widetilde" => 0x303, "check" => 0x30c, "breve" => 0x306, "acute" => 0x301, "grave" => 0x300, _ => 0x30a }
+    let g = f.glyph(c)
+    if g == 0 { fail maths_fail("the font has no \\$name") }
+    let b = m.sign(f, g, k, s, from, to)
+    let wide = name == "widehat" || name == "widetilde" || name == "overrightarrow"
+    if wide {
+        // The widest that isn't wider than what it covers.
+        let (sizes, pieces) = f.sizes(g, false)
+        for v in sizes { if v.1 * k <= a.w { b = m.sign(f, v.0, k, s, from, to) } }
+        if name == "overrightarrow" && pieces.len() > 0 { b = m.stretch(f, g, a.w, false, k, s, from, to) }
+    }
+    let ink = 0.0f64
+    if b.top is .Some(t) { ink = t } else {
+        let (l, r) = (1.0e9f64, -1.0e9f64)
+        for q in b.marks { let z = m.look(q.glyph); l = std.num.min(l, q.x + z.left * k); r = std.num.max(r, q.x + z.right * k) }
+        ink = (l + r) / 2.0
+    }
+    let at = if a.sign { a.top ?? (a.w + a.lean) / 2.0 } else { a.w / 2.0 }
+    let o = MathsBox.empty()
+    o.put(a, 0.0, 0.0)
+    o.put(b, at - ink, a.up - std.num.min(a.up, f.say[M_ACCENT] * k))
+    o.w = a.w
+    o.sign = a.sign
+    o.lean = a.lean
+    MathsAtom { kind: ORD, b: move o, limits: false }
+}
+
+fn MathsReader.lined(mut m: MathsReader, f: MathsFont, s: MathsStyle, over: bool, from: u64) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let a = m.argument(f, s.tight())?
+    let k = f.size_of(s)
+    let at = if over { M_OVER_GAP } else { M_UNDER_GAP }
+    let (gap, t) = (f.say[at] * k, f.say[at + 1] * k)
+    let o = MathsBox.empty()
+    o.put(a, 0.0, 0.0)
+    o.marks.push(maths_bar(0.0, if over { a.up + gap } else { 0.0 - a.down - gap - t }, a.w, t, s, from, m.at))
+    if over { o.up = a.up + gap + 2.0 * t } else { o.down = a.down + gap + 2.0 * t }
+    MathsAtom { kind: ORD, b: move o, limits: false }
+}
+
+fn MathsReader.braced(mut m: MathsReader, f: MathsFont, s: MathsStyle, over: bool, from: u64, to: u64) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let a = m.argument(f, s)?
+    let k = f.size_of(s)
+    let g = f.glyph(if over { 0x23de } else { 0x23df })
+    let b = m.stretch(f, g, a.w, false, k, s, from, to)
+    // The brace hangs in the font's own height, so it's placed by its ink.
+    let ink = ThingBox.nothing()
+    for q in b.marks { let z = m.look(q.glyph); ink.take(spot(q.x + z.left * k, z.bottom * k)); ink.take(spot(q.x + z.right * k, z.top * k)) }
+    let w = std.num.max(a.w, ink.width())
+    let gap = 0.12 * k
+    let o = MathsBox.empty()
+    o.put(a, (w - a.w) / 2.0, 0.0)
+    let y = if over { a.up + gap - ink.bottom } else { 0.0 - a.down - gap - ink.top }
+    o.put(b, (w - ink.width()) / 2.0 - ink.left, y)
+    o.w = w
+    if over { o.up = a.up + gap + ink.height() } else { o.down = a.down + gap + ink.height() }
+    MathsAtom { kind: OP, b: move o, limits: true }
+}
+
+// ---- tables
+
+fn MathsReader.table(mut m: MathsReader, f: MathsFont, style: MathsStyle, from: u64) -> MathsAtom needs { blotion.Native } fails { blotion.Refused } {
+    let s = style
+    let kind = m.words()?
+    let open_to = m.at
+    let lines = kind.starts_with("align") || kind == "split" || kind.starts_with("gather")
+    let columns = ""
+    if kind == "array" { columns = m.words()? }
+    s.level = if lines { 0 } else if kind == "smallmatrix" { 2 } else { std.num.max(s.level, 1) }
+    let k = f.size_of(s)
+    let cells: Vec<Vec<MathsBox>> = [[]]
+    let extra: Vec<f64> = [0.0]
+    loop {
+        let r = cells.len() - 1
+        let b = m.row_after(f, s, lines && cells[r].len() % 2 == 1, 0)?
+        cells[r].push(move b.b)
+        if m.peek() == '&' { m.at += 1; continue }
+        let (name, end) = m.command()
+        m.at = end
+        if name == "end" { let _ = m.words()?; break }
+        if name != "\\" && name != "cr" { fail maths_fail("a \\begin{$kind} is never closed") }
+        // \\[0.2em] asks for more room.
+        let more = 0.0f64
+        if m.peek() == '[' { let e = m.at; while e < m.src.len() && m.src[e] != ']' { e += 1 }; let t = std.text.from_utf8_lossy(m.src.view_of()[m.at + 1..e]); m.at = std.num.min(e + 1, m.src.len()); more = maths_length(t) }
+        cells.push([])
+        extra.push(more)
+    }
+    if cells.len() > 1 { let r = cells.len() - 1; if cells[r].len() == 1 && cells[r][0].marks.len() == 0 { let _ = try cells.pop() } }
+    let n: u64 = 0
+    for r in cells { n = std.num.max(n, r.len()) }
+    let wide: Vec<f64> = Vec.filled<f64>(n, 0.0f64)
+    for r in cells { for i in 0..r.len() { wide[i] = std.num.max(wide[i], r[i].w) } }
+    let sides: Vec<u8> = []
+    for c in std.bytes.of_str(columns) { if c == 'l' || c == 'c' || c == 'r' { sides.push(c) } }
+    let cases = kind == "cases"
+    let o = MathsBox.empty()
+    let y = 0.0f64
+    let end_of_last = 0.0f64
+    for q in 0..cells.len() {
+        let (up, down) = (0.84 * k, 0.36 * k)
+        for c in cells[q] { up = std.num.max(up, c.up); down = std.num.max(down, c.down) }
+        if q > 0 { y -= end_of_last + up + extra[q] + if lines { 0.3 } else { 0.0 } }
+        let x = 0.0f64
+        for i in 0..cells[q].len() {
+            let c = cells[q][i]
+            let side: u8 = if i < sides.len() { sides[i] } else if cases { 'l' } else if lines && !kind.starts_with("gather") { if i % 2 == 0 { 'r' } else { 'l' } } else { 'c' }
+            let room = wide[i] - c.w
+            o.put(c, x + if side == 'l' { 0.0 } else if side == 'r' { room } else { room / 2.0 }, y)
+            x += wide[i] + if lines { if i % 2 == 0 { 0.0 } else { 2.0 } } else { k }
+        }
+        if q == 0 { o.up = up }
+        o.down = down - y
+        end_of_last = down
+    }
+    let c = o.on_axis(f.say[M_AXIS] * k)
+    let (a, b): (u64, u64) = match kind { "pmatrix" => (0x28, 0x29), "bmatrix" => (0x5b, 0x5d), "Bmatrix" => (0x7b, 0x7d), "vmatrix" => (0x7c, 0x7c), "Vmatrix" => (0x2016, 0x2016), "cases" => (0x7b, 1), _ => (1, 1) }
+    if a == 1 && b == 1 { return MathsAtom { kind: ORD, b: move c, limits: false } }
+    let p = MathsBox.empty()
+    let l = m.bracket(f, a, c.up, c.down, s, from, open_to)
+    p.put(l, 0.0, 0.0)
+    let gap = 0.12 * k
+    p.put(c, l.w + gap, 0.0)
+    if b != 1 { let r = m.bracket(f, b, c.up, c.down, s, open_to, m.at); p.put(r, l.w + c.w + 2.0 * gap, 0.0) }
+    MathsAtom { kind: INNER, b: move p, limits: false }
+}
+
+/// A length such as 0.5em or 6pt, in parts of the font size.
+fn maths_length(t: str) -> f64 {
+    let s = t.trim()
+    if s.len() < 3 { return 0.0 }
+    let n = std.num.parse_f64(s[0..s.len() - 2].trim()) catch { _ => return 0.0 }
+    if s.ends_with("em") { n } else if s.ends_with("ex") { n * 0.43 } else { n / 10.0 }
+}
+
+// ---- onto the stage
+
+/// A formula from LaTeX, centred on (0, 0). Manim's `MathTex`, with the same sizes: 48 is normal. Write it as a raw string, `r"\frac{a}{b}"`.
+pub fn Stage.tex(s: Stage, src: str, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let .Some(f) = s.fonts.maths else { fail blotion.Refused { why: "call Stage.maths_font before Stage.tex" } }
+    let m = MathsReader { src: std.bytes.of_str(src), at: 0, signs: maths_signs(), seen: Map.new(), shapes: [], face: s.type.faces[f.slot], raw: Vec.filled<f64>(STAGE_OUTLINE, 0.0f64) }
+    let b = m.row(f, MathsStyle { level: 0, cramped: false, face: .Plain, rgb: .None })?
+    if !m.done() { fail maths_fail("there's something at byte ${m.at} that doesn't belong there") }
+    let k = size / 96.0
+    let t = Thing.empty()
+    for q in b.marks {
+        let loops: Vec<ThingLoop> = []
+        if q.glyph == 0 {
+            let (x0, y0, x1, y1) = (q.x * k, q.y * k, (q.x + q.w) * k, (q.y + q.h) * k)
+            let l = ThingLoop.begin(spot(x0, y0))
+            l.line_to(spot(x1, y0)); l.line_to(spot(x1, y1)); l.line_to(spot(x0, y1)); l.shut()
+            // The same way round as the font's outlines, so a line laid over a root adds to it.
+            loops.push(l.backwards())
+        } else {
+            let _ = m.look(q.glyph)
+            let .Some(z) = m.seen.get_cloned(q.glyph) else { continue }
+            for l in m.shapes[z.1] { let c = l.clone(); for p in mut c.pts { p = Spot { x: (p.x * q.size + q.x) * k, y: (p.y * q.size + q.y) * k } }; loops.push(move c) }
+        }
+        if q.joined && t.parts.len() > 0 { let i = t.parts.len() - 1; for l in loops { t.parts[i].loops.push(l.clone()) }; continue }
+        if loops.len() == 0 { continue }
+        let p = part_ink(move loops)
+        p.tag = if q.glyph == 0 { 9 } else { (f.slot + 1) * 1000000 + q.glyph }
+        p.from = q.from
+        p.to = q.to
+        if q.rgb is .Some(c) { p.fill = c; p.stroke = c }
+        t.parts.push(move p)
+    }
+    t.source = src.clone()
+    t.base = .Some(0.0)
+    let c = t.center()
+    t.shift(c.times(-1.0))
+}

@@ -1,6 +1,8 @@
 Workspace {
     members: [
         "blotion",
+        "teaching",
+        "teaching/examples",
         "examples/titles",
         "examples/footage",
         "examples/gallery",

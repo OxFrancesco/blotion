@@ -1,0 +1,91 @@
+namespace teaching
+
+// Words and code on the stage, set once as outlines.
+
+/// The fonts a stage writes with. Each is the slot of its file.
+struct StageFonts { text: Option<u64>, code: Option<u64>, maths: Option<MathsFont> }
+
+fn StageFonts.new() -> StageFonts { StageFonts { text: .None, code: .None, maths: .None } }
+
+/// The font for words.
+pub fn Stage.font(mut s: Stage, path: str) needs { blotion.Native } fails { blotion.Refused } { let k = s.type.font(path)?; s.fonts.text = .Some(k) }
+/// The font for code, with letters of one width.
+pub fn Stage.code_font(mut s: Stage, path: str) needs { blotion.Native } fails { blotion.Refused } { let k = s.type.font(path)?; s.fonts.code = .Some(k) }
+
+/// A look for shapes that are only a line.
+fn part_line(move loops: Vec<ThingLoop>) -> ThingPart { ThingPart { loops: move loops } }
+/// A look for shapes that are only a fill, such as letters.
+fn part_ink(move loops: Vec<ThingLoop>) -> ThingPart { ThingPart { loops: move loops, fill_opacity: 1.0, stroke_opacity: 0.0, width: 0.0 } }
+
+/// Outlines from the font engine, seven numbers a step, as loops. `k` turns their pixels into units, and y points up afterwards.
+fn loops_of(b: Vec<f64>, n: u64, k: f64, x: f64, y: f64) -> Vec<ThingLoop> {
+    let o: Vec<ThingLoop> = []
+    for i in 0..n {
+        let c = i * 7
+        let what = b[c].to_u64()
+        let p = spot(b[c + 1] * k + x, y - b[c + 2] * k)
+        if what == 0 { if o.len() > 0 { let l = o.len() - 1; o[l].shut() }; o.push(ThingLoop.begin(p)); continue }
+        let l = o.len() - 1
+        if what == 1 { o[l].line_to(p); continue }
+        let q = spot(b[c + 3] * k + x, y - b[c + 4] * k)
+        if what == 2 { let a = o[l].end(); o[l].curve_to(a.toward(p, 2.0 / 3.0), q.toward(p, 2.0 / 3.0), q); continue }
+        o[l].curve_to(p, q, spot(b[c + 5] * k + x, y - b[c + 6] * k))
+    }
+    if o.len() > 0 { let l = o.len() - 1; o[l].shut() }
+    o
+}
+
+const STAGE_OUTLINE: u64 = 28672
+
+/// Glyphs are read at this size, then scaled.
+const STAGE_EM: f64 = 1000.0
+
+/// One line of text, its start at (0, 0) and its letters standing on y = 0. `size` counts as Manim's font size does: 48 makes capitals a third of a unit high.
+fn Stage.line_of(s: Stage, text: str, slot: u64, size: f64) -> (Thing, f64) needs { blotion.Native } fails { blotion.Refused } {
+    let font = blotion.Font { slot, size: STAGE_EM }
+    let l = s.type.shape(text, font)?
+    let k = size / 96.0 / STAGE_EM
+    let t = Thing.empty()
+    t.source = text.clone()
+    t.base = .Some(0.0)
+    let b: Vec<f64> = Vec.filled<f64>(STAGE_OUTLINE, 0.0f64)
+    for i in 0..l.count {
+        let g = l.glyphs[i * 4].to_u32()
+        let n = blotion.Native.outline(s.type.faces[slot], STAGE_EM, 0.0, g, l.glyphs[i * 4 + 1], l.glyphs[i * 4 + 2], mut b.items.slice_mut(0, STAGE_OUTLINE))
+        if n <= 0 { continue }
+        let p = part_ink(loops_of(b, n.to_u64(), k, 0.0, 0.0))
+        p.tag = (slot + 1) * 1000000 + g.to_u64()
+        p.from = l.glyphs[i * 4 + 3].to_u64()
+        p.to = if i + 1 < l.count { std.num.max(l.glyphs[i * 4 + 7].to_u64(), p.from + 1) } else { text.len() }
+        t.parts.push(move p)
+    }
+    (t, l.width * k)
+}
+
+/// Words, centred on (0, 0). Line breaks start new lines. Manim's `Text`, with the same sizes: 48 is normal.
+pub fn Stage.text(s: Stage, words: str, size: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } { s.text_lines(words, size, CENTER)? }
+
+/// Words of one or more lines, lined up on one side. Manim's `Paragraph`.
+pub fn Stage.text_lines(s: Stage, words: str, size: f64, side: Spot) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let .Some(slot) = s.fonts.text else { fail blotion.Refused { why: "call Stage.font before Stage.text" } }
+    s.set_lines(words, slot, size, side, 1.35)?
+}
+
+fn Stage.set_lines(s: Stage, words: str, slot: u64, size: f64, side: Spot, leading: f64) -> Thing needs { blotion.Native } fails { blotion.Refused } {
+    let o = Thing.empty()
+    let at: u64 = 0
+    let rows = words.split("\n")
+    for i in 0..rows.len() {
+        let (t, w) = s.line_of(rows[i], slot, size)?
+        let x = if side.x < 0.0 { 0.0 } else if side.x > 0.0 { 0.0 - w } else { w / -2.0 }
+        let m = t.shift(spot(x, 0.0 - i.to_f64() * size / 96.0 * leading))
+        let first = o.parts.len()
+        for p in m.parts { let q = p.clone(); q.from += at; q.to += at; o.parts.push(move q) }
+        o.members.push((first, o.parts.len()))
+        at += rows[i].len() + 1
+    }
+    o.source = words.clone()
+    if rows.len() == 1 { o.members.clear(); o.base = .Some(0.0) }
+    let c = o.center()
+    o.shift(c.times(-1.0))
+}
