@@ -79,16 +79,16 @@ pub fn Frame.transition(mut f: Frame, move next: Frame, how: Transition, p: f64)
             if p < 0.5 { f.lay_frame(next, all, b); f.lay_frame(old, all, a) } else { f.lay_frame(old, all, a); f.lay_frame(next, all, b) }
             f.keep(move old)
         }
-        .Dissolve(o) => f.mix_scenes(next, p) { m, x, y => m.dissolve(o, x, y) }
-        .Crosswarp => f.mix_scenes(next, p) { m, x, y => m.crosswarp(x, y) }
-        .Ripple(o) => f.mix_scenes(next, p) { m, x, y => m.ripple(o, x, y) }
+        .Dissolve(o) => f.mix_scenes(next, p, false) { m, x, y => m.dissolve(o, x, y) }
+        .Crosswarp => f.mix_scenes(next, p, false) { m, x, y => m.crosswarp(x, y) }
+        .Ripple(o) => f.mix_scenes(next, p, false) { m, x, y => m.ripple(o, x, y) }
         .LinearBlur(o) => f.linear_blur(next, o, p)
-        .ZoomInOut => f.mix_scenes(next, p) { m, x, y => m.zoom_in_out(x, y) }
-        .Swap(o) => f.mix_scenes(next, p) { m, x, y => m.swap(o, x, y) }
-        .CrossZoom(o) => f.mix_scenes(next, p) { m, x, y => m.cross_zoom(o, x, y) }
-        .DreamyZoom(o) => f.mix_scenes(next, p) { m, x, y => m.dreamy_zoom(o, x, y) }
-        .BookFlip => f.mix_scenes(next, p) { m, x, y => m.book_flip(x, y) }
-        .FilmBurn(o) => { let b = Burn.new(p, o.seed); f.mix_scenes(next, p) { m, x, y => m.film_burn(b, x, y) } }
+        .ZoomInOut => f.mix_scenes(next, p, false) { m, x, y => m.zoom_in_out(x, y) }
+        .Swap(o) => f.mix_scenes(next, p, true) { m, x, y => m.swap(o, x, y) }
+        .CrossZoom(o) => f.mix_scenes(next, p, true) { m, x, y => m.cross_zoom(o, x, y) }
+        .DreamyZoom(o) => f.mix_scenes(next, p, false) { m, x, y => m.dreamy_zoom(o, x, y) }
+        .BookFlip => f.mix_scenes(next, p, false) { m, x, y => m.book_flip(x, y) }
+        .FilmBurn(o) => { let b = Burn.new(p, o.seed); f.mix_scenes(next, p, false) { m, x, y => m.film_burn(b, x, y) } }
     }
     f.drop_layer(move next)
 }

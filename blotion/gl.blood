@@ -15,7 +15,10 @@ fn Mixer.to(m: Mixer, x: f32, y: f32) -> Px { m.b.at(x, 1.0 - y) }
 fn mix1(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
 fn within(x: f32, y: f32) -> bool { x > 0.0 && y > 0.0 && x < 1.0 && y < 1.0 }
 /// The usual one-line noise of shaders.
-fn hash1(x: f32, y: f32) -> f32 { let s = std.f64.sin(x.to_f64() * 12.9898 + y.to_f64() * 78.233) * 43758.5453; (s - std.f64.floor(s)).to_f32() }
+fn hash1(x: f32, y: f32) -> f32 { shader_noise(x * 12.9898 + y * 78.233) }
+
+/// `fract(sin(x) * 43758.5453)` in 32 bits. The rounding is part of the result: with more precision the numbers come out different.
+fn shader_noise(x: f32) -> f32 { let s: f32 = std.f64.sin(x.to_f64()).to_f32() * 43758.5453; s - std.f32.floor(s) }
 
 /// By hjm1fb. Burns through the old scene from its dark parts to its light ones.
 @derive(Copy)
@@ -64,7 +67,7 @@ fn Mixer.ripple(m: Mixer, o: Ripple, x: f32, y: f32) -> Px {
     let dx = x - 0.5
     let dy = y - 0.5
     let far = std.f32.sqrt(dx * dx + dy * dy)
-    let k = (std.f32.sin(m.p * far * o.amplitude.to_f32() - m.p * o.speed.to_f32()) + 0.5) / 30.0
+    let k = (std.f32.sin(m.p * far * o.amplitude.to_f32() - m.p * o.speed.to_f32()) + 0.5) / 30.0 * m.p
     m.from(x + dx * k, y + dy * k).mix(m.to(x, y), smoothstep(0.2, 1.0, m.p))
 }
 
@@ -77,8 +80,6 @@ fn Mixer.crosswarp(m: Mixer, x: f32, y: f32) -> Px {
 fn Mixer.swap(m: Mixer, o: Swap, x: f32, y: f32) -> Px {
     let depth = o.depth.to_f32()
     let lens = o.perspective.to_f32()
-    // Remotion has the old scene leave to the right, the other way round from the original.
-    let x = 1.0 - x
     let s1 = mix1(1.0, depth, m.p)
     let ax = x * s1 / (1.0 - lens * m.p)
     let ay = (y - 0.5) * s1 / (1.0 - s1 * lens * m.p * x) + 0.5
@@ -88,14 +89,14 @@ fn Mixer.swap(m: Mixer, o: Swap, x: f32, y: f32) -> Px {
     let by = (y - 0.5) * s2 / (1.0 - s2 * lens * q * (0.5 - x)) + 0.5
     let on_a = within(ax, ay)
     let on_b = within(bx, by)
-    if on_a && (m.p < 0.5 || !on_b) { return m.from(1.0 - ax, ay) }
-    if on_b { return m.to(1.0 - bx, by) }
+    if on_a && (m.p < 0.5 || !on_b) { return m.from(ax, ay) }
+    if on_b { return m.to(bx, by) }
     let c = Px { a: 1.0 }
     let mirror = o.reflection.to_f32()
     let ry = -1.2 * ay - 0.02
-    if within(ax, ry) { c = c.add(Px { a: 1.0 }.mix(m.from(1.0 - ax, ry), mirror * ry)) }
+    if within(ax, ry) { c = c.add(Px { a: 1.0 }.mix(m.from(ax, ry), mirror * ry)) }
     let rz = -1.2 * by - 0.02
-    if within(bx, rz) { c = c.add(Px { a: 1.0 }.mix(m.to(1.0 - bx, rz), mirror * rz)) }
+    if within(bx, rz) { c = c.add(Px { a: 1.0 }.mix(m.to(bx, rz), mirror * rz)) }
     c
 }
 
@@ -104,8 +105,7 @@ fn Mixer.cross_zoom(m: Mixer, o: CrossZoom, x: f32, y: f32) -> Px {
     let t = p * 2.0
     let k: f32 = if p <= 0.0 { 0.0 } else if p >= 1.0 { 1.0 } else if t < 1.0 { 0.5 * std.f32.pow(2.0, 10.0 * (t - 1.0)) } else { 0.5 * (2.0 - std.f32.pow(2.0, -10.0 * (t - 1.0))) }
     let power = -0.5 * o.strength.to_f32() * (std.f32.cos(PI.to_f32() * p / 0.5) - 1.0)
-    // The middle of the rush drifts from right to left, the other way round from the original.
-    let cx = 0.75 - 0.5 * p - x
+    let cx = 0.25 + 0.5 * p - x
     let cy = 0.5 - y
     let jitter = hash1(x, y)
     let sum = Px {}
@@ -167,10 +167,13 @@ struct Burn { rate: Vec<f32>, spot: Vec<f32>, zoom: f32, blur: f32, turned: f32,
 
 fn ease_pow(x: f64, a: f64) -> f64 { if x > 0.5 { 1.0 - std.f64.pow(2.0 - x * 2.0, a) / 2.0 } else { std.f64.pow(x * 2.0, a) / 2.0 } }
 fn frac(x: f64) -> f64 { x - std.f64.floor(x) }
-fn burn_rand(x: f64, seed: f64) -> f64 { frac(std.f64.sin(x * 24.9898 + seed) * 43758.5453) }
+fn burn_rand(x: f64, seed: f64) -> f64 { shader_noise(x.to_f32() * 24.9898 + seed.to_f32()).to_f64() }
 fn burn_noise(x: f64, y: f64, shift: f64, seed: f64) -> f64 {
-    let a = frac(std.f64.sin((x + 10.0) * (12.9898 + std.f64.floor(shift) * 0.5) + (y + 10.0) * (78.233 + seed)) * 43758.5453)
-    let b = frac(std.f64.sin((x + 10.0) * (12.9898 + std.f64.floor(shift + 1.0) * 0.5) + (y + 10.0) * (78.233 + seed)) * 43758.5453)
+    let sx = (x + 10.0).to_f32()
+    let sy = (y + 10.0).to_f32()
+    let n = std.f64.floor(shift).to_f32()
+    let a = shader_noise(sx * (12.9898 + n * 0.5) + sy * (78.233 + seed.to_f32())).to_f64()
+    let b = shader_noise(sx * (12.9898 + (n + 1.0) * 0.5) + sy * (78.233 + seed.to_f32())).to_f64()
     a + (b - a) * ease_pow(frac(shift), 2.0)
 }
 fn burn_smooth(x: f64, y: f64, shift: f64, seed: f64) -> f64 {
@@ -212,7 +215,7 @@ fn signed_pow(a: f32, b: f32) -> f32 { let v = std.f32.pow(std.f32.abs(a), b); i
 
 fn Mixer.film_burn(m: Mixer, b: Burn, x: f32, up: f32) -> Px {
     let f: f32 = 0.0
-    // Remotion counts rows from the top here.
+    // Rows are counted from the top here.
     let y = 1.0 - up
     for i in 0..13u64 {
         f += std.f32.sin(x * b.rate[i * 4] + b.rate[i * 4 + 1]) * std.f32.sin(y * b.rate[i * 4 + 2] + b.rate[i * 4 + 3])
@@ -228,15 +231,17 @@ fn Mixer.film_burn(m: Mixer, b: Burn, x: f32, up: f32) -> Px {
     for i in 0..50u64 {
         let k = (hash1(i.to_f32(), u + v) + b.blur) * b.blur
         let qx = u + b.ring[i * 2] * k
-        let qy = 1.0 - v - b.ring[i * 2 + 1] * k
-        sum = sum.add(m.from(qx, qy).mix(m.to(qx, qy), b.turned))
+        let qy = v + b.ring[i * 2 + 1] * k
+        sum = sum.add(m.from(qx, 1.0 - qy).mix(m.to(qx, 1.0 - qy), b.turned))
     }
     sum.scale(0.02).add(Px { r, g, b: l, a: 0.0 })
 }
 
 /// Lays the mix of what's on the frame and `next` over the frame.
-fn Frame.mix_scenes(mut f: Frame, next: Frame, p: f64, how: (Mixer, f32, f32) -> Px) {
-    let m = Mixer { a: f.sheet(), b: next.sheet(), p: p.to_f32(), ratio: f.w.to_f32() / f.h.to_f32() }
+/// With `back`, the scenes are exchanged and time runs backwards, which is how Remotion uses some of the originals.
+fn Frame.mix_scenes(mut f: Frame, next: Frame, p: f64, back: bool, how: (Mixer, f32, f32) -> Px) {
+    let ratio = f.w.to_f32() / f.h.to_f32()
+    let m = if back { Mixer { a: next.sheet(), b: f.sheet(), p: (1.0 - p).to_f32(), ratio } } else { Mixer { a: f.sheet(), b: next.sheet(), p: p.to_f32(), ratio } }
     let o = Sheet { w: f.w, h: f.h, px: std.Vec.filled<u8>(f.w * f.h * 4, 0u8), plan: false, mark: 0 }
     let w = f.w.to_f32()
     let h = f.h.to_f32()
@@ -270,8 +275,10 @@ pub struct ZoomBlur { pub rotation: f64 = 0.5235987755982988 }
 
 /// Sixteen samples on the way to the middle, up to 35 % nearer.
 fn Sheet.rush(s: Sheet, x: f32, y: f32, sn: f32, cs: f32, far: f32, ratio: f32) -> Px {
-    let dx = (x - 0.5) * ratio
-    let dy = y - 0.5
+    // Just large enough that no corner shows while it turns.
+    let grow = cs + std.num.max(ratio, 1.0 / ratio) * std.f32.abs(sn)
+    let dx = (x - 0.5) * ratio / grow
+    let dy = (y - 0.5) / grow
     let u = (dx * cs - dy * sn) / ratio
     let v = dx * sn + dy * cs
     let c = Px {}
@@ -282,7 +289,7 @@ fn Sheet.rush(s: Sheet, x: f32, y: f32, sn: f32, cs: f32, far: f32, ratio: f32) 
 fn Frame.zoom_blur(mut f: Frame, next: Frame, o: ZoomBlur, p: f64) {
     let (sa, ca) = std.f64.sin_cos(o.rotation * p)
     let (sb, cb) = std.f64.sin_cos(0.0 - o.rotation * (1.0 - p))
-    f.mix_scenes(next, p) { m, x, y => m.a.rush(x, y, sa.to_f32(), ca.to_f32(), m.p, m.ratio).mix(m.b.rush(x, y, sb.to_f32(), cb.to_f32(), 1.0 - m.p, m.ratio), m.p) }
+    f.mix_scenes(next, p, false) { m, x, y => m.a.rush(x, y, sa.to_f32(), ca.to_f32(), m.p, m.ratio).mix(m.b.rush(x, y, sb.to_f32(), cb.to_f32(), 1.0 - m.p, m.ratio), m.p) }
 }
 
 /// `blurSlide`: like a fast pan. `blur` is the longest blur, as a part of the frame.
