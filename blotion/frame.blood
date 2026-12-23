@@ -338,23 +338,23 @@ fn Rows.get(mut r: Rows, src: [u8], sw: u64, row: u64, g: u32, c: Cols, mut a: V
 
 /// Where output sample `i` reads its source: `i * k + at`, across and down.
 @derive(Copy)
-struct Map { kx: f64, x: f64, ky: f64, y: f64 }
+struct MapTo { kx: f64, x: f64, ky: f64, y: f64 }
 
-fn map_of(to: Place, sw: u64, sh: u64) -> Map {
+fn map_of(to: Place, sw: u64, sh: u64) -> MapTo {
     let kx = sw.to_f64() / to.w
     let ky = sh.to_f64() / to.h
-    Map { kx, x: (0.5 - to.x) * kx - 0.5, ky, y: (0.5 - to.y) * ky - 0.5 }
+    MapTo { kx, x: (0.5 - to.x) * kx - 0.5, ky, y: (0.5 - to.y) * ky - 0.5 }
 }
 
 /// The same for the colour planes.
-fn Map.half(m: Map) -> Map { Map { kx: m.kx, x: m.x / 2.0, ky: m.ky, y: (m.y + 0.5 + m.ky * 0.5 - 1.0) / 2.0 } }
+fn MapTo.half(m: MapTo) -> MapTo { MapTo { kx: m.kx, x: m.x / 2.0, ky: m.ky, y: (m.y + 0.5 + m.ky * 0.5 - 1.0) / 2.0 } }
 
 /// What a plane is painted with: samples, samples with their own transparency, or one colour through a mask.
 @derive(Copy)
 struct Paint { flat: bool, c: u8, base: i32, a: u32 }
 
 /// Lays one plane, bilinear, inside `e`. `src` or `sa` can be empty, not both.
-fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e: Edge, m: Map, p: Paint, mut s: Scratch) {
+fn lay(src: [u8], sa: [u8], sw: u64, sh: u64, mut dst: [u8], dw: u64, dh: u64, e: Edge, m: MapTo, p: Paint, mut s: Scratch) {
     let b = e.span(dw, dh)
     if b.w == 0 || p.a == 0 { return }
     let unit = m.kx == 1.0 && m.ky == 1.0 && std.f64.floor(m.x) == m.x && std.f64.floor(m.y) == m.y

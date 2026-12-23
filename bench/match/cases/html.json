@@ -1,0 +1,157 @@
+[
+{
+"id": "text-block",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:30px\"><h1 style=\"margin:0\">Hello there</h1><p>A paragraph of text that is long enough to wrap onto a second line, and then a little more so it reaches a third one in this box.</p><p style=\"font-size:14px;line-height:1.7\">Small text with <b>bold words</b>, <i>slanted ones</i> and <u>a line under</u> some.</p></div>"
+},
+{
+"id": "text-sizes",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:16px\"><div style=\"font-size:12px;font-weight:400;letter-spacing:0px\">Size 12 weight 400</div><div style=\"font-size:18px;font-weight:500;letter-spacing:0px\">Size 18 weight 500</div><div style=\"font-size:24px;font-weight:600;letter-spacing:-0.5px\">Size 24 weight 600</div><div style=\"font-size:36px;font-weight:700;letter-spacing:-1px\">Size 36 weight 700</div><div style=\"font-size:54px;font-weight:800;letter-spacing:-2px\">Size 54 weight 800</div><div style=\"font-size:70px;font-weight:900;letter-spacing:-3px\">Size 70 weight 900</div></div>"
+},
+{
+"id": "text-align",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:22px\"><div style=\"text-align:center\">centred text in a box</div><div style=\"text-align:right\">text on the right</div><div style=\"text-align:justify;width:300px\">justified text runs from one side to the other on every line except for the last one</div></div>"
+},
+{
+"id": "text-mixed",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:30px\"><div style=\"font-size:30px;line-height:1.4;width:520px\">One line with <span style=\"font-size:48px;color:#c0392b\">big</span> and <span style=\"background:#ffe08a;padding:2px 10px;border-radius:8px\">marked</span> words, <span style=\"font-weight:800;text-transform:uppercase;letter-spacing:2px\">loud</span> ones and H<sub style=\"font-size:18px\">2</sub>O.</div></div>"
+},
+{
+"id": "text-shadow",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px\"><div style=\"font-size:72px;font-weight:800;color:#fff;text-shadow:0 6px 18px rgba(0,0,0,.45),2px 2px 0 #c0392b\">Shadow</div><div style=\"font-size:72px;font-weight:800;color:transparent;-webkit-text-stroke:3px #2255cc\">Outline</div><div style=\"font-size:72px;font-weight:800;color:#ffd34d;-webkit-text-stroke:10px #222;paint-order:stroke fill\">Caption</div></div>"
+},
+{
+"id": "text-gradient",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:60px 40px\"><div style=\"font-size:90px;font-weight:900;background:linear-gradient(90deg,#ff5f6d,#ffc371 50%,#4facfe);-webkit-background-clip:text;color:transparent;display:inline-block\">Gradient</div></div>"
+},
+{
+"id": "flex-row",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:20px\"><div style=\"display:flex;gap:20px;align-items:center;height:120px;background:#ddd;padding:10px\"><div style=\"width:80px;height:80px;background:#e74c3c\"></div><div style=\"flex:1;background:#3498db;height:50px\"></div><div style=\"flex:2;background:#2ecc71;align-self:stretch\"></div><div style=\"background:#fff;padding:8px 14px\">label</div></div><div style=\"display:flex;justify-content:space-between;margin-top:30px\"><span>left</span><span>middle one</span><span>right</span></div><div style=\"display:flex;justify-content:space-around;margin-top:30px;background:#ccc\"><b>a</b><b>bb</b><b>ccc</b></div></div>"
+},
+{
+"id": "flex-column",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:12px\"><div style=\"font-size:56px;font-weight:800\">Title card</div><div style=\"font-size:24px;color:#666\">with a line under it</div><div style=\"background:#1c1a17;color:#fff;border-radius:999px;padding:12px 28px;font-size:20px\">Subscribe</div></div></div>"
+},
+{
+"id": "flex-wrap",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:30px\"><div style=\"display:flex;flex-wrap:wrap;gap:10px 14px;width:500px\"><div style=\"background:hsl(0,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 0</div><div style=\"background:hsl(36,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 7</div><div style=\"background:hsl(72,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 28</div><div style=\"background:hsl(108,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 63</div><div style=\"background:hsl(144,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 112</div><div style=\"background:hsl(180,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 175</div><div style=\"background:hsl(216,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 252</div><div style=\"background:hsl(252,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 343</div><div style=\"background:hsl(288,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 448</div><div style=\"background:hsl(324,60%,60%);padding:10px 18px;border-radius:10px;font-size:20px\">Tag number 567</div></div></div>"
+},
+{
+"id": "grid",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:22px\"><div style=\"display:grid;grid-template-columns:repeat(3,1fr);gap:16px\"><div style=\"background:#fff;border:2px solid #ccc;padding:14px;\">Cell 0</div><div style=\"background:#fff;border:2px solid #ccc;padding:14px;\">Cell 1</div><div style=\"background:#fff;border:2px solid #ccc;padding:14px;\">Cell 2</div><div style=\"background:#fff;border:2px solid #ccc;padding:14px;grid-column:span 2;\">Cell 3</div><div style=\"background:#fff;border:2px solid #ccc;padding:14px;\">Cell 4</div><div style=\"background:#fff;border:2px solid #ccc;padding:14px;\">Cell 5</div></div></div>"
+},
+{
+"id": "absolute",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"position:absolute;left:40px;top:40px;width:120px;height:90px;background:#e67e22\"></div><div style=\"position:absolute;right:30px;bottom:20px;background:#8e44ad;color:#fff;padding:10px\">bottom right</div><div style=\"position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#16a085;color:#fff;font-size:30px;padding:20px\">centred</div><div style=\"position:absolute;inset:20px 400px 250px 200px;border:3px dashed transparent;background:rgba(0,0,0,.2)\"></div></div>"
+},
+{
+"id": "borders",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px\"><div style=\"display:flex;gap:24px\"><div style=\"width:120px;height:100px;border:6px solid #c0392b;background:#fff\"></div><div style=\"width:120px;height:100px;border:6px solid #2980b9;border-radius:24px;background:#fff\"></div><div style=\"width:120px;height:100px;border:12px solid;border-color:#e74c3c #f1c40f #2ecc71 #3498db\"></div></div><div style=\"margin-top:24px;border-left:8px solid #8e44ad;padding-left:16px;font-size:24px\">A quote with a bar</div><div style=\"margin-top:24px;width:200px;height:60px;border-radius:40px 8px 40px 8px;background:#34495e\"></div></div>"
+},
+{
+"id": "shadows",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:40px\"><div style=\"display:flex;gap:50px\"><div style=\"width:140px;height:120px;border-radius:20px;background:#fff;box-shadow:0 12px 40px rgba(0,0,0,.3)\"></div><div style=\"width:140px;height:120px;border-radius:20px;background:#fff;box-shadow:inset 0 4px 16px rgba(0,0,0,.5)\"></div><div style=\"width:140px;height:120px;background:#ffd;box-shadow:8px 8px 0 #222,0 0 0 4px #c0392b\"></div></div><div style=\"margin-top:50px;width:300px;height:70px;border-radius:35px;box-shadow:0 0 30px 6px #3498db\"></div></div>"
+},
+{
+"id": "linear",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;display:flex;flex-wrap:wrap;gap:16px;padding:20px\"><div style=\"width:280px;height:140px;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%)\"></div><div style=\"width:280px;height:140px;background:linear-gradient(to top right,#f00,#ff0 40%,#0f0)\"></div><div style=\"width:280px;height:140px;background:repeating-linear-gradient(45deg,#222 0 12px,#fc0 12px 24px)\"></div><div style=\"width:280px;height:140px;background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.9)),#e67e22;border-radius:20px\"></div></div>"
+},
+{
+"id": "radial",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;display:flex;flex-wrap:wrap;gap:16px;padding:20px\"><div style=\"width:280px;height:140px;background:radial-gradient(circle at 30% 40%,#fff,#3498db 60%,#123)\"></div><div style=\"width:280px;height:140px;background:radial-gradient(#ff0,#f0f)\"></div><div style=\"width:280px;height:140px;background:conic-gradient(from 90deg at 50% 50%,#f00,#0f0,#00f,#f00)\"></div><div style=\"width:140px;height:140px;border-radius:50%;background:radial-gradient(closest-side,#fff 70%,#c0392b 72%)\"></div></div>"
+},
+{
+"id": "transforms",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"position:absolute;left:60px;top:60px;width:140px;height:100px;background:#e74c3c;transform:rotate(20deg)\"></div><div style=\"position:absolute;left:260px;top:60px;width:140px;height:100px;background:#3498db;transform:skewX(-15deg) scale(1.1)\"></div><div style=\"position:absolute;left:460px;top:70px;font-size:34px;font-weight:700;transform:rotate(-12deg) scale(1.3);transform-origin:left bottom\">Turned</div><div style=\"position:absolute;left:100px;top:230px;font-size:24px;transform:scale(2);transform-origin:0 0\">Twice as big</div></div>"
+},
+{
+"id": "perspective",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"perspective:600px;position:absolute;left:80px;top:60px;width:200px;height:220px\"><div style=\"width:200px;height:220px;background:linear-gradient(#3498db,#8e44ad);transform:rotateY(45deg);color:#fff;font-size:30px;padding:20px;box-sizing:border-box\">Card turned</div></div><div style=\"position:absolute;left:360px;top:60px;width:200px;height:220px;background:#e67e22;transform:perspective(500px) rotateX(40deg) rotateZ(10deg)\"></div></div>"
+},
+{
+"id": "opacity",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"opacity:.5;position:absolute;left:40px;top:40px\"><div style=\"width:200px;height:150px;background:#e74c3c\"></div><div style=\"width:200px;height:150px;background:#3498db;margin:-80px 0 0 80px\"></div></div><div style=\"position:absolute;left:380px;top:80px;font-size:40px;opacity:.35\">Faded text</div><div style=\"position:absolute;left:380px;top:180px;width:200px;height:90px;background:#222;border:8px solid #f1c40f;opacity:.6\"></div></div>"
+},
+{
+"id": "filters",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;display:flex;flex-wrap:wrap;gap:30px;padding:30px\"><div style=\"width:130px;height:130px;background:#e74c3c;filter:blur(8px)\"></div><div style=\"width:130px;height:130px;background:linear-gradient(#e74c3c,#3498db);filter:grayscale(1) brightness(1.3)\"></div><div style=\"width:130px;height:130px;border-radius:50%;background:#2ecc71;filter:drop-shadow(6px 10px 8px rgba(0,0,0,.6))\"></div><div style=\"font-size:40px;font-weight:800;filter:blur(3px)\">Soft</div><img src=\"c.png\" style=\"width:150px;height:84px;filter:sepia(.8) contrast(1.2)\"><img src=\"c.png\" style=\"width:150px;height:84px;filter:hue-rotate(120deg) saturate(1.5)\"></div>"
+},
+{
+"id": "clip",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;display:flex;flex-wrap:wrap;gap:24px;padding:24px\"><div style=\"width:150px;height:150px;background:#e74c3c;clip-path:circle(60px at 50% 50%)\"></div><div style=\"width:150px;height:150px;background:#3498db;clip-path:polygon(50% 0,100% 100%,0 100%)\"></div><div style=\"width:150px;height:150px;background:#2ecc71;clip-path:inset(20px 10px 30px 0 round 20px)\"></div><img src=\"a.png\" style=\"width:240px;height:135px;-webkit-mask-image:linear-gradient(90deg,#000,transparent);mask-image:linear-gradient(90deg,#000,transparent)\"><img src=\"b.png\" style=\"width:240px;height:135px;clip-path:ellipse(40% 50% at 50% 50%)\"></div>"
+},
+{
+"id": "overflow",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;display:flex;gap:40px;padding:50px\"><div style=\"width:240px;height:160px;border-radius:30px;overflow:hidden;background:#ccc\"><div style=\"width:300px;height:60px;background:#e74c3c;color:#fff;font-size:26px\">Too wide for it</div><img src=\"a.png\" style=\"width:300px;height:200px\"></div><div style=\"width:240px;height:160px;overflow:hidden;transform:rotate(8deg);background:#ddd\"><div style=\"width:180px;height:180px;margin:60px 0 0 120px;background:#8e44ad\"></div></div></div>"
+},
+{
+"id": "images",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;display:flex;flex-wrap:wrap;gap:20px;padding:20px;align-items:flex-start\"><img src=\"a.png\" style=\"width:180px;height:140px;object-fit:cover;border-radius:16px\"><img src=\"b.png\" style=\"width:180px;height:140px;object-fit:contain;background:#222\"><img src=\"c.png\" style=\"width:180px\"><img src=\"a.png\" style=\"height:120px;border:6px solid #fff;box-shadow:0 8px 24px rgba(0,0,0,.4)\"><div style=\"width:180px;height:120px;background:url(b.png) center / cover;border-radius:50%\"></div><div style=\"width:180px;height:120px;background-image:url(c.png);background-size:60px 40px\"></div></div>"
+},
+{
+"id": "svg",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;display:flex;gap:30px;padding:40px;color:#16a085\"><svg width=\"200\" height=\"200\" viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"40\" fill=\"none\" stroke=\"#c0392b\" stroke-width=\"8\" stroke-dasharray=\"180 80\" stroke-linecap=\"round\"/><path d=\"M30 50 L45 65 L72 35\" stroke=\"currentColor\" stroke-width=\"7\" fill=\"none\"/></svg><svg width=\"300\" height=\"200\"><defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#4facfe\"/><stop offset=\"1\" stop-color=\"#8e44ad\"/></linearGradient></defs><rect x=\"20\" y=\"20\" width=\"240\" height=\"150\" rx=\"30\" fill=\"url(#g)\"/></svg></div>"
+},
+{
+"id": "blend",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><img src=\"a.png\" style=\"position:absolute;left:0;top:0;width:640px;height:360px\"><div style=\"position:absolute;left:40px;top:40px;width:160px;height:200px;background:#e74c3c;mix-blend-mode:multiply\"></div><div style=\"position:absolute;left:240px;top:40px;width:160px;height:200px;background:#3498db;mix-blend-mode:screen\"></div><div style=\"position:absolute;left:440px;top:40px;width:160px;height:200px;background:#2ecc71;mix-blend-mode:difference\"></div></div>"
+},
+{
+"id": "glass",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><img src=\"a.png\" style=\"position:absolute;left:0;top:0;width:640px;height:360px\"><div style=\"position:absolute;left:120px;top:90px;width:400px;height:180px;border-radius:28px;background:rgba(255,255,255,.25);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.5);display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:700;color:#fff\">Frosted</div></div>"
+},
+{
+"id": "order",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"position:absolute;left:60px;top:60px;width:200px;height:140px;background:#e74c3c;z-index:3\"></div><div style=\"position:absolute;left:140px;top:110px;width:200px;height:140px;background:#3498db;z-index:1\"></div><div style=\"position:absolute;left:220px;top:160px;width:200px;height:140px;background:#2ecc71;z-index:2\"></div><div style=\"width:500px;height:60px;background:#f1c40f;margin-top:100px\"></div></div>"
+},
+{
+"id": "inline-block",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:30px;font-size:28px\">Words <span style=\"display:inline-block;background:#e74c3c;color:#fff;padding:6px 16px;border-radius:10px;transform:rotate(-6deg)\">tilted</span> in a row <span style=\"display:inline-block;width:40px;height:40px;background:#3498db;vertical-align:middle\"></span> <img src=\"b.png\" style=\"width:80px;height:45px\"> end.<br>Second line<br><br>After a gap</div>"
+},
+{
+"id": "css-rules",
+"name": "html",
+"html": "<style>.card{background:#1c1a17;color:#f4f1ea;padding:24px;border-radius:18px;width:260px} .card h2{margin:0} .big{font-size:40px;font-weight:800} #x{color:#ffd34d}</style><div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:40px\"><div class=\"card\"><div class=\"big\">Rules</div><p id=\"x\">From a style tag</p></div></div>"
+},
+{
+"id": "chat",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"display:flex;flex-direction:column;gap:14px;padding:24px;font-size:19px\"><div style=\"align-self:flex-start;max-width:70%;background:#fff;border-radius:20px 20px 20px 4px;padding:12px 18px;box-shadow:0 2px 6px rgba(0,0,0,.15)\">Hey, did you see how fast the new renderer is? It draws whole pages now.</div><div style=\"align-self:flex-end;max-width:70%;background:#2f80ed;color:#fff;border-radius:20px 20px 4px 20px;padding:12px 18px\">Yes. Ten times faster on the same machine.</div><div style=\"display:flex;align-items:center;gap:10px;color:#777;font-size:15px\"><div style=\"width:32px;height:32px;border-radius:50%;background:#bbb\"></div>typing…</div></div></div>"
+},
+{
+"id": "stats",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"display:flex;gap:18px;padding:30px\"><div style=\"flex:1;background:#fff;border-radius:16px;padding:18px;box-shadow:0 1px 3px rgba(0,0,0,.2)\"><div style=\"font-size:14px;color:#888;text-transform:uppercase;letter-spacing:1px\">Views</div><div style=\"font-size:42px;font-weight:800;margin-top:6px\">12.4K</div><div style=\"height:8px;border-radius:4px;background:#eee;margin-top:14px;overflow:hidden\"><div style=\"width:70%;height:100%;background:#2ecc71\"></div></div></div><div style=\"flex:1;background:#fff;border-radius:16px;padding:18px;box-shadow:0 1px 3px rgba(0,0,0,.2)\"><div style=\"font-size:14px;color:#888;text-transform:uppercase;letter-spacing:1px\">Likes</div><div style=\"font-size:42px;font-weight:800;margin-top:6px\">983</div><div style=\"height:8px;border-radius:4px;background:#eee;margin-top:14px;overflow:hidden\"><div style=\"width:45%;height:100%;background:#2ecc71\"></div></div></div><div style=\"flex:1;background:#fff;border-radius:16px;padding:18px;box-shadow:0 1px 3px rgba(0,0,0,.2)\"><div style=\"font-size:14px;color:#888;text-transform:uppercase;letter-spacing:1px\">Shares</div><div style=\"font-size:42px;font-weight:800;margin-top:6px\">57</div><div style=\"height:8px;border-radius:4px;background:#eee;margin-top:14px;overflow:hidden\"><div style=\"width:20%;height:100%;background:#2ecc71\"></div></div></div></div></div>"
+},
+{
+"id": "scripts",
+"name": "html",
+"html": "<div style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:30px\"><div style=\"font-size:34px;line-height:1.5\">Ünïcödé ñ ø ß<br>Привет, мир<br>Emoji 🎉 in 🚀 text</div></div>"
+}
+]

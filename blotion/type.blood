@@ -44,6 +44,13 @@ pub fn Setter.reach(t: Setter, f: Font) -> Reach needs { Native } {
     Reach { up: o[0], down: o[1], line: o[2] }
 }
 
+/// Where a font wants its underline: how far below the baseline, and how thick.
+fn Setter.rule(t: Setter, f: Font) -> (f64, f64) needs { Native } {
+    let o: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    if f.slot < t.faces.len() { let _ = Native.font_box(t.faces[f.slot], f.size, f.weight, mut o) }
+    (o[3], o[4])
+}
+
 /// The size that makes `s` exactly `width` wide. `fitText`.
 pub fn Setter.fit(t: Setter, s: str, f: Font, width: f64) -> f64 needs { Native } fails { Refused } {
     let g = f

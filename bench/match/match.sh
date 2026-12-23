@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # match.sh CASES.json [ID...]: draws the cases with Remotion and with Blotion and scores how alike they are, worst first. 1 is identical.
 # Pictures land in out/match: r/ID.png, b/ID.png and, for the worst eight, sheet.png with Remotion on top.
-# REMOTION is a folder set up from bench/match/remotion: npm install, node list.mjs, npx remotion bundle src/index.jsx --out-dir=bundle. Its public/ holds a.png, b.png and c.png.
+# REMOTION is a folder set up from bench/match/remotion: npm install, node list.mjs, npx remotion bundle src/index.jsx --out-dir=bundle. Its public/ holds a.png, b.png and c.png and, for html.json, sans.ttf (Inter with all its weights) and emoji.ttf (Noto Color Emoji).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd); cases=$(realpath "$1"); shift; rem=${REMOTION:-$HOME/oracle}; o=$root/out/match; rm -rf "$o/b"; mkdir -p "$o/r"
 python3 -I - "$cases" "$o" "$@" <<'P'
@@ -14,7 +14,8 @@ for c in cases:
     # Remotion's pictures don't change, so each is made once.
     key = hashlib.sha1(json.dumps(c, sort_keys=True).encode()).hexdigest(); mark = f"{o}/r/{c['id']}.key"
     if os.path.exists(mark) and open(mark).read() == key: continue
-    if "at" in c: jobs.append({"id": c["id"], "comp": "tr", "frame": 10 + round(c["at"] * 20), "props": {"name": c["name"], "options": c.get("options", {})}, "key": key})
+    if "html" in c: jobs.append({"id": c["id"], "comp": "html", "props": {"html": c["html"]}, "key": key})
+    elif "at" in c: jobs.append({"id": c["id"], "comp": "tr", "frame": 10 + round(c["at"] * 20), "props": {"name": c["name"], "options": c.get("options", {})}, "key": key})
     else: jobs.append({"id": c["id"], "comp": "fx", "props": {"name": c["name"], "options": c.get("options", {}), "src": c.get("src", "a.png")}, "key": key})
 json.dump(jobs, open(o + "/jobs.json", "w"))
 P

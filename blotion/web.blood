@@ -1,0 +1,960 @@
+namespace blotion
+
+// Paints a page that `flow.blood` laid out.
+
+/// How a branch of the page reaches the frame.
+@derive(Copy)
+struct Brush { m: Option<Matrix> = .None, opacity: f64 = 1.0, clip: Option<Place> = .None, round: f64 = 0.0 }
+
+fn Brush.is_flat(b: Brush) -> bool { if b.m is .Some(m) { m.is_plain() } else { true } }
+/// How much larger than its own pixels something gets.
+fn Brush.zoom(b: Brush) -> f64 {
+    let .Some(m) = b.m else { return 1.0 }
+    if m.is_plain() { return std.num.max(m.a, m.e) }
+    let z = std.num.max(std.f64.hypot(m.a, m.d), std.f64.hypot(m.b, m.e))
+    std.num.max(0.25, std.f64.ceil(z * 4.0 - 0.01) / 4.0)
+}
+/// The place on the frame, and the look that takes it there. Upright boxes go straight to their pixels, which is quicker.
+fn Brush.lay(b: Brush, p: Place, opacity: f64) -> (Place, Look) {
+    let k = Look { opacity: opacity * b.opacity, inside: b.clip, radius: b.round }
+    if b.m is .Some(m) {
+        if m.is_plain() { return (Place { x: p.x * m.a + m.c, y: p.y * m.e + m.f, w: p.w * m.a, h: p.h * m.e }, k) }
+        k.matrix = .Some(m)
+    }
+    (p, k)
+}
+
+/// The box two clips share. The corners of the smaller one win.
+fn meet(a: Option<Place>, ra: f64, b: Place, rb: f64) -> (Option<Place>, f64) {
+    let .Some(p) = a else { return (.Some(b), rb) }
+    let x0 = std.num.max(p.x, b.x)
+    let y0 = std.num.max(p.y, b.y)
+    let x1 = std.num.min(p.x + p.w, b.x + b.w)
+    let y1 = std.num.min(p.y + p.h, b.y + b.h)
+    let o = Place { x: x0, y: y0, w: std.num.max(0.0, x1 - x0), h: std.num.max(0.0, y1 - y0) }
+    (.Some(o), if o.w == b.w && o.h == b.h { rb } else if o.w == p.w && o.h == p.h { ra } else { 0.0 })
+}
+
+fn px_ink(c: Px) -> Ink { ink(px_rgb(c)) }
+fn byte_of(x: f32) -> u32 { (sat(x) * 255.0 + 0.5).to_u32() }
+fn px_rgb(c: Px) -> u32 { let q = c.whole(); byte_of(q.r) << 16 | byte_of(q.g) << 8 | byte_of(q.b) }
+fn css_hex(c: Px) -> str { let v = px_rgb(c); let d = "0123456789abcdef"; let o = std.bytes.Bytes.new(); o.push_byte('#'); for i in 0..6u32 { o.push_byte(d.byte(((v >> (20 - i * 4)) & 15).to_u64())) }; std.text.from_utf8_lossy(o.view_of()) }
+
+fn key_of(what: u64, n: [f64]) -> u64 { let k = what * 0x9E37_79B9 + 17; for x in n { k = std.hash.wymix(k ^ 0xA076_1D64_78BD_642F, x.to_bits() ^ 0xE703_7ED1_A0B4_28DB) }; k }
+
+/// The corners of a box, squeezed so that neighbours never overlap.
+fn Style.corners(s: Style, w: f64, h: f64) -> [(f64, f64); 4] {
+    let o: [(f64, f64); 4] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+    for i in 0..4u64 { o[i] = (std.num.max(0.0, s.radius[i].of(w)), std.num.max(0.0, s.radius[i].of(h))) }
+    let k: f64 = 1.0
+    if o[0].0 + o[1].0 > w { k = std.num.min(k, w / (o[0].0 + o[1].0)) }
+    if o[3].0 + o[2].0 > w { k = std.num.min(k, w / (o[3].0 + o[2].0)) }
+    if o[0].1 + o[3].1 > h { k = std.num.min(k, h / (o[0].1 + o[3].1)) }
+    if o[1].1 + o[2].1 > h { k = std.num.min(k, h / (o[1].1 + o[2].1)) }
+    for i in 0..4u64 { o[i] = (o[i].0 * k, o[i].1 * k) }
+    o
+}
+/// The one radius all corners share, or -1.
+fn same_round(c: [(f64, f64); 4]) -> f64 {
+    for q in c { if std.f64.abs(q.0 - c[0].0) > 0.01 || std.f64.abs(q.1 - c[0].0) > 0.01 { return -1.0 } }
+    c[0].0
+}
+fn less(a: f64, b: f64) -> f64 { std.num.max(0.0, a - b) }
+/// A corner grown by `by`. A square one stays square.
+fn grow(v: f64, by: f64) -> f64 { if v > 0.0 { std.num.max(0.0, v + by) } else { 0.0 } }
+fn grow_all(c: [(f64, f64); 4], by: f64, z: f64) -> [(f64, f64); 4] { [(grow(c[0].0, by) * z, grow(c[0].1, by) * z), (grow(c[1].0, by) * z, grow(c[1].1, by) * z), (grow(c[2].0, by) * z, grow(c[2].1, by) * z), (grow(c[3].0, by) * z, grow(c[3].1, by) * z)] }
+fn shrink(c: [(f64, f64); 4], by: [f64; 4]) -> [(f64, f64); 4] {
+    [(less(c[0].0, by[3]), less(c[0].1, by[0])), (less(c[1].0, by[1]), less(c[1].1, by[0])), (less(c[2].0, by[1]), less(c[2].1, by[2])), (less(c[3].0, by[3]), less(c[3].1, by[2]))]
+}
+
+fn Path.round_box(mut o: Path, x: f64, y: f64, w: f64, h: f64, c: [(f64, f64); 4]) {
+    let k = 0.4477152501692064
+    let r = x + w
+    let b = y + h
+    o.d.move_to(x + c[0].0, y)
+    o.d.line_to(r - c[1].0, y)
+    if c[1].0 > 0.0 { o.d.cubic_to(r - c[1].0 * k, y, r, y + c[1].1 * k, r, y + c[1].1) }
+    o.d.line_to(r, b - c[2].1)
+    if c[2].0 > 0.0 { o.d.cubic_to(r, b - c[2].1 * k, r - c[2].0 * k, b, r - c[2].0, b) }
+    o.d.line_to(x + c[3].0, b)
+    if c[3].0 > 0.0 { o.d.cubic_to(x + c[3].0 * k, b, x, b - c[3].1 * k, x, b - c[3].1) }
+    o.d.line_to(x, y + c[0].1)
+    if c[0].0 > 0.0 { o.d.cubic_to(x, y + c[0].1 * k, x + c[0].0 * k, y, x + c[0].0, y) }
+    o.d.close()
+}
+
+/// A page of HTML with inline styles, drawn over the whole frame: what a Remotion component returns, as text.
+/// Flexbox, grids, text that flows, gradients, shadows, transforms and filters all work as in a browser.
+pub fn Frame.html(mut f: Frame, mut w: Web, src: str) needs { Native, std.sys.Fs } fails { Refused } { let all = place(0, 0, f.w, f.h); f.html_in(mut w, src, all)? }
+
+/// The same in a box of the frame. Percentages, `vw` and `vh` count from the box.
+pub fn Frame.html_in(mut f: Frame, mut w: Web, src: str, to: Place) needs { Native, std.sys.Fs } fails { Refused } {
+    w.tidy()
+    let t = Tree.read(src, to.w, to.h)
+    t.lay(mut w, mut f, 0, to.w, to.h, to.w, to.h)?
+    t.paint(mut w, mut f, 0, to.x, to.y, Brush {})?
+}
+
+/// How large `src` would like to be, without drawing it. `measureText` and `getBoundingClientRect` for a whole block.
+pub fn Web.measure(mut w: Web, mut f: Frame, src: str, width: f64) -> (f64, f64) needs { Native, std.sys.Fs } fails { Refused } {
+    let t = Tree.read("<div style=\"position:absolute;max-width:${width}px\">$src</div>", width, 1.0e6)
+    t.lay(mut w, mut f, 0, width, 1.0e6, width, 1.0e6)?
+    if t.nodes.len() < 2 { (0.0, 0.0) } else { (t.nodes[1].w, t.nodes[1].h) }
+}
+
+/// Whether nothing inside overlaps, so fading each part is the same as fading the whole.
+fn Tree.is_thin(t: Tree, i: u64) -> bool {
+    let s = t.nodes[i].style.child()
+    let _ = s
+    let any: u64 = 0
+    if t.nodes[i].style.back.a > 0.0 { any += 1 }
+    any += t.nodes[i].style.backs.len() + t.nodes[i].style.shadows.len()
+    for b in t.nodes[i].style.border { if b > 0.0 { any += 1; break } }
+    if t.nodes[i].is_media() { return any == 0 }
+    if t.nodes[i].tag == "#text" { return t.nodes[i].style.text_shadows.len() == 0 && t.nodes[i].style.stroke == 0.0 && !t.nodes[i].style.under && !t.nodes[i].style.strike && !t.nodes[i].style.over }
+    let n: u64 = 0
+    for c in t.nodes[i].kids {
+        if t.nodes[c].style.show == Show.None || t.nodes[c].text.trim() == "" && t.nodes[c].tag == "#text" { continue }
+        n += 1
+        if t.nodes[c].is_out() || t.nodes[c].style.steps.len() > 0 || t.nodes[c].style.filter != "" { any += 2 }
+        for m in t.nodes[c].style.margin { if m.px < 0.0 { any += 2 } }
+        if !t.is_thin(c) { return false }
+    }
+    any == 0 || n == 0 && any == 1 || any == 2 && n == 1
+}
+
+/// The transform of an element, around its origin, with its parent's perspective.
+fn Tree.turned(t: Tree, i: u64, x: f64, y: f64) -> Option<Matrix> {
+    let steps = t.nodes[i].style.steps.clone()
+    if steps.len() == 0 { return .None }
+    let w = t.nodes[i].w
+    let h = t.nodes[i].h
+    let ox = x + t.nodes[i].style.origin[0].of(w)
+    let oy = y + t.nodes[i].style.origin[1].of(h)
+    let up = t.nodes[i].up
+    let depth = t.nodes[up].style.depth
+    let deep = depth > 0.0
+    for s in steps { match s { .TurnX(_) => { deep = true }, .TurnY(_) => { deep = true }, .Depth(_) => { deep = true }, _ => {} } }
+    let q = steps.len()
+    if !deep {
+        let m = Matrix {}
+        while q > 0 {
+            q -= 1
+            m = match steps[q] { .Move(a, b) => m.move_by(a.of(w), b.of(h)), .Scale(a, b) => m.scale(a, b), .Turn(a) => m.turn(a), .Skew(a, b) => m.skew(a, b), _ => m }
+        }
+        return .Some(m.around(ox, oy))
+    }
+    // Four by four, then flattened back onto the picture.
+    let m = solid_one()
+    for s in steps { m = solid_times(m, solid_step(s, w, h)) }
+    let k = Matrix { a: m[0], b: m[1], c: m[3], d: m[4], e: m[5], f: m[7], g: m[12], h: m[13], i: m[15] }
+    if depth > 0.0 {
+        // The parent looks from its middle.
+        let px = x - t.nodes[i].x + t.nodes[up].w / 2.0
+        let py = y - t.nodes[i].y + t.nodes[up].h / 2.0
+        let z = [m[8], m[9], m[11]]
+        let r = Matrix { a: k.a + (ox - px) * k.g, b: k.b + (ox - px) * k.h, c: k.c + (ox - px) * k.i, d: k.d + (oy - py) * k.g, e: k.e + (oy - py) * k.h, f: k.f + (oy - py) * k.i, g: k.g - z[0] / depth, h: k.h - z[1] / depth, i: k.i - z[2] / depth }
+        return .Some(Matrix {}.move_by(0.0 - ox, 0.0 - oy).then(r).move_by(px, py))
+    }
+    .Some(k.around(ox, oy))
+}
+
+fn solid_one() -> [f64; 16] { [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+fn solid_times(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
+    let o: [f64; 16] = [0.0; 16]
+    for r in 0..4u64 { for c in 0..4u64 { let v: f64 = 0.0; for k in 0..4u64 { v += a[r * 4 + k] * b[k * 4 + c] }; o[r * 4 + c] = v } }
+    o
+}
+fn solid_step(s: Step, w: f64, h: f64) -> [f64; 16] {
+    let o = solid_one()
+    match s {
+        .Move(a, b) => { o[3] = a.of(w); o[7] = b.of(h) }
+        .MoveZ(z) => { o[11] = z }
+        .Scale(a, b) => { o[0] = a; o[5] = b }
+        .Turn(d) => { let (n, c) = std.f64.sin_cos(d * PI / 180.0); o[0] = c; o[1] = 0.0 - n; o[4] = n; o[5] = c }
+        .TurnX(d) => { let (n, c) = std.f64.sin_cos(d * PI / 180.0); o[5] = c; o[6] = 0.0 - n; o[9] = n; o[10] = c }
+        .TurnY(d) => { let (n, c) = std.f64.sin_cos(d * PI / 180.0); o[0] = c; o[2] = n; o[8] = 0.0 - n; o[10] = c }
+        .Skew(a, b) => { o[1] = std.f64.tan(a * PI / 180.0); o[4] = std.f64.tan(b * PI / 180.0) }
+        .Depth(d) => { if d > 0.0 { o[14] = -1.0 / d } }
+    }
+    o
+}
+
+/// Keeps of this layer only what lies under another one. The other one comes from `g.open()`.
+fn Frame.keep_shape(mut g: Frame, move t: Frame) {
+    g.take_back(mut t)
+    if !g.noted(13, [t.mark.to_f64()]) { g.keep_under(t.alpha.view_of()) }
+    if !g.plan { g.keep(move t) }
+}
+
+/// Paints an element whose corner is at (`x`, `y`) before transforms.
+fn Tree.paint(t: Tree, mut w: Web, mut f: Frame, i: u64, x0: f64, y0: f64, brush: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    let (x, y, b) = (x0, y0, brush)
+    let s = t.nodes[i].style
+    if s.show == Show.None || s.opacity <= 0.0 { return }
+    if s.stand == Stand.Relative && i > 0 {
+        let up = t.nodes[i].up
+        x += if !s.left.auto { s.left.of(t.nodes[up].w) } else if !s.right.auto { 0.0 - s.right.of(t.nodes[up].w) } else { 0.0 }
+        y += if !s.top.auto { s.top.of(t.nodes[up].h) } else if !s.bottom.auto { 0.0 - s.bottom.of(t.nodes[up].h) } else { 0.0 }
+    }
+    if t.turned(i, x, y) is .Some(m) { b.m = .Some(if b.m is .Some(p) { m.then(p) } else { m }) }
+    let wide = t.nodes[i].w
+    let high = t.nodes[i].h
+    let c = s.corners(wide, high)
+    // What's inside a box that hides its overflow.
+    let bd = s.border
+    let hole = Place { x: x + bd[3], y: y + bd[0], w: wide - bd[1] - bd[3], h: high - bd[0] - bd[2] }
+    let inner = shrink(c, bd)
+    let cut = s.hidden && !t.nodes[i].is_media()
+    let easy = b.is_flat() && same_round(inner) >= 0.0
+    if easy && cut && b.clip is .Some(p) && (b.round > 0.0 || same_round(inner) > 0.0) {
+        let (q, _) = b.lay(hole, 1.0)
+        let o = meet(b.clip, 0.0, q, 0.0).0 ?? q
+        easy = o.w == q.w && o.h == q.h || o.w == p.w && o.h == p.h
+    }
+    let group = s.filter != "" || s.clip != "" || s.mask != "" || s.back_text || cut && !easy || !(s.blend is .Normal) || s.opacity < 1.0 && !t.is_thin(i)
+    if !group {
+        b.opacity = b.opacity * s.opacity
+        t.paint_box(mut w, mut f, i, x, y, b)?
+        if cut { let (q, _) = b.lay(hole, 1.0); let z = if b.m is .Some(m) { m.a } else { 1.0 }; let r = meet(b.clip, b.round, q, same_round(inner) * z); b.clip = r.0; b.round = r.1 }
+        t.paint_kids(mut w, mut f, i, x, y, b)?
+        return
+    }
+    let g = f.open()
+    let own = Brush { m: b.m }
+    if s.back_text {
+        t.paint_box(mut w, mut g, i, x, y, own)?
+        let k = g.open()
+        t.paint_words(mut w, mut k, i, x, y, own, true)?
+        g.keep_shape(move k)
+    } else {
+        t.paint_box(mut w, mut g, i, x, y, own)?
+        if cut && !easy {
+            let k = g.open()
+            t.paint_kids(mut w, mut k, i, x, y, own)?
+            let m = k.open()
+            let p = Path.new()
+            p.round_box(0.0, 0.0, hole.w, hole.h, inner)
+            w.lay_path(mut m, p, hole.x, hole.y, false, 0.0, Px { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, own)
+            k.keep_shape(move m)
+            g.close(move k, Look {})
+        } else {
+            let q = own
+            if cut { let (p, _) = own.lay(hole, 1.0); let z = if own.m is .Some(m) { m.a } else { 1.0 }; q.clip = .Some(p); q.round = same_round(inner) * z }
+            t.paint_kids(mut w, mut g, i, x, y, q)?
+        }
+    }
+    if s.clip != "" {
+        let k = g.open()
+        if clip_path(s.clip, wide, high, t.scale_of(i)) is .Some(p) { w.lay_path(mut k, p, x, y, s.clip.contains("evenodd"), 0.0, Px { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, own) }
+        g.keep_shape(move k)
+    }
+    if s.mask != "" {
+        let k = g.open()
+        for q in css_backs(s.mask) { t.paint_back(mut w, mut k, q, i, Place { x, y, w: wide, h: high }, c, own, "", "")? }
+        g.keep_shape(move k)
+    }
+    let op = b.opacity * s.opacity
+    for one in css_split(s.filter, ' ') { let (n, a) = css_call(one); op = op * g.css_filter(n, a, t.scale_of(i), b.zoom()) }
+    f.close(move g, Look { opacity: op, inside: b.clip, radius: b.round, blend: s.blend })
+}
+
+fn Tree.scale_of(t: Tree, i: u64) -> Scale { Scale { em: t.nodes[i].style.size, ..t.k } }
+
+/// One step of `filter`. Returns what's left of the opacity.
+fn Frame.css_filter(mut g: Frame, name: str, args: str, k: Scale, zoom: f64) -> f64 {
+    let one = Tone {}
+    let v = css_num(args, if name == "blur" { 0.0 } else { 1.0 })
+    if name == "blur" { g.blur(css_len(args, k).px * zoom) }
+    else if name == "opacity" { return unit(v) }
+    else if name == "drop-shadow" {
+        for s in css_shades(args, k, Px { a: 1.0 }) { g.drop_shadow(s.x * zoom, s.y * zoom, s.blur * zoom, px_ink(s.color), s.color.a.to_f64()) }
+    }
+    else if name == "hue-rotate" { g.tone(one.hue(css_angle(args)), .None) }
+    else if css_tone(name, v) is .Some(t) { g.tone(t, .None) }
+    1.0
+}
+fn css_tone(name: str, v: f64) -> Option<Tone> {
+    let t = Tone {}
+    if name == "brightness" { .Some(t.brightness(v)) } else if name == "contrast" { .Some(t.contrast(v)) } else if name == "saturate" { .Some(t.saturate(v)) }
+    else if name == "grayscale" { .Some(t.grayscale(v)) } else if name == "sepia" { .Some(t.sepia(v)) } else if name == "invert" { .Some(t.invert(v)) } else { .None }
+}
+
+/// Lays a soft shadow of everything on this layer behind it. CSS `drop-shadow`.
+pub fn Frame.drop_shadow(mut g: Frame, x: f64, y: f64, sigma: f64, c: Ink, opacity: f64) {
+    if g.noted(14, [x, y, sigma, c.y.to_f64(), c.u.to_f64(), c.v.to_f64(), opacity]) || g.alpha.len() == 0 { return }
+    let s = Stamp.of(g.w, g.h, g.alpha.clone())
+    if sigma >= 0.3 { s = s.blur(sigma) }
+    let o = g.open()
+    o.stamp(s, x, y, c, Look { opacity })
+    g.take_back(mut o)
+    o.lay_frame(g, place(0, 0, g.w, g.h), Look {})
+    std.mem.swap(mut g.px, mut o.px)
+    std.mem.swap(mut g.alpha, mut o.alpha)
+    g.keep(move o)
+}
+
+/// Draws a path given from (0, 0) with its corner at (`x`, `y`), sharp at any size, and keeps it for the next frame.
+fn Web.lay_path(mut w: Web, mut f: Frame, p: Path, x: f64, y: f64, even_odd: bool, sigma: f64, c: Px, b: Brush) needs { Native } {
+    if c.a <= 0.0 { return }
+    let z = b.zoom()
+    let k = std.hash.wymix(std.hash.wyhash(std.bytes.of_str(p.to_d()).view_of(), if even_odd { 3 } else { 5 }) ^ z.to_bits(), sigma.to_bits() ^ 0x1D64_78BD_642F_A076)
+    if w.stamps.get_view(k) is .None {
+        let q = if z == 1.0 { Path { d: svg.PathBuf { cmds: p.d.cmds.clone() } } } else { p.each { a, d => (a * z, d * z) } }
+        let s = if even_odd { q.fill_even_odd() } else { q.fill() }
+        if sigma * z >= 0.3 { s = s.blur(sigma * z) }
+        w.stamps.insert(k, move s)
+    }
+    if w.stamps.get_view(k) is .Some(s) {
+        let (to, look) = b.lay(Place { x: x + s.x / z, y: y + s.y / z, w: s.w.to_f64() / z, h: s.h.to_f64() / z }, c.a.to_f64())
+        f.stamp_in(s, to, px_ink(c), look)
+    }
+}
+
+/// Fills a box with round corners.
+fn Web.lay_box(mut w: Web, mut f: Frame, at: Place, c: [(f64, f64); 4], color: Px, b: Brush) needs { Native } {
+    if color.a <= 0.0 || at.w <= 0.0 || at.h <= 0.0 { return }
+    let r = same_round(c)
+    // A box under a clip with round corners has to be a stamp, unless it stays clear of them.
+    let clear = b.round <= 0.0
+    if !clear && b.clip is .Some(p) { let (q, _) = b.lay(at, 1.0); let n = b.round * 0.3; clear = q.x >= p.x + n && q.y >= p.y + n && q.x + q.w <= p.x + p.w - n && q.y + q.h <= p.y + p.h - n }
+    if !clear && b.clip is .Some(p) && r == 0.0 {
+        // One that fills the clip is the clip.
+        let (q, k) = b.lay(at, color.a.to_f64())
+        if b.is_flat() && q.x <= p.x && q.y <= p.y && q.x + q.w >= p.x + p.w && q.y + q.h >= p.y + p.h { f.rect(p, px_ink(color), Look { opacity: k.opacity, radius: b.round }); return }
+    }
+    if r >= 0.0 && clear {
+        let z = if b.is_flat() { b.zoom() } else { 1.0 }
+        let (q, k) = b.lay(at, color.a.to_f64())
+        k.radius = r * z
+        f.rect(q, px_ink(color), k)
+        return
+    }
+    let p = Path.new()
+    p.round_box(0.0, 0.0, at.w, at.h, c)
+    w.lay_path(mut f, p, at.x, at.y, false, 0.0, color, b)
+}
+
+/// A box on whole pixels, as browsers draw them.
+fn snapped(p: Place) -> Place {
+    let x = std.f64.floor(p.x + 0.5)
+    let y = std.f64.floor(p.y + 0.5)
+    Place { x, y, w: std.f64.floor(p.x + p.w + 0.5) - x, h: std.f64.floor(p.y + p.h + 0.5) - y }
+}
+
+/// Shadows, background, border and outline.
+fn Tree.paint_box(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    let s = t.nodes[i].style
+    if s.unseen { return }
+    if s.shadows.len() == 0 && s.back.a <= 0.0 && s.backs.len() == 0 && s.behind == "" && s.outline <= 0.0 && s.border[0] + s.border[1] + s.border[2] + s.border[3] <= 0.0 { return }
+    let at = snapped(Place { x, y, w: t.nodes[i].w, h: t.nodes[i].h })
+    if at.w <= 0.0 || at.h <= 0.0 { return }
+    let c = s.corners(at.w, at.h)
+    let bd = s.border
+    let q = s.shadows.len()
+    while q > 0 { q -= 1; if !s.shadows[q].inset { w.lay_shadow(mut f, at, c, s.shadows[q].clone(), b, s.back.a < 1.0 && s.backs.len() == 0) } }
+    if s.behind != "" && b.is_flat() {
+        let (p, _) = b.lay(at, 1.0)
+        let r = std.num.max(0.0, same_round(c)) * b.zoom()
+        for one in css_split(s.behind, ' ') { let (n, a) = css_call(one); if n == "blur" { f.frost(p, css_len(a, t.scale_of(i)).px * b.zoom(), r) } else if css_tone(n, css_num(a, 1.0)) is .Some(v) { f.tone(v, .Some(p)) } }
+    }
+    w.lay_box(mut f, at, c, s.back, b)
+    let hole = Place { x: at.x + bd[3], y: at.y + bd[0], w: at.w - bd[1] - bd[3], h: at.h - bd[0] - bd[2] }
+    let n = s.backs.len()
+    let sizes = css_split(s.back_size, ',')
+    let spots = css_split(s.back_pos, ',')
+    while n > 0 { n -= 1; t.paint_back(mut w, mut f, s.backs[n], i, at, c, b, if sizes.len() > 0 { sizes[n % sizes.len()].clone() } else { "" }, if spots.len() > 0 { spots[n % spots.len()].clone() } else { "" })? }
+    for d in s.shadows { if d.inset { w.lay_inset(mut f, hole, shrink(c, bd), d, b) } }
+    if bd[0] + bd[1] + bd[2] + bd[3] > 0.0 { w.lay_border(mut f, at, c, bd, s.border_color, b) }
+    if s.outline > 0.0 {
+        let g = s.outline_gap
+        let o = s.outline
+        let a = grow_all(c, g + o, 1.0)
+        w.lay_border(mut f, at.inset(0.0 - g - o), a, [o, o, o, o], [s.outline_color, s.outline_color, s.outline_color, s.outline_color], b)
+    }
+}
+
+fn onward(a: (f64, f64), d: (f64, f64), far: f64) -> (f64, f64) { let l = std.num.max(0.01, std.num.max(std.f64.abs(d.0 - a.0), std.f64.abs(d.1 - a.1))); (a.0 + (d.0 - a.0) / l * far, a.1 + (d.1 - a.1) / l * far) }
+
+fn Web.lay_border(mut w: Web, mut f: Frame, at: Place, c: [(f64, f64); 4], bd: [f64; 4], color: [Px; 4], b: Brush) needs { Native } {
+    let same = true
+    for i in 1..4u64 { if color[i].r != color[0].r || color[i].g != color[0].g || color[i].b != color[0].b || color[i].a != color[0].a { if bd[i] > 0.0 { same = false } } }
+    let only: u64 = 0
+    for v in bd { if v > 0.0 { only += 1 } }
+    let none: [(f64, f64); 4] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+    let zero = same_round(c) == 0.0
+    if zero && only == 1 {
+        if bd[0] > 0.0 { w.lay_box(mut f, Place { h: bd[0], ..at }, none, color[0], b) }
+        if bd[1] > 0.0 { w.lay_box(mut f, Place { x: at.x + at.w - bd[1], w: bd[1], ..at }, none, color[1], b) }
+        if bd[2] > 0.0 { w.lay_box(mut f, Place { y: at.y + at.h - bd[2], h: bd[2], ..at }, none, color[2], b) }
+        if bd[3] > 0.0 { w.lay_box(mut f, Place { w: bd[3], ..at }, none, color[3], b) }
+        return
+    }
+    let ring = Path.new()
+    ring.round_box(0.0, 0.0, at.w, at.h, c)
+    ring.round_box(bd[3], bd[0], std.num.max(0.0, at.w - bd[1] - bd[3]), std.num.max(0.0, at.h - bd[0] - bd[2]), shrink(c, bd))
+    if same {
+        let k = color[0]
+        for i in 0..4u64 { if bd[i] > 0.0 { k = color[i] } }
+        w.lay_path(mut f, ring, at.x, at.y, true, 0.0, k, b)
+        return
+    }
+    // Sides of different colours meet on a slant. Each is the ring, kept to its own quarter.
+    let (iw, ih) = (at.w, at.h)
+    let q: [[(f64, f64); 4]; 4] = [
+        [(0.0, 0.0), (iw, 0.0), (iw - bd[1], bd[0]), (bd[3], bd[0])],
+        [(iw, 0.0), (iw, ih), (iw - bd[1], ih - bd[2]), (iw - bd[1], bd[0])],
+        [(iw, ih), (0.0, ih), (bd[3], ih - bd[2]), (iw - bd[1], ih - bd[2])],
+        [(0.0, ih), (0.0, 0.0), (bd[3], bd[0]), (bd[3], ih - bd[2])],
+    ]
+    for i in 0..4u64 {
+        if bd[i] <= 0.0 { continue }
+        if zero {
+            let p = Path.new()
+            p.d.move_to(q[i][0].0, q[i][0].1)
+            for k in 1..4u64 { p.d.line_to(q[i][k].0, q[i][k].1) }
+            p.d.close()
+            w.lay_path(mut f, p, at.x, at.y, false, 0.0, color[i], b)
+            continue
+        }
+        let g = f.open()
+        w.lay_path(mut g, ring, at.x, at.y, true, 0.0, color[i], Brush { m: b.m })
+        let k = g.open()
+        // Past the inner corner the cut goes on to the middle of the box.
+        let far = std.num.min(iw, ih) / 2.0
+        let p = Path.new()
+        p.d.move_to(q[i][0].0, q[i][0].1)
+        p.d.line_to(q[i][1].0, q[i][1].1)
+        let e = onward(q[i][1], q[i][2], far)
+        let h = onward(q[i][0], q[i][3], far)
+        p.d.line_to(e.0, e.1)
+        p.d.line_to(h.0, h.1)
+        p.d.close()
+        w.lay_path(mut k, p, at.x, at.y, false, 0.0, Px { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, Brush { m: b.m })
+        g.keep_shape(move k)
+        f.close(move g, Look { opacity: b.opacity, inside: b.clip, radius: b.round })
+    }
+}
+
+/// `box-shadow`. Under a see-through box the shadow stops at its edge.
+fn Web.lay_shadow(mut w: Web, mut f: Frame, at: Place, c: [(f64, f64); 4], s: Shade, b: Brush, hollow: bool) needs { Native } {
+    if s.color.a <= 0.0 { return }
+    let z = b.zoom()
+    let n = [at.w, at.h, c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1, c[3].0, c[3].1, s.x, s.y, s.blur, s.spread, z, if hollow { 1.0 } else { 0.0 }]
+    if !hollow { n[10] = 0.0; n[11] = 0.0 }
+    let k = key_of(2, n)
+    if w.stamps.get_view(k) is .None {
+        let g = s.spread
+        let r = grow_all(c, g, z)
+        let p = Path.new()
+        p.round_box(0.0 - g * z, 0.0 - g * z, std.num.max(0.0, at.w + 2.0 * g) * z, std.num.max(0.0, at.h + 2.0 * g) * z, r)
+        let o = p.fill()
+        if s.blur * z >= 0.6 { o = o.blur(s.blur * z / 2.0) }
+        if hollow {
+            o.x += s.x * z
+            o.y += s.y * z
+            let h = Path.new()
+            h.round_box(0.0, 0.0, at.w * z, at.h * z, [(c[0].0 * z, c[0].1 * z), (c[1].0 * z, c[1].1 * z), (c[2].0 * z, c[2].1 * z), (c[3].0 * z, c[3].1 * z)])
+            o = o.less(h, true)
+        }
+        w.stamps.insert(k, move o)
+    }
+    if w.stamps.get_view(k) is .Some(o) {
+        let dx = if hollow { 0.0 } else { s.x }
+        let dy = if hollow { 0.0 } else { s.y }
+        let (to, look) = b.lay(Place { x: at.x + dx + o.x / z, y: at.y + dy + o.y / z, w: o.w.to_f64() / z, h: o.h.to_f64() / z }, s.color.a.to_f64())
+        f.stamp_in(o, to, px_ink(s.color), look)
+    }
+}
+
+/// The mask without what a path covers, or with `out` false only what it covers. Both count from the same corner.
+fn Stamp.less(s: Stamp, p: Path, out: bool) -> Stamp {
+    let m = cover(p.d, false, s.x, s.y, s.w, s.h)
+    let o: Vec<u8> = Vec.with_capacity<u8>(s.w * s.h)
+    for i in 0..s.w * s.h { let a = m.mask[i].to_u32(); o.push(((s.mask[i].to_u32() * (if out { 255 - a } else { a }) + 127) / 255).to_u8()) }
+    let r = Stamp.of(s.w, s.h, move o)
+    r.x = s.x
+    r.y = s.y
+    r
+}
+
+/// `box-shadow: inset`: everything outside the hole, out of focus, seen through the box.
+fn Web.lay_inset(mut w: Web, mut f: Frame, at: Place, c: [(f64, f64); 4], s: Shade, b: Brush) needs { Native } {
+    if s.color.a <= 0.0 || at.w <= 0.0 || at.h <= 0.0 { return }
+    let z = b.zoom()
+    let k = key_of(3, [at.w, at.h, c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1, c[3].0, c[3].1, s.x, s.y, s.blur, s.spread, z])
+    if w.stamps.get_view(k) is .None {
+        let far = s.blur * 2.0 + std.f64.abs(s.x) + std.f64.abs(s.y) + 4.0
+        let g = 0.0 - s.spread
+        let p = Path.new()
+        p.round_box(0.0 - far * z, 0.0 - far * z, (at.w + 2.0 * far) * z, (at.h + 2.0 * far) * z, [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)])
+        p.round_box((s.x - g) * z, (s.y - g) * z, std.num.max(0.0, at.w + 2.0 * g) * z, std.num.max(0.0, at.h + 2.0 * g) * z, grow_all(c, g, z))
+        let o = p.fill_even_odd()
+        if s.blur * z >= 0.6 { o = o.blur(s.blur * z / 2.0) }
+        let h = Path.new()
+        h.round_box(0.0, 0.0, at.w * z, at.h * z, [(c[0].0 * z, c[0].1 * z), (c[1].0 * z, c[1].1 * z), (c[2].0 * z, c[2].1 * z), (c[3].0 * z, c[3].1 * z)])
+        o = o.less(h, false)
+        w.stamps.insert(k, move o)
+    }
+    if w.stamps.get_view(k) is .Some(o) {
+        let (to, look) = b.lay(Place { x: at.x + o.x / z, y: at.y + o.y / z, w: o.w.to_f64() / z, h: o.h.to_f64() / z }, s.color.a.to_f64())
+        f.stamp_in(o, to, px_ink(s.color), look)
+    }
+}
+
+/// One layer of `background-image`.
+fn Tree.paint_back(t: Tree, mut w: Web, mut f: Frame, layer: Back, i: u64, at: Place, c: [(f64, f64); 4], b: Brush, size: str, spot: str) needs { Native, std.sys.Fs } fails { Refused } {
+    let k = t.scale_of(i)
+    let (nw, nh) = match layer { .Gradient { .. } => (at.w, at.h), .Picture(p) => w.load(p)? }
+    let tw = nw
+    let th = nh
+    if size == "cover" || size == "contain" {
+        let z = if (at.w / nw > at.h / nh) == (size == "cover") { at.w / nw } else { at.h / nh }
+        tw = nw * z
+        th = nh * z
+    } else if size != "" && size != "auto" {
+        let p = css_split(size, ' ')
+        let a = css_len(p[0], k)
+        let d = if p.len() > 1 { css_len(p[1], k) } else { auto_len() }
+        if !a.auto { tw = a.of(at.w) }
+        th = if !d.auto { d.of(at.h) } else if layer is .Picture(_) { nh * tw / nw } else { nh }
+        if a.auto && !d.auto && layer is .Picture(_) { tw = nw * th / nh }
+    }
+    if tw < 0.5 || th < 0.5 { return }
+    let o = if spot == "" { [Len {}, Len {}] } else { css_spot(spot, k) }
+    let x0 = o[0].px + o[0].part * (at.w - tw)
+    let y0 = o[1].px + o[1].part * (at.h - th)
+    let z = b.zoom()
+    let key: u64 = 0
+    let _ = nh
+    if layer is .Gradient { kind, args } {
+        key = std.hash.wymix(std.hash.wyhash(std.bytes.of_str(args).view_of(), kind.len()), key_of(4, [tw, th, std.num.min(z, 1.0), k.em]))
+        if w.paints.get_view(key) is .None {
+            let g = css_gradient(kind, args, tw, th, k, px_rgb(t.nodes[i].style.color))
+            w.paints.insert(key, move g)
+        }
+    }
+    let r = same_round(c)
+    let many = !t.nodes[i].style.back_once && (tw < at.w - 0.5 || th < at.h - 0.5)
+    // A box with odd corners, or one turned on its side, keeps the layer in shape with a mask.
+    let odd = r < 0.0 || r > 0.0 && b.round > 0.0 || !b.is_flat() && (many || tw > at.w + 0.5 || th > at.h + 0.5 || x0 != 0.0 || y0 != 0.0)
+    let part = b
+    if !odd && b.is_flat() {
+        let (q, _) = b.lay(at, 1.0)
+        let m = meet(b.clip, b.round, q, r * z)
+        part.clip = m.0
+        part.round = m.1
+    }
+    let g = if odd { f.open() } else { Frame.new(2, 2) }
+    if odd { part = Brush { m: b.m } }
+    let sx = x0
+    let sy = y0
+    if many { while sx > 0.0 { sx -= tw }; while sy > 0.0 { sy -= th } }
+    let yy = sy
+    while yy < at.h {
+        let xx = sx
+        while xx < at.w {
+            let (to, look) = part.lay(Place { x: at.x + xx, y: at.y + yy, w: tw, h: th }, 1.0)
+            if !odd && !b.is_flat() { look.radius = r }
+            let p = match layer { .Gradient { .. } => w.paints.get_view(key), .Picture(n) => w.pics.get_view(n) }
+            if p is .Some(q) { if odd { g.picture(q, to, look) } else { f.picture(q, to, look) } }
+            xx += tw
+            if !many { break }
+        }
+        yy += th
+        if !many { break }
+    }
+    if odd {
+        let m = g.open()
+        w.lay_box(mut m, at, c, Px { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, Brush { m: b.m })
+        g.keep_shape(move m)
+        f.close(move g, Look { opacity: b.opacity, inside: b.clip, radius: b.round })
+    }
+}
+
+/// A colour of a gradient with its place, when one is given.
+struct Mark2 { c: Px, at: Option<Len> }
+
+fn stop_len(s: str, k: Scale) -> Len { if s.ends_with("deg") || s.ends_with("turn") || s.ends_with("rad") { Len { part: css_angle(s) / 360.0 } } else { css_len(s, k) } }
+
+fn css_gradient(kind: str, args: str, w: f64, h: f64, k: Scale, current: u32) -> Pic {
+    let p = css_split(args, ',')
+    let first: u64 = 0
+    let head = ""
+    if p.len() > 0 { let q = css_split(p[0], ' '); if q.len() > 0 && !css_is_color(q[0]) { head = p[0].clone(); first = 1 } }
+    let marks: Vec<Mark2> = []
+    for i in first..p.len() {
+        let q = css_split(p[i], ' ')
+        if q.len() == 0 { continue }
+        if !css_is_color(q[0]) { continue }
+        let c = if q[0] == "currentColor" { let r = parts(current); Px { r: r.r, g: r.g, b: r.b, a: 1.0 } } else { css(q[0]) }
+        marks.push(Mark2 { c, at: if q.len() > 1 { .Some(stop_len(q[1], k)) } else { .None } })
+        if q.len() > 2 { marks.push(Mark2 { c, at: .Some(stop_len(q[2], k)) }) }
+    }
+    if marks.len() == 0 { marks.push(Mark2 { c: Px {}, at: .None }) }
+    let pw = std.num.max(4, std.f64.ceil(w - 0.01).to_u64())
+    let ph = std.num.max(4, std.f64.ceil(h - 0.01).to_u64())
+    let kx = w / pw.to_f64()
+    let ky = h / ph.to_f64()
+    let again = kind.starts_with("repeating")
+    if kind.ends_with("linear-gradient") {
+        let deg: f64 = 180.0
+        if head.starts_with("to ") {
+            let sx = if head.contains("right") { 1.0f64 } else if head.contains("left") { -1.0f64 } else { 0.0f64 }
+            let sy = if head.contains("bottom") { 1.0f64 } else if head.contains("top") { -1.0f64 } else { 0.0f64 }
+            deg = if sx != 0.0 && sy != 0.0 { std.f64.atan2(sx * h, 0.0 - sy * w) * 180.0 / PI } else { std.f64.atan2(sx, 0.0 - sy) * 180.0 / PI }
+        } else if head != "" { deg = css_angle(head) }
+        let (s, c) = std.f64.sin_cos(deg * PI / 180.0)
+        let l = std.f64.abs(w * s) + std.f64.abs(h * c)
+        let (stops, a, z) = settle(marks, l)
+        return gradient(pw, ph, stops.view_of()) { x, y => along(((x * kx - w / 2.0) * s - (y * ky - h / 2.0) * c) / l + 0.5, a, z, again) }
+    }
+    let spot = [Len { part: 0.5 }, Len { part: 0.5 }]
+    let shape = head.clone()
+    let cut = head.find("at ") catch { _ => head.len() }
+    if cut < head.len() { spot = css_spot("${head[cut + 3..head.len()]}", k); shape = "${head[0..cut]}" }
+    let x0 = spot[0].of(w)
+    let y0 = spot[1].of(h)
+    if kind.ends_with("conic-gradient") {
+        let from = css_angle(shape.replace("from", "").trim().clone())
+        let (stops, a, z) = settle(marks, 1.0)
+        return gradient(pw, ph, stops.view_of()) { x, y => along(part_of_turn(x * kx - x0, y * ky - y0, from), a, z, again) }
+    }
+    // How far out the last colour falls.
+    let near_x = std.num.min(std.f64.abs(x0), std.f64.abs(w - x0))
+    let near_y = std.num.min(std.f64.abs(y0), std.f64.abs(h - y0))
+    let far_x = std.num.max(std.f64.abs(x0), std.f64.abs(w - x0))
+    let far_y = std.num.max(std.f64.abs(y0), std.f64.abs(h - y0))
+    let sizes: Vec<Len> = []
+    let round = shape.contains("circle")
+    for q in css_split(shape, ' ') { if css_unit(q) is .Some(_) { sizes.push(css_len(q, k)) } }
+    if sizes.len() == 1 { round = true }
+    let rx: f64 = 0.0
+    let ry: f64 = 0.0
+    if sizes.len() > 0 { rx = sizes[0].of(w); ry = if sizes.len() > 1 { sizes[1].of(h) } else { rx } }
+    else if shape.contains("closest-side") { rx = near_x; ry = near_y; if round { rx = std.num.min(rx, ry); ry = rx } }
+    else if shape.contains("farthest-side") { rx = far_x; ry = far_y; if round { rx = std.num.max(rx, ry); ry = rx } }
+    else {
+        let (cx, cy) = if shape.contains("closest-corner") { (near_x, near_y) } else { (far_x, far_y) }
+        if round { rx = std.f64.hypot(cx, cy); ry = rx } else { rx = cx * std.f64.sqrt(2.0); ry = cy * std.f64.sqrt(2.0) }
+    }
+    rx = std.num.max(rx, 0.01)
+    ry = std.num.max(ry, 0.01)
+    let (stops, a, z) = settle(marks, rx)
+    gradient(pw, ph, stops.view_of()) { x, y => along(std.f64.hypot((x * kx - x0) / rx, (y * ky - y0) / ry), a, z, again) }
+}
+
+fn along(t: f64, a: f64, z: f64, again: bool) -> f64 {
+    if z <= a { return if t < a { 0.0 } else { 1.0 } }
+    let p = (t - a) / (z - a)
+    if again { p - std.f64.floor(p) } else { p }
+}
+
+/// Gives every colour a place, from 0 to 1 between the first and the last, and says where those two are.
+fn settle(m: Vec<Mark2>, whole: f64) -> (Vec<Stop>, f64, f64) {
+    let n = m.len()
+    let at: Vec<f64> = []
+    for i in 0..n { at.push(if m[i].at is .Some(l) { l.part + l.px / std.num.max(whole, 0.0001) } else if i == 0 { 0.0 } else if i == n - 1 { 1.0 } else { -1.0e9 }) }
+    let last = at[0]
+    for i in 0..n { if at[i] > -1.0e8 { at[i] = std.num.max(at[i], last); last = at[i] } }
+    let i: u64 = 0
+    while i < n {
+        if at[i] <= -1.0e8 {
+            let e = i
+            while at[e] <= -1.0e8 { e += 1 }
+            let from = at[i - 1]
+            let step = (at[e] - from) / (e - i + 1).to_f64()
+            for q in i..e { at[q] = from + step * (q - i + 1).to_f64() }
+            i = e
+        }
+        i += 1
+    }
+    let a = at[0]
+    let z = at[n - 1]
+    let o: Vec<Stop> = []
+    for q in 0..n { o.push(Stop { at: if z > a { (at[q] - a) / (z - a) } else { q.to_f64() / std.num.max(n - 1, 1).to_f64() }, rgb: px_rgb(m[q].c), alpha: m[q].c.a.to_f64() }) }
+    (move o, a, z)
+}
+
+fn reach_side(v: str, k: Scale, across: f64, a: f64, z: f64) -> f64 { if v == "closest-side" { std.num.min(a, z - a) } else if v == "farthest-side" { std.num.max(a, z - a) } else { css_len(v, k).of(across) } }
+
+/// The shapes of `clip-path`, from the corner of the box.
+fn clip_path(s: str, w: f64, h: f64, k: Scale) -> Option<Path> {
+    let (name, args) = css_call(s)
+    let o = Path.new()
+    if name == "polygon" {
+        let first = true
+        for p in css_split(args, ',') {
+            let q = css_split(p, ' ')
+            if q.len() < 2 { continue }
+            let x = css_len(q[0], k).of(w)
+            let y = css_len(q[1], k).of(h)
+            if first { o.d.move_to(x, y) } else { o.d.line_to(x, y) }
+            first = false
+        }
+        if !first { o.d.close() }
+        return .Some(move o)
+    }
+    if name == "path" { return .Some(Path.parse(args.replace("evenodd,", "").replace("\"", "").replace("'", "").trim().clone())) }
+    if name == "inset" {
+        let cut = args.find("round") catch { _ => args.len() }
+        let e = css_four("${args[0..cut].trim()}", k)
+        let bw = std.num.max(0.0, w - e[1].of(w) - e[3].of(w))
+        let bh = std.num.max(0.0, h - e[0].of(h) - e[2].of(h))
+        let r: [Len; 4] = [Len {}, Len {}, Len {}, Len {}]
+        if cut < args.len() { r = css_four("${args[cut + 5..args.len()].trim()}", k) }
+        let c: [(f64, f64); 4] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+        for i in 0..4u64 { c[i] = (std.num.min(r[i].of(w), bw / 2.0), std.num.min(r[i].of(h), bh / 2.0)) }
+        o.round_box(e[3].of(w), e[0].of(h), bw, bh, c)
+        return .Some(move o)
+    }
+    if name != "circle" && name != "ellipse" { return .None }
+    let cut = args.find("at ") catch { _ => args.len() }
+    let spot = if cut < args.len() { css_spot("${args[cut + 3..args.len()]}", k) } else { [Len { part: 0.5 }, Len { part: 0.5 }] }
+    let x = spot[0].of(w)
+    let y = spot[1].of(h)
+    let q = css_split("${args[0..cut]}", ' ')
+    let rx = if q.len() == 0 { std.num.min(std.num.min(x, w - x), std.num.min(y, h - y)) } else { reach_side(q[0], k, if name == "circle" { std.f64.hypot(w, h) / std.f64.sqrt(2.0) } else { w }, x, w) }
+    let ry = if name == "ellipse" && q.len() > 1 { reach_side(q[1], k, h, y, h) } else { rx }
+    if rx <= 0.0 || ry <= 0.0 { return .Some(move o) }
+    svg.build_ellipse_path(mut o.d, x, y, rx, ry)
+    .Some(move o)
+}
+
+/// Everything inside an element: pictures and words, then children, those with a place of their own last.
+fn Tree.paint_kids(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    if t.nodes[i].is_media() { t.paint_media(mut w, mut f, i, x, y, b)?; return }
+    let late: Vec<u64> = []
+    for c in t.nodes[i].kids {
+        let s = t.nodes[c].style
+        if s.z < 0 && (s.stand != Stand.Static || t.is_item(c)) { late.push(c) }
+    }
+    late.sort_by { a, c => t.nodes[a].style.z.cmp(t.nodes[c].style.z) }
+    for c in late { t.paint(mut w, mut f, c, x + t.nodes[c].x, y + t.nodes[c].y, b)? }
+    late.clear()
+    for c in t.nodes[i].kids {
+        let s = t.nodes[c].style
+        let lifted = s.stand != Stand.Static || s.steps.len() > 0 || s.opacity < 1.0 || s.filter != "" || s.z != 0 && t.is_item(c)
+        if s.z < 0 && lifted { continue }
+        if t.nodes[c].is_inline() && !(t.nodes[c].style.show == Show.InlineBlock || t.nodes[c].is_media()) { continue }
+        if lifted { late.push(c); continue }
+        if t.nodes[c].is_inline() { continue }
+        t.paint(mut w, mut f, c, x + t.nodes[c].x, y + t.nodes[c].y, b)?
+    }
+    t.paint_words(mut w, mut f, i, x, y, b, false)?
+    late.sort_by { a, c => t.nodes[a].style.z.cmp(t.nodes[c].style.z) }
+    for c in late { t.paint(mut w, mut f, c, x + t.nodes[c].x, y + t.nodes[c].y, b)? }
+    // What's placed absolutely inside a plain inline element still has to show.
+    for c in t.nodes[i].kids { if t.nodes[c].style.show == Show.Inline { t.paint_floating(mut w, mut f, c, x, y, b)? } }
+}
+fn Tree.paint_floating(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    for c in t.nodes[i].kids { if t.nodes[c].is_out() { t.paint(mut w, mut f, c, x + t.nodes[c].x, y + t.nodes[c].y, b)? } else if t.nodes[c].style.show == Show.Inline { t.paint_floating(mut w, mut f, c, x, y, b)? } }
+}
+fn Tree.is_item(t: Tree, c: u64) -> bool { let p = t.nodes[t.nodes[c].up].style.show; p == Show.Flex || p == Show.Grid }
+
+/// Lines of text, with what stands in them. `shape` paints the words alone, in white, to cut something out with.
+fn Tree.paint_words(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush, shape: bool) needs { Native, std.sys.Fs } fails { Refused } {
+    for r in t.nodes[i].rows {
+        // Backgrounds of inline elements first, the outer ones under the inner ones.
+        let done: Vec<u64> = []
+        if !shape {
+            for q in r.bits {
+                let chain: Vec<u64> = []
+                let n = if q.atom { t.nodes[q.node].up } else { q.node }
+                while n != i { chain.push(n); n = t.nodes[n].up }
+                chain.reverse()
+                for c in chain {
+                    let had = false
+                    for d in done { if d == c { had = true } }
+                    if had || t.nodes[c].tag == "#text" { continue }
+                    done.push(c)
+                    t.paint_mark(mut w, mut f, c, i, r, x, y, b)?
+                }
+            }
+        }
+        for q in r.bits {
+            if q.atom {
+                let s = t.nodes[q.node].style
+                let lifted = s.stand != Stand.Static || s.steps.len() > 0 || s.opacity < 1.0 || s.filter != ""
+                // Those directly inside are painted with the other lifted children.
+                if lifted && t.nodes[q.node].up == i { continue }
+                if !shape { t.paint(mut w, mut f, q.node, x + t.nodes[q.node].x, y + t.nodes[q.node].y, b)? }
+                continue
+            }
+            if t.nodes[q.node].style.unseen { continue }
+            let o = b
+            let n = q.node
+            while n != i { o.opacity = o.opacity * t.nodes[n].style.opacity; n = t.nodes[n].up }
+            w.lay_word(mut f, t.nodes[q.node].style, q.text, x + q.x, y + r.base + q.lift, q.w, o, shape)?
+        }
+    }
+    if shape { for c in t.nodes[i].kids { if !t.nodes[c].is_inline() { t.paint_words(mut w, mut f, c, x + t.nodes[c].x, y + t.nodes[c].y, b, true)? } } }
+}
+
+/// The background, border and shadow of an inline element on one line.
+fn Tree.paint_mark(t: Tree, mut w: Web, mut f: Frame, c: u64, i: u64, r: TextRow, x: f64, y: f64, brush: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    let b = brush
+    let s = t.nodes[c].style
+    let bd = s.border
+    if s.back.a <= 0.0 && s.backs.len() == 0 && s.shadows.len() == 0 && bd[0] + bd[1] + bd[2] + bd[3] <= 0.0 { return }
+    let x0: f64 = 1.0e9
+    let x1: f64 = -1.0e9
+    for q in r.bits {
+        let n = q.node
+        while n != i && n != c { n = t.nodes[n].up }
+        if n != c { continue }
+        x0 = std.num.min(x0, q.x)
+        x1 = std.num.max(x1, q.x + q.w)
+    }
+    if x1 <= x0 { return }
+    let own = s.child()
+    let (up, down, _) = w.lines(own)
+    let top = r.base + s.valign - up - s.padding[0].px - bd[0]
+    let at = snapped(Place { x: x + x0 + s.margin[3].px, y: y + top, w: x1 - x0 - s.margin[3].px - s.margin[1].px, h: up + down + s.padding[0].px + s.padding[2].px + bd[0] + bd[2] })
+    let k = s.corners(at.w, at.h)
+    b.opacity = b.opacity * s.opacity
+    for d in s.shadows { if !d.inset { w.lay_shadow(mut f, at, k, d, b, s.back.a < 1.0) } }
+    w.lay_box(mut f, at, k, s.back, b)
+    let n = s.backs.len()
+    while n > 0 { n -= 1; t.paint_back(mut w, mut f, s.backs[n], c, at, k, b, "", "")? }
+    if bd[0] + bd[1] + bd[2] + bd[3] > 0.0 { w.lay_border(mut f, at, k, bd, s.border_color, b) }
+}
+
+/// One word on its baseline, with its shadows, outline and lines.
+fn Web.lay_word(mut w: Web, mut f: Frame, s: Style, text: str, x: f64, y: f64, wide: f64, b: Brush, white: bool) needs { Native, std.sys.Fs } fails { Refused } {
+    let c = if white { Px { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { s.fill ?? s.color }
+    let q = s.text_shadows.len()
+    if text != "" && !white { while q > 0 { q -= 1; let d = s.text_shadows[q].clone(); w.lay_glyphs(mut f, s, text, x + d.x, y + d.y, d.blur / 2.0, 0.0, d.color, b)? } }
+    if s.under || s.over {
+        let (at, thick) = w.type.rule(w.pick(s, 32))
+        thick = std.num.max(1.0, std.f64.floor(thick + 0.5))
+        let r = w.type.reach(w.pick(s, 32))
+        let none: [(f64, f64); 4] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+        if s.under { w.lay_box(mut f, Place { x, y: std.f64.floor(y + 0.5) + std.f64.floor(at - thick / 2.0 + 0.5), w: wide, h: thick }, none, c, b) }
+        if s.over { w.lay_box(mut f, Place { x, y: std.f64.floor(y + 0.5) - std.f64.floor(r.up + 0.5), w: wide, h: thick }, none, c, b) }
+    }
+    if text != "" {
+        if s.stroke > 0.0 && s.stroke_first && !white { w.lay_glyphs(mut f, s, text, x, y, 0.0, s.stroke, s.stroke_color, b)? }
+        w.lay_glyphs(mut f, s, text, x, y, 0.0, 0.0, c, b)?
+        if s.stroke > 0.0 && !s.stroke_first && !white { w.lay_glyphs(mut f, s, text, x, y, 0.0, s.stroke, s.stroke_color, b)? }
+    }
+    if s.strike {
+        let (_, thick) = w.type.rule(w.pick(s, 32))
+        thick = std.num.max(1.0, std.f64.floor(thick + 0.5))
+        let r = w.type.reach(w.pick(s, 32))
+        w.lay_box(mut f, Place { x, y: std.f64.floor(y - r.up / 3.0 - thick / 2.0 + 0.5), w: wide, h: thick }, [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)], c, b)
+    }
+}
+
+/// The letters themselves, set at the size they'll be seen at, soft when `sigma` is above 0 and as a line when `pen` is.
+fn Web.lay_glyphs(mut w: Web, mut f: Frame, s: Style, text: str, x0: f64, y: f64, sigma: f64, pen: f64, c: Px, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    if c.a <= 0.0 || b.opacity <= 0.0 { return }
+    let x = x0
+    let z = b.zoom()
+    let flat = b.is_flat()
+    if z < 0.01 { return }
+    for r in w.runs(s, text) {
+        let fo = r.1
+        fo.size = fo.size * z
+        fo.tracking = fo.tracking * z
+        if w.fonts.len() > 0 && w.is_color(fo.slot) {
+            if pen == 0.0 && sigma == 0.0 { x += w.lay_emoji(mut f, r.0, r.1, x, y, b)? }
+            continue
+        }
+        // Letters sit on whole rows and quarter columns, as browsers place them.
+        let (gx, gy) = if b.m is .Some(m) { if flat { (x * m.a + m.c, y * m.e + m.f) } else { (x, y) } } else { (x, y) }
+        let part: f64 = 0.0
+        if flat { gy = std.f64.floor(gy + 0.5); let q = std.f64.floor(gx * 4.0 + 0.5) / 4.0; part = q - std.f64.floor(q); gx = std.f64.floor(q) }
+        let k = text_key(r.0, fo, 7 + (part * 4.0).to_u64()) ^ key_of(5, [sigma * z, pen * z])
+        if w.stamps.get_view(k) is .None {
+            let up = w.type.reach(fo)
+            let base = std.f64.floor(up.up + 0.5)
+            let one = if pen > 0.0 {
+                let o = w.type.letters(r.0, fo, up.up + up.down)?.move_by(part, 0.0).stroke(Pen { width: pen * z, round: false })
+                o.y -= base
+                o
+            } else {
+                let o = w.type.set(r.0, fo, up.up + up.down, part)?
+                o.y -= base
+                o
+            }
+            if sigma * z >= 0.3 { one = one.blur(sigma * z) }
+            w.stamps.insert(k, move one)
+        }
+        if w.stamps.get_view(k) is .Some(o) {
+            if flat { f.stamp(o, gx, gy, px_ink(c), Look { opacity: c.a.to_f64() * b.opacity, inside: b.clip, radius: b.round }) }
+            else { let (to, look) = b.lay(Place { x: x + o.x / z, y: y + o.y / z, w: o.w.to_f64() / z, h: o.h.to_f64() / z }, c.a.to_f64()); f.stamp_in(o, to, px_ink(c), look) }
+        }
+        x += w.type.width(r.0, r.1)?
+    }
+}
+fn Web.is_color(w: Web, slot: u64) -> bool { for f in w.fonts { if f.slot == slot { return f.color } }; false }
+
+/// A colour emoji in the line. Returns how wide it is.
+fn Web.lay_emoji(mut w: Web, mut f: Frame, text: str, fo: Font, x: f64, y: f64, b: Brush) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
+    let k = "emoji ${fo.slot} $text"
+    if w.pics.get_view(k) is .None { let p = w.type.emoji(text, fo.slot)?; w.pics.insert(k.clone(), p) }
+    let wide = w.type.width(text, fo)?
+    if w.pics.get_view(k) is .Some(p) {
+        let h = wide * p.h.to_f64() / p.w.to_f64()
+        let r = w.type.reach(fo)
+        let (to, look) = b.lay(Place { x, y: y - r.up + (r.up + r.down - h) / 2.0, w: wide, h }, 1.0)
+        f.picture(p, to, look)
+    }
+    wide
+}
+
+/// Where a picture goes in its box, by `object-fit` and `object-position`.
+fn fitted(at: Place, w: f64, h: f64, fit: str, spot: str, k: Scale) -> Place {
+    if w <= 0.0 || h <= 0.0 || fit == "fill" { return at }
+    let least = std.num.min(at.w / w, at.h / h)
+    let z = if fit == "cover" { std.num.max(at.w / w, at.h / h) } else if fit == "none" { 1.0 } else if fit == "scale-down" { std.num.min(1.0, least) } else { least }
+    let o = if spot == "" { [Len { part: 0.5 }, Len { part: 0.5 }] } else { css_spot(spot, k) }
+    Place { x: at.x + o[0].px + o[0].part * (at.w - w * z), y: at.y + o[1].px + o[1].part * (at.h - h * z), w: w * z, h: h * z }
+}
+
+fn Tree.paint_media(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+    let n = t.nodes[i]
+    let s = n.style
+    if s.unseen { return }
+    let k = t.scale_of(i)
+    let e = [s.padding[0].px + s.border[0], s.padding[1].px + s.border[1], s.padding[2].px + s.border[2], s.padding[3].px + s.border[3]]
+    let whole = snapped(Place { x, y, w: n.w, h: n.h })
+    let box = Place { x: whole.x + e[3], y: whole.y + e[0], w: whole.w - e[1] - e[3], h: whole.h - e[0] - e[2] }
+    if box.w <= 0.0 || box.h <= 0.0 { return }
+    let c = shrink(s.corners(whole.w, whole.h), e)
+    let r = same_round(c)
+    let (nw, nh) = t.natural(mut w, mut f, i)?
+    let to = if n.tag == "svg" { box } else { fitted(box, nw, nh, s.fit, s.fit_pos, k) }
+    let spills = to.x < box.x - 0.01 || to.y < box.y - 0.01 || to.x + to.w > box.x + box.w + 0.01 || to.y + to.h > box.y + box.h + 0.01
+    let odd = r < 0.0 || r > 0.0 && b.round > 0.0 || !b.is_flat() && (spills || r > 0.0 && to.w != box.w)
+    let part = b
+    if odd { part = Brush { m: b.m } }
+    else if b.is_flat() && (spills || r > 0.0) { let (q, _) = b.lay(box, 1.0); let m = meet(b.clip, b.round, q, r * b.zoom()); part.clip = m.0; part.round = m.1 }
+    let (at, look) = part.lay(to, 1.0)
+    if !b.is_flat() && !odd { look.radius = r }
+    let g = if odd { f.open() } else { Frame.new(2, 2) }
+    if n.tag == "svg" {
+        let z = b.zoom()
+        let pw = std.num.max(4, (to.w * z + 0.5).to_u64())
+        let ph = std.num.max(4, (to.h * z + 0.5).to_u64())
+        let doc = n.text.replace("currentColor", css_hex(s.color)).replace("className=", "class=")
+        if !doc.contains("xmlns=") { doc = doc.replace("<svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"") }
+        let key = std.hash.wymix(std.hash.wyhash(std.bytes.of_str(doc).view_of(), 9), key_of(6, [pw.to_f64(), ph.to_f64()]))
+        if w.paints.get_view(key) is .None { let p = Pic.svg(doc, pw, ph)?; w.paints.insert(key, move p) }
+        if w.paints.get_view(key) is .Some(p) { if odd { g.picture(p, at, look) } else { f.picture(p, at, look) } }
+    } else if n.tag == "img" || n.tag == "Img" {
+        if w.pics.get_view(n.attr("src")) is .Some(p) { if odd { g.picture(p, at, look) } else { f.picture(p, at, look) } }
+    } else {
+        // `at` is the moment to show, in seconds.
+        let when = css_num(n.attr("at"), 0.0)
+        let path = w.path_of(n.attr("src"))
+        if path != "" { if odd { g.video(path, when, at, look)? } else { f.video(path, when, at, look)? } }
+    }
+    if odd {
+        let m = g.open()
+        w.lay_box(mut m, box, c, Px { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, Brush { m: b.m })
+        g.keep_shape(move m)
+        f.close(move g, Look { opacity: b.opacity, inside: b.clip, radius: b.round })
+    }
+}

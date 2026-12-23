@@ -618,10 +618,14 @@ int32_t blot_font_box(int64_t h, double size, double weight, double *out, size_t
   Face *f = P(h);
   if (n < 3) return -1;
   face_set(f, size, weight);
+  if (n >= 5) { double u = f->face->units_per_EM ? size / f->face->units_per_EM : 0; out[3] = -f->face->underline_position * u; out[4] = f->face->underline_thickness * u; }
   double k = f->face->units_per_EM ? size / f->face->units_per_EM : 0;
   out[0] = f->face->ascender * k; out[1] = -f->face->descender * k; out[2] = f->face->height * k;
   return 0;
 }
+
+// Whether a font can draw a character.
+int32_t blot_covers(int64_t h, uint32_t c) { return FT_Get_Char_Index(((Face *)P(h))->face, c) != 0; }
 
 // Shapes a line. For every glyph: its number, x, y and the byte of the text it came from. Returns how many, and the line's width in the last slot.
 int64_t blot_shape(int64_t h, double size, double weight, double tracking, const uint8_t *s, size_t n, double *out, size_t cap) {

@@ -18,6 +18,7 @@ pub extern service Native {
     fn audio_take(h: i64, mut out: [f32]) = "blot_audio_take"
     fn font_open(path: [u8]) -> i64 = "blot_font_open"
     fn font_box(h: i64, size: f64, weight: f64, mut out: [f64]) -> i32 = "blot_font_box"
+    fn covers(h: i64, c: u32) -> i32 = "blot_covers"
     fn shape(h: i64, size: f64, weight: f64, tracking: f64, text: [u8], mut out: [f64]) -> i64 = "blot_shape"
     fn glyph(h: i64, size: f64, weight: f64, glyph: u32, x: f64, y: f64, mut mask: [u8], w: u32, hh: u32) -> i32 = "blot_glyph"
     fn outline(h: i64, size: f64, weight: f64, glyph: u32, x: f64, y: f64, mut out: [f64]) -> i64 = "blot_outline"

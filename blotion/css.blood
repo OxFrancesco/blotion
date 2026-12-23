@@ -1,0 +1,463 @@
+namespace blotion
+
+// Reads the part of CSS that videos use. `html.blood` reads the markup, `flow.blood` lays it out and `web.blood` paints it.
+
+/// A length: `px` pixels plus `part` of whatever it's relative to. `auto` when it's left to the layout.
+@derive(Copy)
+struct Len { px: f64 = 0.0, part: f64 = 0.0, auto: bool = false }
+
+fn Len.of(l: Len, whole: f64) -> f64 { l.px + l.part * whole }
+fn auto_len() -> Len { Len { auto: true } }
+fn px_len(x: f64) -> Len { Len { px: x } }
+
+@derive(Copy, Eq)
+enum Show { Block, Flex, Inline, InlineBlock, Grid, None }
+@derive(Copy, Eq)
+enum Stand { Static, Relative, Absolute, Fixed }
+/// `justify-content`, `align-items` and the like.
+@derive(Copy, Eq)
+enum Pack { Auto, Start, End, Center, Stretch, Between, Around, Evenly, Baseline }
+
+struct Shade { x: f64, y: f64, blur: f64, spread: f64, color: Px, inset: bool }
+
+/// One step of `transform`, kept until the box's size is known.
+@derive(Copy)
+enum Step { Move(Len, Len), Scale(f64, f64), Turn(f64), Skew(f64, f64), TurnX(f64), TurnY(f64), Depth(f64), MoveZ(f64) }
+
+enum Back { Gradient { kind: str, args: str }, Picture(str) }
+
+/// Everything known about how one element looks. Lengths are in pixels.
+struct Style {
+    show: Show, stand: Stand
+    width: Len, height: Len, min_w: Len, min_h: Len, max_w: Len, max_h: Len
+    top: Len, right: Len, bottom: Len, left: Len
+    margin: [Len; 4], padding: [Len; 4], border: [f64; 4], border_color: [Px; 4], radius: [Len; 4]
+    border_box: bool, ratio: f64, z: i64, hidden: bool, unseen: bool
+    row: bool, reverse: bool, wrap: bool, justify: Pack, items: Pack, itself: Pack, content: Pack, grow: f64, shrink: f64, basis: Len, gap_x: Len, gap_y: Len, order: i64
+    columns: Vec<str>, rows: Vec<str>, span_x: u64, span_y: u64
+    color: Px, family: str, size: f64, weight: f64, slant: bool, line: f64, tracking: f64, align: Pack, pre: bool, no_wrap: bool, keep_lines: bool, casing: u8, under: bool, strike: bool, over: bool, break_all: bool
+    stroke: f64, stroke_color: Px, stroke_first: bool, text_shadows: Vec<Shade>, fill: Option<Px>, valign: f64
+    back: Px, backs: Vec<Back>, back_size: str, back_pos: str, back_once: bool, back_text: bool
+    shadows: Vec<Shade>, opacity: f64, steps: Vec<Step>, origin: [Len; 2], depth: f64, filter: str, behind: str, blend: Blend, clip: str, mask: str, fit: str, fit_pos: str
+    outline: f64, outline_color: Px, outline_gap: f64
+}
+
+/// What an element starts from: the inherited half of its parent, and defaults for the rest.
+fn Style.child(p: Style) -> Style {
+    let zero = px_len(0.0)
+    let none = Px {}
+    Style {
+        show: .Inline, stand: .Static, width: auto_len(), height: auto_len(), min_w: auto_len(), min_h: auto_len(), max_w: auto_len(), max_h: auto_len(),
+        top: auto_len(), right: auto_len(), bottom: auto_len(), left: auto_len(), margin: [zero, zero, zero, zero], padding: [zero, zero, zero, zero], border: [0.0, 0.0, 0.0, 0.0], border_color: [none, none, none, none], radius: [zero, zero, zero, zero],
+        border_box: p.border_box, ratio: 0.0, z: 0, hidden: false, unseen: p.unseen,
+        row: true, reverse: false, wrap: false, justify: .Start, items: .Stretch, itself: .Auto, content: .Stretch, grow: 0.0, shrink: 1.0, basis: auto_len(), gap_x: zero, gap_y: zero, order: 0,
+        columns: [], rows: [], span_x: 1, span_y: 1,
+        color: p.color, family: p.family.clone(), size: p.size, weight: p.weight, slant: p.slant, line: p.line, tracking: p.tracking, align: p.align, pre: p.pre, no_wrap: p.no_wrap, keep_lines: p.keep_lines, casing: p.casing, under: p.under, strike: p.strike, over: p.over, break_all: p.break_all,
+        stroke: p.stroke, stroke_color: p.stroke_color, stroke_first: p.stroke_first, text_shadows: p.text_shadows.clone(), fill: p.fill, valign: 0.0,
+        back: none, backs: [], back_size: "", back_pos: "", back_once: false, back_text: false,
+        shadows: [], opacity: 1.0, steps: [], origin: [Len { part: 0.5 }, Len { part: 0.5 }], depth: 0.0, filter: "", behind: "", blend: .Normal, clip: "", mask: "", fit: "fill", fit_pos: "",
+        outline: 0.0, outline_color: none, outline_gap: 0.0,
+    }
+}
+
+fn Style.root() -> Style {
+    let black = Px { a: 1.0 }
+    let zero = px_len(0.0)
+    let bare = Style {
+        show: .Block, stand: .Static, width: auto_len(), height: auto_len(), min_w: auto_len(), min_h: auto_len(), max_w: auto_len(), max_h: auto_len(),
+        top: auto_len(), right: auto_len(), bottom: auto_len(), left: auto_len(), margin: [zero, zero, zero, zero], padding: [zero, zero, zero, zero], border: [0.0, 0.0, 0.0, 0.0], border_color: [black, black, black, black], radius: [zero, zero, zero, zero],
+        border_box: false, ratio: 0.0, z: 0, hidden: false, unseen: false,
+        row: true, reverse: false, wrap: false, justify: .Start, items: .Stretch, itself: .Auto, content: .Stretch, grow: 0.0, shrink: 1.0, basis: auto_len(), gap_x: zero, gap_y: zero, order: 0,
+        columns: [], rows: [], span_x: 1, span_y: 1,
+        color: black, family: "", size: 16.0, weight: 400.0, slant: false, line: 0.0, tracking: 0.0, align: .Start, pre: false, no_wrap: false, keep_lines: false, casing: 0, under: false, strike: false, over: false, break_all: false,
+        stroke: 0.0, stroke_color: black, stroke_first: false, text_shadows: [], fill: .None, valign: 0.0,
+        back: Px {}, backs: [], back_size: "", back_pos: "", back_once: false, back_text: false,
+        shadows: [], opacity: 1.0, steps: [], origin: [Len { part: 0.5 }, Len { part: 0.5 }], depth: 0.0, filter: "", behind: "", blend: .Normal, clip: "", mask: "", fit: "fill", fit_pos: "",
+        outline: 0.0, outline_color: black, outline_gap: 0.0,
+    }
+    let s = bare.child()
+    s.show = .Block
+    s
+}
+
+/// What percentages and `em`, `vw` and `vh` are measured against.
+@derive(Copy)
+struct Scale { em: f64, rem: f64, vw: f64, vh: f64 }
+
+/// Splits at `sep` outside brackets, trims, and drops empty pieces.
+fn css_split(s: str, sep: u8) -> Vec<str> {
+    let o: Vec<str> = []
+    let b = std.bytes.of_str(s)
+    let depth: i64 = 0
+    let from: u64 = 0
+    let quote: u8 = 0
+    for i in 0..b.len() + 1 {
+        let c = if i < b.len() { b[i] } else { sep }
+        if i < b.len() {
+            if quote != 0 { if c == quote { quote = 0 }; continue }
+            if c == '"' || c == '\'' { quote = c; continue }
+            if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+        }
+        if (c == sep || sep == ' ' && (c == '\n' || c == '\t')) && depth <= 0 {
+            let p = "${s[from..i].trim()}"
+            if p != "" { o.push(p) }
+            from = i + 1
+        }
+    }
+    o
+}
+
+/// `name(arguments)` taken apart. The name is empty for a plain value.
+fn css_call(s: str) -> (str, str) {
+    let at = s.find("(") catch { _ => return ("", s.clone()) }
+    let end = s.len()
+    while end > at + 1 && s.byte(end - 1) != ')' { end -= 1 }
+    if end <= at + 1 { return ("", s.clone()) }
+    ("${s[0..at].trim()}", "${s[at + 1..end - 1]}")
+}
+
+/// A number with its unit, or `.None`.
+fn css_unit(s: str) -> Option<(f64, str)> {
+    let b = std.bytes.of_str(s)
+    let n: u64 = 0
+    while n < b.len() && (b[n] >= '0' && b[n] <= '9' || b[n] == '.' || (b[n] == '-' || b[n] == '+') && n == 0) { n += 1 }
+    if n == 0 { return .None }
+    let head = if b[0] == '+' { "${s[1..n]}" } else { "${s[0..n]}" }
+    let v = std.num.parse_f64(if head.starts_with(".") { "0$head" } else if head.starts_with("-.") { "-0${head[1..head.len()]}" } else { head }) catch { _ => return .None }
+    .Some((v, "${s[n..s.len()].trim()}"))
+}
+
+fn css_num(s: str, other: f64) -> f64 { if css_unit(s.trim()) is .Some(v) { if v.1 == "%" { v.0 / 100.0 } else { v.0 } } else { other } }
+
+fn css_len(raw: str, k: Scale) -> Len {
+    let s = raw.trim()
+    if s == "auto" || s == "none" || s == "normal" || s == "" || s == "max-content" || s == "fit-content" || s == "min-content" { return auto_len() }
+    let (name, args) = css_call(s)
+    if name == "calc" { return css_sum(args, k) }
+    if name == "min" || name == "max" || name == "clamp" {
+        let p = css_split(args, ',')
+        let v: Vec<Len> = [css_len(q, k) for q in p]
+        if v.len() == 0 { return auto_len() }
+        let o = v[0]
+        if name == "clamp" && v.len() == 3 { return if v[1].px < v[0].px { v[0] } else if v[1].px > v[2].px { v[2] } else { v[1] } }
+        for q in v { if (name == "min") == (q.px < o.px) { o = q } }
+        return o
+    }
+    let .Some(v) = css_unit(s) else { return auto_len() }
+    let u = v.1
+    if u == "%" { return Len { part: v.0 / 100.0 } }
+    px_len(v.0 * (if u == "em" { k.em } else if u == "rem" { k.rem } else if u == "vw" { k.vw / 100.0 } else if u == "vh" { k.vh / 100.0 } else if u == "vmin" { std.num.min(k.vw, k.vh) / 100.0 } else if u == "vmax" { std.num.max(k.vw, k.vh) / 100.0 } else if u == "pt" { 4.0 / 3.0 } else { 1.0 }))
+}
+
+/// `calc()`: sums of products, left to right.
+fn css_sum(s: str, k: Scale) -> Len {
+    let o = Len {}
+    let sign: f64 = 1.0
+    let term: Option<Len> = .None
+    let op: u8 = 0
+    for t in css_split(s.replace("*", " * ").replace("/", " / "), ' ') {
+        if t == "+" || t == "-" {
+            if term is .Some(v) { o = Len { px: o.px + sign * v.px, part: o.part + sign * v.part } }
+            term = .None
+            sign = if t == "-" { -1.0 } else { 1.0 }
+            continue
+        }
+        if t == "*" { op = '*'; continue }
+        if t == "/" { op = '/'; continue }
+        let (_, inner) = css_call(t)
+        let v = if t.starts_with("(") { css_sum(inner, k) } else { css_len(t, k) }
+        if term is .Some(q) {
+            // One side of a product is a plain number.
+            if op == '/' { let d = if v.px != 0.0 { v.px } else { 1.0 }; term = .Some(Len { px: q.px / d, part: q.part / d }) }
+            else if q.part == 0.0 && v.part != 0.0 { term = .Some(Len { px: v.px * q.px, part: v.part * q.px }) }
+            else { term = .Some(Len { px: q.px * v.px, part: q.part * v.px }) }
+        } else { term = .Some(v) }
+    }
+    if term is .Some(v) { o = Len { px: o.px + sign * v.px, part: o.part + sign * v.part } }
+    o
+}
+
+/// Degrees.
+fn css_angle(s: str) -> f64 {
+    let .Some(v) = css_unit(s.trim()) else { return 0.0 }
+    if v.1 == "rad" { v.0 * 180.0 / PI } else if v.1 == "turn" { v.0 * 360.0 } else if v.1 == "grad" { v.0 * 0.9 } else { v.0 }
+}
+
+/// Whether a word could be a colour.
+fn css_is_color(s: str) -> bool {
+    if s.starts_with("#") || s.starts_with("rgb") || s.starts_with("hsl") || s == "transparent" || s == "currentColor" || s == "currentcolor" { return true }
+    if css_unit(s) is .Some(_) { return false }
+    let b = std.bytes.of_str(s)
+    svg.parse_color(b.view_of(), svg.Span { start: 0, end: b.len() }) is .Some(_)
+}
+
+/// One to four values around a box, as CSS spreads them: top, right, bottom, left.
+fn css_four(s: str, k: Scale) -> [Len; 4] {
+    let p = css_split(s, ' ')
+    let v: Vec<Len> = [css_len(q, k) for q in p]
+    let n = v.len()
+    if n == 0 { let z = Len {}; return [z, z, z, z] }
+    [v[0], v[if n > 1 { 1u64 } else { 0u64 }], v[if n > 2 { 2u64 } else { 0u64 }], v[if n > 3 { 3u64 } else if n > 1 { 1u64 } else { 0u64 }]]
+}
+
+fn css_pack(s: str) -> Pack {
+    if s == "center" { .Center } else if s == "flex-end" || s == "end" || s == "right" { .End } else if s == "stretch" { .Stretch } else if s == "space-between" { .Between }
+    else if s == "space-around" { .Around } else if s == "space-evenly" { .Evenly } else if s == "baseline" { .Baseline } else if s == "auto" || s == "normal" { .Auto } else { .Start }
+}
+
+fn css_shades(s: str, k: Scale, current: Px) -> Vec<Shade> {
+    let o: Vec<Shade> = []
+    if s == "none" { return o }
+    for one in css_split(s, ',') {
+        let n: Vec<f64> = []
+        let c = current
+        let inset = false
+        for w in css_split(one, ' ') { if w == "inset" { inset = true } else if css_is_color(w) { c = if w == "currentColor" { current } else { css(w) } } else { n.push(css_len(w, k).px) } }
+        while n.len() < 4 { n.push(0.0) }
+        o.push(Shade { x: n[0], y: n[1], blur: n[2], spread: n[3], color: c, inset })
+    }
+    o
+}
+
+fn css_steps(s: str, k: Scale) -> Vec<Step> {
+    let o: Vec<Step> = []
+    for one in css_split(s, ' ') {
+        let (name, args) = css_call(one)
+        let p = css_split(args, ',')
+        if p.len() == 0 { continue }
+        let two = if p.len() > 1 { p[1].clone() } else { "" }
+        if name == "translate" { o.push(.Move(css_len(p[0], k), if two == "" { Len {} } else { css_len(two, k) })) }
+        else if name == "translateX" { o.push(.Move(css_len(p[0], k), Len {})) }
+        else if name == "translateY" { o.push(.Move(Len {}, css_len(p[0], k))) }
+        else if name == "translateZ" { o.push(.MoveZ(css_len(p[0], k).px)) }
+        else if name == "translate3d" { o.push(.Move(css_len(p[0], k), css_len(two, k))); if p.len() > 2 { o.push(.MoveZ(css_len(p[2], k).px)) } }
+        else if name == "scale" || name == "scale3d" { let x = css_num(p[0], 1.0); o.push(.Scale(x, if two == "" { x } else { css_num(two, 1.0) })) }
+        else if name == "scaleX" { o.push(.Scale(css_num(p[0], 1.0), 1.0)) }
+        else if name == "scaleY" { o.push(.Scale(1.0, css_num(p[0], 1.0))) }
+        else if name == "rotate" || name == "rotateZ" { o.push(.Turn(css_angle(p[0]))) }
+        else if name == "rotateX" { o.push(.TurnX(css_angle(p[0]))) }
+        else if name == "rotateY" { o.push(.TurnY(css_angle(p[0]))) }
+        else if name == "skew" { o.push(.Skew(css_angle(p[0]), if two == "" { 0.0 } else { css_angle(two) })) }
+        else if name == "skewX" { o.push(.Skew(css_angle(p[0]), 0.0)) }
+        else if name == "skewY" { o.push(.Skew(0.0, css_angle(p[0]))) }
+        else if name == "perspective" { o.push(.Depth(css_len(p[0], k).px)) }
+    }
+    o
+}
+
+fn css_blend(s: str) -> Blend {
+    let names: [str; 17] = ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity", "plus-lighter"]
+    let all: [Blend; 17] = [.Normal, .Multiply, .Screen, .Overlay, .Darken, .Lighten, .ColorDodge, .ColorBurn, .HardLight, .SoftLight, .Difference, .Exclusion, .Hue, .Saturation, .Color, .Luminosity, .PlusLighter]
+    for i in 0..17u64 { if names[i] == s { return all[i] } }
+    .Normal
+}
+
+/// `fontSize` becomes `font-size`, so styles copied from React work as they are.
+fn css_name(s: str) -> str {
+    let o = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(s.trim()) { if c >= 'A' && c <= 'Z' { o.push_byte('-'); o.push_byte(c + 32) } else { o.push_byte(c) } }
+    let t = std.text.from_utf8_lossy(o.view_of())
+    if t.starts_with("webkit-") { "-$t" } else { t }
+}
+
+/// Applies `name: value; name: value`.
+fn Style.apply(mut s: Style, text: str, base: Scale) {
+    // The font size first: everything in `em` depends on it.
+    let all: Vec<(str, str)> = []
+    for d in css_split(text, ';') {
+        let at = d.find(":") catch { _ => continue }
+        let n = css_name("${d[0..at]}")
+        let v = "${d[at + 1..d.len()].trim()}".replace("!important", "").trim()
+        if n == "font-size" { let l = css_len(v, base); if !l.auto { s.size = l.of(base.em) } }
+        if n == "font" { for w in css_split(v, ' ') { if css_unit(w) is .Some(u) { if u.1 != "" { s.size = css_len(w.split("/")[0], base).of(base.em) } } } }
+        all.push((n, "$v"))
+    }
+    let k = Scale { em: s.size, ..base }
+    for d in all { s.set(d.0, d.1, k) }
+}
+
+fn Style.set(mut s: Style, n: str, v: str, k: Scale) {
+    if n == "display" { s.show = if v == "flex" || v == "inline-flex" { .Flex } else if v == "grid" { .Grid } else if v == "inline" { .Inline } else if v == "inline-block" { .InlineBlock } else if v == "none" { .None } else { .Block } }
+    else if n == "position" { s.stand = if v == "relative" { .Relative } else if v == "absolute" { .Absolute } else if v == "fixed" { .Fixed } else { .Static } }
+    else if n == "width" { s.width = css_len(v, k) }
+    else if n == "height" { s.height = css_len(v, k) }
+    else if n == "min-width" { s.min_w = css_len(v, k) }
+    else if n == "min-height" { s.min_h = css_len(v, k) }
+    else if n == "max-width" { s.max_w = css_len(v, k) }
+    else if n == "max-height" { s.max_h = css_len(v, k) }
+    else if n == "top" { s.top = css_len(v, k) }
+    else if n == "right" { s.right = css_len(v, k) }
+    else if n == "bottom" { s.bottom = css_len(v, k) }
+    else if n == "left" { s.left = css_len(v, k) }
+    else if n == "inset" { let f = css_four(v, k); s.top = f[0]; s.right = f[1]; s.bottom = f[2]; s.left = f[3] }
+    else if n == "margin" { s.margin = css_four(v, k) }
+    else if n == "margin-top" { s.margin[0] = css_len(v, k) }
+    else if n == "margin-right" { s.margin[1] = css_len(v, k) }
+    else if n == "margin-bottom" { s.margin[2] = css_len(v, k) }
+    else if n == "margin-left" { s.margin[3] = css_len(v, k) }
+    else if n == "margin-inline" { s.margin[1] = css_len(v, k); s.margin[3] = s.margin[1] }
+    else if n == "margin-block" { s.margin[0] = css_len(v, k); s.margin[2] = s.margin[0] }
+    else if n == "padding" { s.padding = css_four(v, k) }
+    else if n == "padding-top" { s.padding[0] = css_len(v, k) }
+    else if n == "padding-right" { s.padding[1] = css_len(v, k) }
+    else if n == "padding-bottom" { s.padding[2] = css_len(v, k) }
+    else if n == "padding-left" { s.padding[3] = css_len(v, k) }
+    else if n == "padding-inline" { s.padding[1] = css_len(v, k); s.padding[3] = s.padding[1] }
+    else if n == "padding-block" { s.padding[0] = css_len(v, k); s.padding[2] = s.padding[0] }
+    else if n == "border" || n == "border-top" || n == "border-right" || n == "border-bottom" || n == "border-left" {
+        let w: f64 = 0.0
+        let c = s.color
+        for p in css_split(v, ' ') { if css_is_color(p) { c = css(p) } else if css_unit(p) is .Some(_) { w = css_len(p, k).px } }
+        let sides: [str; 4] = ["border-top", "border-right", "border-bottom", "border-left"]
+        for i in 0..4u64 { if n == "border" || sides[i] == n { s.border[i] = w; s.border_color[i] = c } }
+    }
+    else if n == "border-width" { let f = css_four(v, k); for i in 0..4u64 { s.border[i] = f[i].px } }
+    else if n == "border-color" { let p = css_split(v, ' '); let m = p.len(); if m > 0 { for i in 0..4u64 { s.border_color[i] = css(p[if i < m { i } else if i == 3 && m > 1 { 1u64 } else { 0u64 }]) } } }
+    else if n == "border-radius" { let p = css_split(v, '/'); if p.len() > 0 { s.radius = css_four(p[0], k) } }
+    else if n == "border-top-left-radius" { s.radius[0] = css_len(v, k) }
+    else if n == "border-top-right-radius" { s.radius[1] = css_len(v, k) }
+    else if n == "border-bottom-right-radius" { s.radius[2] = css_len(v, k) }
+    else if n == "border-bottom-left-radius" { s.radius[3] = css_len(v, k) }
+    else if n == "outline" { for p in css_split(v, ' ') { if css_is_color(p) { s.outline_color = css(p) } else if css_unit(p) is .Some(_) { s.outline = css_len(p, k).px } } }
+    else if n == "outline-offset" { s.outline_gap = css_len(v, k).px }
+    else if n == "box-sizing" { s.border_box = v == "border-box" }
+    else if n == "aspect-ratio" { let p = v.split("/"); s.ratio = if p.len() > 1 { css_num(p[0], 1.0) / css_num(p[1], 1.0) } else { css_num(v, 0.0) } }
+    else if n == "z-index" { s.z = css_num(v, 0.0).to_i64() }
+    else if n == "overflow" || n == "overflow-x" || n == "overflow-y" { s.hidden = v != "visible" }
+    else if n == "visibility" { s.unseen = v == "hidden" }
+    else if n == "flex-direction" { s.row = v.starts_with("row"); s.reverse = v.ends_with("reverse") }
+    else if n == "flex-wrap" { s.wrap = v.starts_with("wrap") }
+    else if n == "flex-flow" { for p in css_split(v, ' ') { if p.starts_with("wrap") { s.wrap = true } else if p != "nowrap" { s.row = p.starts_with("row"); s.reverse = p.ends_with("reverse") } } }
+    else if n == "justify-content" { s.justify = css_pack(v) }
+    else if n == "align-items" { s.items = css_pack(v) }
+    else if n == "align-self" { s.itself = css_pack(v) }
+    else if n == "align-content" { s.content = css_pack(v) }
+    else if n == "place-items" { s.items = css_pack(css_split(v, ' ')[0]); s.justify = s.items }
+    else if n == "place-content" { s.content = css_pack(css_split(v, ' ')[0]); s.justify = s.content }
+    else if n == "flex" {
+        let p = css_split(v, ' ')
+        if v == "none" { s.grow = 0.0; s.shrink = 0.0; s.basis = auto_len() }
+        else if v == "auto" { s.grow = 1.0; s.shrink = 1.0; s.basis = auto_len() }
+        else if p.len() > 0 {
+            s.grow = css_num(p[0], 1.0)
+            s.shrink = 1.0
+            s.basis = px_len(0.0)
+            if p.len() > 1 { if css_unit(p[1]) is .Some(u) && u.1 == "" { s.shrink = u.0 } else { s.basis = css_len(p[1], k) } }
+            if p.len() > 2 { s.basis = css_len(p[2], k) }
+        }
+    }
+    else if n == "flex-grow" { s.grow = css_num(v, 0.0) }
+    else if n == "flex-shrink" { s.shrink = css_num(v, 1.0) }
+    else if n == "flex-basis" { s.basis = css_len(v, k) }
+    else if n == "order" { s.order = css_num(v, 0.0).to_i64() }
+    else if n == "gap" || n == "grid-gap" { let p = css_split(v, ' '); if p.len() > 0 { s.gap_y = css_len(p[0], k); s.gap_x = css_len(p[p.len() - 1], k) } }
+    else if n == "row-gap" { s.gap_y = css_len(v, k) }
+    else if n == "column-gap" { s.gap_x = css_len(v, k) }
+    else if n == "grid-template-columns" { s.columns = css_tracks(v) }
+    else if n == "grid-template-rows" { s.rows = css_tracks(v) }
+    else if n == "grid-column" { s.span_x = css_span(v) }
+    else if n == "grid-row" { s.span_y = css_span(v) }
+    else if n == "color" { s.color = css(v) }
+    else if n == "font-family" { s.family = v.clone() }
+    else if n == "font-weight" { s.weight = if v == "bold" { 700.0 } else if v == "normal" { 400.0 } else { css_num(v, s.weight) } }
+    else if n == "font-style" { s.slant = v == "italic" || v == "oblique" }
+    else if n == "font" {
+        let p = css_split(v, ' ')
+        for i in 0..p.len() {
+            if p[i] == "bold" { s.weight = 700.0 } else if p[i] == "italic" { s.slant = true }
+            else if css_unit(p[i]) is .Some(u) {
+                if u.1 == "" { s.weight = u.0; continue }
+                let q = p[i].split("/")
+                if q.len() > 1 { s.set("line-height", q[1], k) }
+                let rest = ""
+                for j in i + 1..p.len() { if rest != "" { rest.push(" ") }; rest.push(p[j]) }
+                s.family = rest.clone()
+                break
+            }
+        }
+    }
+    else if n == "line-height" { s.line = if v == "normal" { 0.0 } else if css_unit(v) is .Some(u) { if u.1 == "" { u.0 } else if u.1 == "%" { 0.0 - u.0 / 100.0 * k.em } else { 0.0 - css_len(v, k).of(k.em) } } else { 0.0 } }
+    else if n == "letter-spacing" { let l = css_len(v, k); s.tracking = if l.auto { 0.0 } else { l.px } }
+    else if n == "text-align" { s.align = if v == "center" { .Center } else if v == "right" || v == "end" { .End } else if v == "justify" { .Between } else { .Start } }
+    else if n == "white-space" { s.pre = v == "pre" || v == "pre-wrap" || v == "break-spaces"; s.no_wrap = v == "nowrap" || v == "pre"; s.keep_lines = v.starts_with("pre") || v == "break-spaces" }
+    else if n == "text-transform" { s.casing = if v == "uppercase" { 1 } else if v == "lowercase" { 2 } else if v == "capitalize" { 3 } else { 0 } }
+    else if n == "text-decoration" || n == "text-decoration-line" { s.under = v.contains("underline"); s.strike = v.contains("line-through"); s.over = v.contains("overline") }
+    else if n == "word-break" { s.break_all = v == "break-all" }
+    else if n == "vertical-align" { s.valign = if v == "super" { 0.0 - s.size / 3.0 } else if v == "sub" { s.size / 5.0 } else { let l = css_len(v, k); if l.auto { 0.0 } else { 0.0 - l.of(s.size) } } }
+    else if n == "-webkit-text-stroke" { for p in css_split(v, ' ') { if css_is_color(p) { s.stroke_color = css(p) } else { s.stroke = css_len(p, k).px } } }
+    else if n == "-webkit-text-stroke-width" { s.stroke = css_len(v, k).px }
+    else if n == "-webkit-text-stroke-color" { s.stroke_color = css(v) }
+    else if n == "-webkit-text-fill-color" { s.fill = .Some(css(v)) }
+    else if n == "paint-order" { s.stroke_first = v.starts_with("stroke") }
+    else if n == "text-shadow" { s.text_shadows = css_shades(v, k, s.color) }
+    else if n == "background-color" { s.back = css(v) }
+    else if n == "background-image" { s.backs = css_backs(v) }
+    else if n == "background" {
+        s.back = Px {}
+        s.backs = css_backs(v)
+        for layer in css_split(v, ',') { for p in css_split(layer, ' ') { if css_is_color(p) { s.back = css(p) } } }
+        if v.contains("/ cover") || v.contains("/cover") { s.back_size = "cover" }
+        if v.contains("/ contain") || v.contains("/contain") { s.back_size = "contain" }
+        if v.contains("center") { s.back_pos = "center" }
+        s.back_once = v.contains("no-repeat")
+    }
+    else if n == "background-size" { s.back_size = v.clone() }
+    else if n == "background-repeat" { s.back_once = v == "no-repeat" }
+    else if n == "background-position" { s.back_pos = v.clone() }
+    else if n == "background-clip" || n == "-webkit-background-clip" { s.back_text = v == "text" }
+    else if n == "box-shadow" { s.shadows = css_shades(v, k, s.color) }
+    else if n == "opacity" { s.opacity = unit(css_num(v, 1.0)) }
+    else if n == "transform" { s.steps = css_steps(v, k) }
+    else if n == "rotate" { step_first(mut s.steps, .Turn(css_angle(v))) }
+    else if n == "scale" { let p = css_split(v, ' '); let x = css_num(p[0], 1.0); step_first(mut s.steps, .Scale(x, if p.len() > 1 { css_num(p[1], x) } else { x })) }
+    else if n == "translate" { let p = css_split(v, ' '); step_first(mut s.steps, .Move(css_len(p[0], k), if p.len() > 1 { css_len(p[1], k) } else { Len {} })) }
+    else if n == "transform-origin" { s.origin = css_spot(v, k) }
+    else if n == "perspective" { s.depth = css_len(v, k).px }
+    else if n == "filter" { s.filter = if v == "none" { "" } else { v.clone() } }
+    else if n == "backdrop-filter" || n == "-webkit-backdrop-filter" { s.behind = if v == "none" { "" } else { v.clone() } }
+    else if n == "mix-blend-mode" { s.blend = css_blend(v) }
+    else if n == "clip-path" { s.clip = if v == "none" { "" } else { v.clone() } }
+    else if n == "mask-image" || n == "-webkit-mask-image" || n == "mask" { s.mask = if v == "none" { "" } else { v.clone() } }
+    else if n == "object-fit" { s.fit = v.clone() }
+    else if n == "object-position" { s.fit_pos = v.clone() }
+}
+
+fn step_first(mut v: Vec<Step>, x: Step) { let o: Vec<Step> = [x]; for q in v { o.push(q) }; v = move o }
+
+/// `repeat(3, 1fr)` written out.
+fn css_tracks(v: str) -> Vec<str> {
+    let o: Vec<str> = []
+    for t in css_split(v, ' ') {
+        let (name, args) = css_call(t)
+        if name != "repeat" { o.push(t.clone()); continue }
+        let p = css_split(args, ',')
+        if p.len() < 2 { continue }
+        for _ in 0..std.num.min(css_num(p[0], 1.0).to_u64(), 100) { for q in css_split(p[1], ' ') { o.push(q.clone()) } }
+    }
+    o
+}
+fn css_span(v: str) -> u64 { let p = css_split(v.replace("/", " "), ' '); if p.len() > 1 && p[0] == "span" { css_num(p[1], 1.0).to_u64() } else if p.len() == 2 { std.num.max(1, (css_num(p[1], 2.0) - css_num(p[0], 1.0)).to_u64()) } else { 1 } }
+
+/// `50% 20px`, `top right` and so on.
+fn css_spot(v: str, k: Scale) -> [Len; 2] {
+    let o: [Len; 2] = [Len { part: 0.5 }, Len { part: 0.5 }]
+    let i: u64 = 0
+    for p in css_split(v, ' ') {
+        if p == "left" { o[0] = Len {} } else if p == "right" { o[0] = Len { part: 1.0 } } else if p == "top" { o[1] = Len {} } else if p == "bottom" { o[1] = Len { part: 1.0 } }
+        else if p != "center" && i < 2 { o[i] = css_len(p, k) }
+        i += 1
+    }
+    o
+}
+
+fn css_backs(v: str) -> Vec<Back> {
+    let o: Vec<Back> = []
+    for layer in css_split(v, ',') {
+        for p in css_split(layer, ' ') {
+            let (name, args) = css_call(p)
+            if name.ends_with("gradient") { o.push(.Gradient { kind: name.clone(), args: args.clone() }) }
+            else if name == "url" { o.push(.Picture(args.replace("\"", "").replace("'", ""))) }
+        }
+    }
+    o
+}
