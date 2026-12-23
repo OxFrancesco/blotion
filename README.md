@@ -184,7 +184,7 @@ What's left is mostly H.264. In the footage and mixed videos, 86 to 92 % of the 
 
 ## Tests
 
-`blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550. `react/test/run.sh` checks the JavaScript half the same way, in its own engine: 236 checks and a few scenes. It ends with `react/test/holes.sh`, where a project tries to reach what isn't its own in 30 ways.
+`blood test blotion`. Springs, easings, paths, shapes, noise and captions are checked against numbers recorded from Remotion 4.0.550. `react/test/run.sh` checks the JavaScript half the same way, in its own engine: 236 checks and a few scenes. It ends with `react/test/holes.sh`, where a project tries to reach what isn't its own in 31 ways.
 
 [`bench/react`](bench/react/stills.mjs) draws moments of whole React projects with Remotion and with Blotion and scores them. `lab` holds a small scene for each library and feature.
 
