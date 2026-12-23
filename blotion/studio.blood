@@ -18,7 +18,7 @@ function tick(){if(!play)return;const n=a&&!a.ended?Math.floor(a.currentTime*v.f
 b.onclick=()=>play?stop():go();r.oninput=()=>{stop();show(+r.value)};
 onkeydown=e=>{if(e.code==='Space'){e.preventDefault();play?stop():go()}const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d){e.preventDefault();stop();show(at+d*(e.shiftKey?v.fps:1))}if(e.key==='Home')show(0);if(e.key==='End')show(v.frames-1)};
 async function look(){try{const n=await(await fetch('/info')).json();if(v&&n.born!==v.born)location.reload();return n}catch{}}
-(async()=>{v=await look();r.max=v.frames-1;document.title=v.name;if(v.sound){a=new Audio('/sound.wav');a.preload='auto'}show(+location.hash.slice(1)||0);setInterval(look,1000)})();
+(async()=>{v=await look();r.max=v.frames-1;document.title=v.name;show(+location.hash.slice(1)||0);if(v.sound)a=new Audio(URL.createObjectURL(await(await fetch('/sound.wav')).blob()));setInterval(look,1000)})();
 </script>"#
 
 fn Job.serve(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.Stdio } fails { Refused } {
@@ -50,7 +50,7 @@ fn Job.serve(mut j: Job, mut f: Frame) -> Option<u64> needs { Native, std.sys.St
         if n < 0 { fail refused() }
         let path = std.text.from_utf8_lossy(b.view_of()[0..n.to_u64()])
         if path == "/" { say("text/html", PAGE); continue }
-        if path == "/info" { say("application/json", "{\"name\":\"${j.video.name}\",\"frames\":${j.video.frames},\"fps\":${j.video.fps},\"sound\":${j.desk.sound.len() > 0},\"born\":${j.shared}}"); continue }
+        if path == "/info" { say("application/json", "{\"name\":\"${j.video.name}\",\"frames\":${j.video.frames},\"fps\":${j.video.fps},\"sound\":${j.desk.sound.len() > 0},\"born\":${Native.me()}}"); continue }
         if path == "/sound.wav" { let m = std.bytes.of_str("audio/wav"); Native.reply(m.view_of(), j.desk.sound.view_of()); continue }
         if path.starts_with("/frame/") {
             let q = std.num.parse_u64(path[7..path.len()]) catch { _ => j.video.frames }

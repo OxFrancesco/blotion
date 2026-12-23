@@ -4,6 +4,7 @@ Workspace {
         "examples/titles",
         "examples/footage",
         "examples/gallery",
+        "examples/overlay",
         "bench/mix",
         "pkg/svg",
         "pkg/xml",

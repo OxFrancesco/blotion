@@ -240,8 +240,11 @@ static int enc_flush(Enc *e) {
     int r = avcodec_receive_packet(e->c, e->p);
     if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return 0;
     if (r < 0) FAIL("encoding failed: %s", av_err2str(r));
-    int64_t m[4] = {e->p->pts, e->p->dts, e->p->flags, e->p->size};
-    if (fwrite(m, sizeof m, 1, e->out) != 1 || fwrite(e->p->data, 1, e->p->size, e->out) != (size_t)e->p->size) FAIL("cannot write the video: %s", strerror(errno));
+    // WebM keeps transparency beside the picture.
+    size_t extra = 0;
+    const uint8_t *side = av_packet_get_side_data(e->p, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, &extra);
+    int64_t m[5] = {e->p->pts, e->p->dts, e->p->flags, e->p->size, side ? (int64_t)extra : 0};
+    if (fwrite(m, sizeof m, 1, e->out) != 1 || fwrite(e->p->data, 1, e->p->size, e->out) != (size_t)e->p->size || (m[4] && fwrite(side, 1, extra, e->out) != extra)) FAIL("cannot write the video: %s", strerror(errno));
     av_packet_unref(e->p);
   }
 }
@@ -395,7 +398,7 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
       open = 1;
     }
     for (;;) {
-      int64_t q[4];
+      int64_t q[5];
       int got = in && fread(q, sizeof q, 1, in) == 1;
       double vt = got ? (double)(q[1] + shift) / fps : in ? (double)vend / fps : 1e18;
       // Sound goes in just ahead of the pictures it belongs to.
@@ -430,6 +433,7 @@ int64_t blot_join(const uint8_t *out, size_t on, const uint8_t *parts, size_t pn
       }
       if (!got) break;
       if (av_new_packet(p, q[3]) < 0 || fread(p->data, 1, q[3], in) != (size_t)q[3]) FAIL("a part of the video is cut short");
+      if (q[4]) { uint8_t *x = av_packet_new_side_data(p, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, q[4]); if (!x || fread(x, 1, q[4], in) != (size_t)q[4]) FAIL("a part of the video is cut short"); }
       p->pts = q[0]; p->dts = q[1]; p->flags = q[2]; p->duration = 1; p->stream_index = vs->index;
       if (q[0] + 1 > vend) vend = q[0] + 1;
       av_packet_rescale_ts(p, (AVRational){1, fps}, vs->time_base);
@@ -747,7 +751,7 @@ int32_t blot_gather(void) {
 }
 
 uint32_t blot_cores(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? n : 1; }
-int32_t blot_tty(void) { return isatty(2); }
+int64_t blot_me(void) { return getpid(); }
 
 // A new directory for the parts, next to the output so nothing big lands in memory.
 int64_t blot_workdir(const uint8_t *near, size_t n, uint8_t *out, size_t cap) {

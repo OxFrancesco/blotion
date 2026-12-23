@@ -1,0 +1,6 @@
+/// A name tag on a see-through frame, with props. `overlay render OUT.webm --transparent --props '{"name":"Ada","job":"Engineer"}' -- FONT.ttf`.
+Package {
+    name: "overlay"
+    entry: "overlay.main"
+    deps: [Dep { name: "blotion", allow_ffi: true }]
+}
