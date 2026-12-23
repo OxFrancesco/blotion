@@ -239,12 +239,14 @@ export class Element extends Node {
     if (needsVars.on && css.includes('--')) { css = resolveVars(css, this._custom()); if (css.includes('font')) noteFonts(css); }
     if (needsVars.colors.test(css)) css = needsVars.plain(css);
     if (css.includes('url(')) css = needsVars.urls(css);
+    // A drawing sized in letters, as icon sets do: 1em is this element's own size.
+    let em = false; if (tag === 'svg') for (const k of ['height', 'width']) { const v = this._attrs.get(k); if (v && /[\d.](em|rem|vw|vh|%)$/.test(v)) { em = true; css = `${k}:${v}${css ? ';' + css : ''}`; } }
     const own = this._draw?.(css);
     if (own !== undefined) return (this._html = own);
     let s = '<' + tag;
     const link = tag === 'image' ? this._attrs.get('href') ?? this._attrs.get('xlink:href') : undefined;
     if (link !== undefined) s += ' href="' + escAttr(needsVars.file(link)) + '"';
-    for (const [k, v] of this._attrs) if (!(link !== undefined && (k === 'href' || k === 'xlink:href')) && k !== 'class' && !k.startsWith('data-') && !k.startsWith('aria-')) s += ' ' + k + '="' + escAttr(needsVars.on && v.includes('var(') ? resolveVars(v, this._custom()) : v) + '"';
+    for (const [k, v] of this._attrs) if (!(link !== undefined && (k === 'href' || k === 'xlink:href')) && !(em && (k === 'width' || k === 'height')) && k !== 'class' && !k.startsWith('data-') && !k.startsWith('aria-')) s += ' ' + k + '="' + escAttr(needsVars.on && v.includes('var(') ? resolveVars(v, this._custom()) : v) + '"';
     if (css) s += ' style="' + escAttr(css) + '"';
     if (VOID.has(tag)) return (this._html = s + '>');
     s += '>';

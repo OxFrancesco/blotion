@@ -56,31 +56,42 @@ class NumberFormat {
   resolvedOptions() { return {locale: this.l, numberingSystem: 'latn', style: 'decimal', ...this.o, minimumFractionDigits: this.lo, maximumFractionDigits: this.hi}; }
 }
 
-const MONTHS = 'January February March April May June July August September October November December'.split(' '), DAYS = 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday'.split(' ');
+const NAMES = {
+  en: ['January February March April May June July August September October November December', 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec', 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday', 'Sun Mon Tue Wed Thu Fri Sat'],
+  fr: ['janvier février mars avril mai juin juillet août septembre octobre novembre décembre', 'janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.', 'dimanche lundi mardi mercredi jeudi vendredi samedi', 'dim. lun. mar. mer. jeu. ven. sam.'],
+  de: ['Januar Februar März April Mai Juni Juli August September Oktober November Dezember', 'Jan. Feb. März Apr. Mai Juni Juli Aug. Sept. Okt. Nov. Dez.', 'Sonntag Montag Dienstag Mittwoch Donnerstag Freitag Samstag', 'So Mo Di Mi Do Fr Sa'],
+  es: ['enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre', 'ene feb mar abr may jun jul ago sept oct nov dic', 'domingo lunes martes miércoles jueves viernes sábado', 'dom lun mar mié jue vie sáb'],
+  it: ['gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre', 'gen feb mar apr mag giu lug ago set ott nov dic', 'domenica lunedì martedì mercoledì giovedì venerdì sabato', 'dom lun mar mer gio ven sab'],
+  pt: ['janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro', 'jan. fev. mar. abr. mai. jun. jul. ago. set. out. nov. dez.', 'domingo segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado', 'dom. seg. ter. qua. qui. sex. sáb.'],
+  nl: ['januari februari maart april mei juni juli augustus september oktober november december', 'jan feb mrt apr mei jun jul aug sep okt nov dec', 'zondag maandag dinsdag woensdag donderdag vrijdag zaterdag', 'zo ma di wo do vr za']
+};
 class DateTimeFormat {
   constructor(l, o = {}) { this.l = lang(l); this.o = {...o}; this.format = this.format.bind(this); }
-  format(v) {
-    let d = v === undefined ? new Date() : new Date(v); let o = this.o;
+  format(v) { return this.formatToParts(v).map((p) => p.value).join(''); }
+  formatToParts(v) {
+    let d = v === undefined ? new Date() : new Date(v), o = this.o;
     if (Number.isNaN(+d)) throw new RangeError('Invalid time value');
     if (o.timeZone === 'UTC' || o.timeZone === 'GMT') d = new Date(+d + d.getTimezoneOffset() * 60000);
-    if (o.dateStyle || o.timeStyle) o = {...{full: {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'}, long: {year: 'numeric', month: 'long', day: 'numeric'}, medium: {year: 'numeric', month: 'short', day: 'numeric'}, short: {year: '2-digit', month: 'numeric', day: 'numeric'}}[o.dateStyle], ...(o.timeStyle ? {hour: 'numeric', minute: '2-digit', ...(o.timeStyle === 'short' ? {} : {second: '2-digit'})} : {}), hour12: o.hour12};
-    if (!['weekday', 'year', 'month', 'day', 'hour', 'minute', 'second'].some((k) => o[k])) o = {...o, year: 'numeric', month: 'numeric', day: 'numeric'};
-    const two = (n) => String(n).padStart(2, '0'), us = this.l === 'en-US' || this.l === 'en', num = o.month === 'numeric' || o.month === '2-digit';
-    const y = o.year ? (o.year === '2-digit' ? two(d.getFullYear() % 100) : String(d.getFullYear())) : '', day = o.day ? (o.day === '2-digit' || (num && !us) ? two(d.getDate()) : String(d.getDate())) : '';
-    const m = o.month ? (num ? (o.month === '2-digit' || !us ? two(d.getMonth() + 1) : String(d.getMonth() + 1)) : o.month === 'short' ? MONTHS[d.getMonth()].slice(0, 3) : o.month === 'narrow' ? MONTHS[d.getMonth()][0] : MONTHS[d.getMonth()]) : '';
-    let s = num ? (us ? [m, day, y] : [day, m, y]).filter(Boolean).join(base(this.l) === 'de' ? '.' : '/') : us ? [[m, day].filter(Boolean).join(' '), y].filter(Boolean).join(day && y ? ', ' : ' ') : [day, m, y].filter(Boolean).join(' ');
-    if (o.weekday) { const w = o.weekday === 'long' ? DAYS[d.getDay()] : o.weekday === 'narrow' ? DAYS[d.getDay()][0] : DAYS[d.getDay()].slice(0, 3); s = s ? w + (us ? ', ' : ' ') + s : w; }
+    if (o.dateStyle || o.timeStyle) o = {...{full: {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'}, long: {year: 'numeric', month: 'long', day: 'numeric'}, medium: {year: 'numeric', month: 'short', day: 'numeric'}, short: {year: '2-digit', month: 'numeric', day: 'numeric'}}[o.dateStyle], ...(o.timeStyle ? {hour: 'numeric', minute: '2-digit', ...(o.timeStyle === 'short' ? {} : {second: '2-digit'})} : {}), hour12: o.hour12, dateStyle: o.dateStyle};
+    if (!['weekday', 'year', 'month', 'day', 'hour', 'minute', 'second', 'dayPeriod', 'era'].some((k) => o[k])) o = {...o, year: 'numeric', month: 'numeric', day: 'numeric'};
+    const b = base(this.l), us = this.l === 'en-US' || this.l === 'en' || !NAMES[b], [long, short, days, brief] = (NAMES[b] ?? NAMES.en).map((x) => x.split(' ')), two = (n) => String(n).padStart(2, '0'), num = o.month === 'numeric' || o.month === '2-digit', out = [], put = (type, value) => out.push({type, value}), gap = (s) => { if (out.length) put('literal', s); };
+    const y = o.year && (o.year === '2-digit' ? two(d.getFullYear() % 100) : String(d.getFullYear())), day = o.day && (o.day === '2-digit' || (num && !us && b !== 'de' && b !== 'es') ? two(d.getDate()) : String(d.getDate())), n = d.getMonth();
+    const m = o.month && (num ? (o.month === '2-digit' || (!us && b !== 'de' && b !== 'es') ? two(n + 1) : String(n + 1)) : o.month === 'short' ? short[n] : o.month === 'narrow' ? long[n][0].toUpperCase() : long[n]);
+    if (o.weekday) put('weekday', o.weekday === 'long' ? days[d.getDay()] : o.weekday === 'narrow' ? days[d.getDay()][0].toUpperCase() : brief[d.getDay()]);
+    const list = (us ? [['month', m], ['day', day], ['year', y]] : [['day', day], ['month', m], ['year', y]]).filter((x) => x[1]);
+    list.forEach(([t, x], i) => { if (i) put('literal', num ? (b === 'de' ? '.' : b === 'nl' ? '-' : '/') : us ? (t === 'year' && day ? ', ' : ' ') : b === 'es' || b === 'pt' ? ' de ' : b === 'de' && t === 'month' ? '. ' : ' '); else gap(us || b === 'de' || b === 'es' || b === 'pt' ? ', ' : ' '); put(t, x); });
     if (o.hour || o.minute || o.second) {
-      const half = o.hour12 ?? (o.hourCycle ? o.hourCycle.startsWith('h1') : base(this.l) === 'en' && this.l !== 'en-GB'), h = d.getHours(), p = [];
-      if (o.hour) { const q = half ? h % 12 || 12 : h; p.push(o.hour === '2-digit' || !half ? two(q) : String(q)); }
-      if (o.minute) p.push(o.hour || o.minute === '2-digit' ? two(d.getMinutes()) : String(d.getMinutes()));
-      if (o.second) p.push(o.minute || o.second === '2-digit' ? two(d.getSeconds()) : String(d.getSeconds()));
-      const t = p.join(':') + (half && o.hour ? (h < 12 ? ' AM' : ' PM') : '');
-      s = s ? s + (o.dateStyle === 'full' || o.dateStyle === 'long' ? ' at ' : ', ') + t : t;
+      const half = o.hour12 ?? (o.hourCycle ? o.hourCycle.startsWith('h1') : us), h = d.getHours(), p = [];
+      if (o.hour) { const q = half ? h % 12 || 12 : h; p.push(['hour', o.hour === '2-digit' || (!half && b !== 'es') ? two(q) : String(q)]); }
+      if (o.minute) p.push(['minute', o.hour || o.minute === '2-digit' ? two(d.getMinutes()) : String(d.getMinutes())]);
+      if (o.second) p.push(['second', o.minute || o.second === '2-digit' ? two(d.getSeconds()) : String(d.getSeconds())]);
+      gap(o.dateStyle === 'full' || o.dateStyle === 'long' ? ({en: ' at ', fr: ' à ', de: ' um '}[b] ?? ', ') : b === 'fr' || b === 'nl' ? ' ' : ', ');
+      p.forEach(([t, x], i) => { if (i) put('literal', ':'); put(t, x); });
+      if (half && o.hour) { put('literal', '\u202f'); put('dayPeriod', h < 12 ? 'AM' : 'PM'); }
     }
-    return s;
+    return out;
   }
-  formatToParts(v) { return [{type: 'literal', value: this.format(v)}]; }
+  formatRange(a, b) { return `${this.format(a)} – ${this.format(b)}`; }
   resolvedOptions() { return {locale: this.l, calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC', ...this.o}; }
 }
 class PluralRules { constructor(l, o = {}) { this.o = o; } select(n) { if (this.o.type === 'ordinal') { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? 'one' : a === 2 && b !== 12 ? 'two' : a === 3 && b !== 13 ? 'few' : 'other'; } return n === 1 ? 'one' : 'other'; } resolvedOptions() { return {locale: 'en-US'}; } }
