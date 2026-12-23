@@ -6,6 +6,7 @@ namespace teaching
 pub struct SoundStroke { pub points: Vec<(f64, f64, f64)> }
 
 /// How the chalk sounds. `pan` is where the middle of the board stands, and `wide` how far a metre to the side moves the sound.
+@derive(Copy)
 pub struct SoundChalk { pub tap: f64 = 1.0, pub scratch: f64 = 1.0, pub squeak: f64 = 0.05, pub soft: f64 = 0.0, pub pan: f64 = 0.0, pub wide: f64 = 0.25, pub middle: f64 = 2.1 }
 
 const SOUND_BOARD: [(f64, f64, f64); 7] = [(172.0, 0.75, 0.085), (296.0, 0.9, 0.070), (463.0, 0.7, 0.052), (781.0, 0.42, 0.034), (1290.0, 0.24, 0.022), (2550.0, 0.20, 0.012), (4180.0, 0.13, 0.008)]
@@ -117,24 +118,33 @@ pub fn sound_handwriting(text: str, from: f64, to: f64, x: f64, y: f64, tall: f6
     o
 }
 
-/// The same with beats: pairs of (which letter, when it starts), counting spaces too. The letters between two beats share the time between them.
-/// A beat past the last letter says when the writing ends. Without one the last letters get a moment each.
-pub fn sound_paced_writing(text: str, beats: Vec<(u64, f64)>, x: f64, y: f64, tall: f64, wide: f64, seed: u64) -> Vec<SoundStroke> {
-    let letters: Vec<std.text.Char> = []
-    for c in text.chars() { letters.push(c) }
-    let n = letters.len()
+/// The same with beats: pairs of (letter, second), counting spaces too. Letter 3 starts at 3.0 and is half written at 3.5.
+/// A beat at the number after the last letter says when the writing ends. Without one the last letters get a moment each.
+pub fn sound_paced_writing(text: str, beats: Vec<(f64, f64)>, x: f64, y: f64, tall: f64, wide: f64, seed: u64) -> Vec<SoundStroke> {
     let o: Vec<SoundStroke> = []
-    for i in 0..beats.len() {
-        let from = beats[i].0
-        if from >= n { break }
-        let last = i + 1 == beats.len()
-        let to = if last { n } else { std.num.min(beats[i + 1].0, n) }
-        let end = if last { beats[i].1 + 0.13 * (n - from).to_f64() } else { beats[i + 1].1 }
-        let part = ""
-        for k in from..to { part.push_char(letters[k]) }
-        for s in sound_handwriting(part, beats[i].1, end, x + wide * from.to_f64() / n.to_f64(), y, tall, seed * 64 + i) { o.push(s.clone()) }
+    if beats.len() == 0 { return o }
+    let n = text.char_count().to_f64()
+    let k: u64 = 0
+    for c in text.chars() {
+        let one = ""
+        one.push_char(c)
+        // Written first with letters for seconds, then moved to the beats.
+        for s in sound_handwriting(one, k.to_f64(), (k + 1).to_f64(), x + wide * k.to_f64() / n, y, tall, seed * 128 + k) {
+            o.push(SoundStroke { points: [(sound_beat(beats, p.0), p.1, p.2) for p in s.points] })
+        }
+        k += 1
     }
     o
+}
+
+fn sound_beat(beats: Vec<(f64, f64)>, letter: f64) -> f64 {
+    let n = beats.len()
+    if letter <= beats[0].0 { return beats[0].1 }
+    for i in 1..n {
+        let (a, b) = (beats[i - 1], beats[i])
+        if letter <= b.0 { return a.1 + (b.1 - a.1) * (letter - a.0) / std.f64.max(b.0 - a.0, 0.000001) }
+    }
+    beats[n - 1].1 + (letter - beats[n - 1].0) * 0.13
 }
 
 /// A straight line drawn slowly or fast, from one place to another.

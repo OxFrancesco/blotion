@@ -42,7 +42,7 @@ pub fn SoundScore.stem(s: SoundScore, who: SoundPlayer, seconds: f64) -> SoundTa
     let t = SoundTape.new(seconds)
     for p in s.parts {
         if p.who != who { continue }
-        let n = SoundNote { at: p.note.at, key: p.note.key, long: p.note.long, loud: p.note.loud, pan: p.note.pan }
+        let n = p.note
         match who {
             .Piano => t.piano(n),
             .Strings => t.strings(n, SoundBow { rise: p.rise, fall: p.fall, bright: p.bright }),

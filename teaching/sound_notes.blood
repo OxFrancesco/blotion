@@ -3,9 +3,11 @@ namespace teaching
 // Instruments. Each adds one note to a tape. Keys are piano keys: 60 is middle C.
 
 /// One note: when it starts, which key, how long it's held, how hard it's played (0 to 1) and where it stands (-1 to 1).
+@derive(Copy)
 pub struct SoundNote { pub at: f64, pub key: f64, pub long: f64 = 1.0, pub loud: f64 = 0.5, pub pan: f64 = 0.0 }
 
 /// Adds the sum of ringing partials: each is a turning point that shrinks a little with every sample.
+@derive(Copy)
 priv struct SoundRing { f: f64, gain: f64, fall: f64, phase: f64 = 0.0 }
 
 fn sound_ring(mut o: Vec<f32>, from: u64, p: SoundRing) {
@@ -84,6 +86,7 @@ pub fn SoundTape.piano(mut t: SoundTape, n: SoundNote) {
 }
 
 /// How a string section bows: how long it takes to grow and to fade, and how bright it is from 0 to 1.
+@derive(Copy)
 pub struct SoundBow { pub rise: f64 = 0.9, pub fall: f64 = 1.1, pub bright: f64 = 0.4, pub shake: f64 = 1.0, pub players: u64 = 6 }
 
 /// A small section of warm strings holding one note.

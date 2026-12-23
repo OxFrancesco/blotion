@@ -149,7 +149,7 @@ test "handwriting stays between its moments and lifts the chalk" {
 }
 
 test "paced writing starts each letter on its beat" {
-    let s = sound_paced_writing("one two", [(0, 1.0), (4, 2.5), (7, 3.0)], 0.0, 0.0, 0.1, 1.0, 3)
+    let s = sound_paced_writing("one two", [(0.0, 1.0), (4.0, 2.5), (7.0, 3.0)], 0.0, 0.0, 0.1, 1.0, 3)
     let on_beat = false
     for k in s { if sound_close(k.points[0].0, 2.5, 0.000001) { on_beat = true }; assert k.points[0].0 >= 1.0 && k.points[k.points.len() - 1].0 <= 3.000001 }
     assert on_beat
@@ -162,4 +162,13 @@ test "sounds that stick out of the tape are left out" {
     t.music_box(SoundNote { at: 0.45, key: 80.0 })
     t.pass(0.2, 0.5, 20.0, 80.0, 0.5, 1)
     assert t.len() == 24000
+}
+
+test "paced writing leaves no letter out" {
+    let s = sound_paced_writing("What is", [(0.0, 0.05), (0.5, 1.1), (1.0, 1.62), (2.0, 2.42), (3.0, 3.02), (4.0, 3.4), (5.0, 3.5), (7.0, 4.0)], 0.5, 0.5, 0.26, 2.0, 100)
+    let first = s[0].points[0].0
+    assert sound_close(first, 0.05, 0.000001)
+    let t = SoundTape.new(4.2)
+    t.chalk(s, SoundChalk {}, 1.0, 1)
+    for i in 0..4u64 { assert sound_energy(t, i.to_f64(), i.to_f64() + 1.0) > 0.01 }
 }

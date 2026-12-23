@@ -29,5 +29,5 @@ fn run() needs { std.sys.Host } fails { std.sys.IoError } {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    try { run()?; 0 } catch { _ => { std.sys.Stdio.eprintln("cannot write the file"); 1 } }
+    try { run()?; 0 } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot write the file"); 1 } }
 }

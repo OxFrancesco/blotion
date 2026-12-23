@@ -84,6 +84,7 @@ pub fn SoundTape.echo(t: SoundTape, seconds: f64, again: f64, dull: f64) -> Soun
 
 /// A room to put sounds in. `seconds` is how long a sound takes to fade by 60 decibels, `size` how large the room is
 /// (0.2 a classroom, 1 a hall), `dull` where the walls start to swallow high sounds, `before` the wait for the first reflection.
+@derive(Copy)
 pub struct SoundRoom { pub seconds: f64 = 2.4, pub size: f64 = 1.0, pub dull: f64 = 4500.0, pub before: f64 = 0.018, pub low: f64 = 140.0 }
 
 // Lengths that share no factors, so the echoes never pile up on one another.
