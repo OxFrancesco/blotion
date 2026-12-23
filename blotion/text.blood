@@ -83,8 +83,14 @@ fn Web.width(mut w: Web, s: Style, text: str) -> f64 needs { Native } fails { Re
     if w.fonts.len() == 0 { fail Refused { why: "a page with text needs a font: call Web.font first" } }
     if text == "" { return 0.0 }
     let key = std.hash.wymix(std.hash.wyhash(text, if s.caps { 11 } else { 5 }) ^ Web.font_key(s, s.size), s.tracking.to_bits() ^ std.hash.wyhash(s.tune(), 9))
-    if w.widths.get_view(key) is .Some(v) { return v.to_owned() }
+    if !(s.vertical > 0 && s.upright == 1) && w.widths.get_view(key) is .Some(v) { return v.to_owned() }
     let sum: f64 = 0.0
+    if s.vertical > 0 && s.upright == 1 {
+        // Letters that stand upright on the way down take their height.
+        let (u, d, _) = w.lines(s)
+        for l in letters(text) { sum += s.tracking + if is_wide(first_char(l)) { s.size } else { u + d } }
+        return sum
+    }
     for r in w.runs(s, text, is_right(text)) { sum += w.type.width(r.0, r.1)? }
     w.widths.insert(key, sum)
     sum

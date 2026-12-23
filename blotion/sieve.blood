@@ -428,8 +428,8 @@ fn lit(d: Tree, s: u64, a: Slab, shine: bool, linear: bool, z: f64, m: Matrix, l
             // How steep the surface is here, from the pixels around. At the edge only from those that are there.
             let (l, r) = (if x > 0 { x - 1 } else { x }, if x + 1 < w { x + 1 } else { x })
             let (u, e) = (if y > 0 { y - 1 } else { y }, if y + 1 < h { y + 1 } else { y })
-                    let gx = ((a.at(r, u).a - a.at(l, u).a) + 2.0 * (a.at(r, y).a - a.at(l, y).a) + (a.at(r, e).a - a.at(l, e).a)).to_f64() / 4.0 / std.num.max(1, r - l).to_f64()
-            let gy = ((a.at(l, e).a - a.at(l, u).a) + 2.0 * (a.at(x, e).a - a.at(x, u).a) + (a.at(r, e).a - a.at(r, u).a)).to_f64() / 4.0 / std.num.max(1, e - u).to_f64()
+                    let gx = ((a.at(r, u).a - a.at(l, u).a) + 2.0 * (a.at(r, y).a - a.at(l, y).a) + (a.at(r, e).a - a.at(l, e).a)).to_f64() / 2.0 / std.num.max(1, r - l).to_f64()
+            let gy = ((a.at(l, e).a - a.at(l, u).a) + 2.0 * (a.at(x, e).a - a.at(x, u).a) + (a.at(r, e).a - a.at(r, u).a)).to_f64() / 2.0 / std.num.max(1, e - u).to_f64()
             let (nx, ny) = (0.0 - height * gx, 0.0 - height * gy)
             let nl = std.f64.sqrt(nx * nx + ny * ny + 1.0)
             let (vx, vy, vz) = if far { (std.f64.cos(az) * std.f64.cos(el), std.f64.sin(az) * std.f64.cos(el), std.f64.sin(el)) } else {

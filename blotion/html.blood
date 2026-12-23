@@ -412,6 +412,7 @@ fn Tree.add_marker(mut t: Tree, n: u64, el: u64, up: u64) {
     let how = t.nodes[n].style.list_type.clone()
     let (list, scope) = t.cast.list(t.dom, el, up, 3)
     let s = t.nodes[n].style.child()
+    s.figures = "tnum=1,"
     s.take(list, Units { em: t.nodes[n].style.size, ..t.k }, t.nodes[n].style)
     let inner = s.inner.clone()
     let text = if t.content_of(inner, el, "") is .Some(v) { v } else if how.starts_with("\"") || how.starts_with("'") { css_text(unquote(how)) } else if how == "none" { return } else if how == "disc" || how == "circle" || how == "square" { how.clone() } else { let v: i64 = 0; for q in t.counts { if q.name == "list-item" { v = q.value } }; "${list_number(v, how)}. " }
