@@ -51,8 +51,23 @@ fn Web.grow(mut w: Web, f: Frame, src: str, wide: f64, high: f64) -> Tree needs 
             w.add_font(q.family, at, if q.high > q.low { 0.0 } else { q.low }, q.slant) catch { _ => () }
         }
     }
-    let t = Tree.of(move d, Cast { base: std.mem.replace(mut w.base, Rules.new()), rules: std.mem.replace(mut w.sheet, Rules.new()), scopes: [Scope { up: 0, list: [] }], k, time: w.time ?? f.seconds() }, wide, high)
-    t
+    Tree.of(move d, Cast { base: std.mem.replace(mut w.base, Rules.new()), rules: std.mem.replace(mut w.sheet, Rules.new()), scopes: [Scope { up: 0, list: [] }], k, time: w.time ?? f.seconds() }, wide, high)
+}
+/// The page once more, when it asks about the size of its containers: the first layout says how large they are.
+fn Web.grow_again(mut w: Web, move t: Tree, mut f: Frame, wide: f64, high: f64) -> Tree needs { Native, std.sys.Fs } fails { Refused } {
+    if !t.cast.rules.boxed { return t }
+    let any = false
+    let rooms: Vec<(f64, f64)> = Vec.filled<(f64, f64)>(t.dom.marks.len(), (0.0, 0.0))
+    for n in t.nodes { if n.style.boxed && !n.tag.starts_with("#") { any = true } }
+    if !any { return t }
+    t.lay_page(mut w, mut f, wide, high)?
+    for n in t.nodes { if n.style.boxed && !n.tag.starts_with("#") { rooms[n.el] = (std.num.max(0.01, n.w - n.style.frame_x(0.0)), std.num.max(0.01, n.h - n.style.frame_y(0.0))) } }
+    let c = Cast { base: Rules.new(), rules: Rules.new(), scopes: [Scope { up: 0, list: [] }], k: t.cast.k, time: t.cast.time, rooms: move rooms }
+    std.mem.swap(mut c.base, mut t.cast.base)
+    std.mem.swap(mut c.rules, mut t.cast.rules)
+    c.k.rem = 16.0
+    let d = Dom { marks: std.mem.take(mut t.dom.marks) }
+    Tree.of(move d, move c, wide, high)
 }
 /// Puts the sheets back for the next page.
 fn Web.done(mut w: Web, mut t: Tree) { std.mem.swap(mut w.base, mut t.cast.base); std.mem.swap(mut w.sheet, mut t.cast.rules) }
@@ -140,6 +155,8 @@ fn Tree.wants(mut t: Tree, mut w: Web, mut f: Frame, i: u64, least: bool) -> f64
     if given >= 0.0 && t.nodes[i].style.show != Show.Table { return t.nodes[i].style.clamp_x(given, -1.0) }
     let high = t.nodes[i].style.outer(t.nodes[i].style.height, -1.0, 0.0)
     if t.nodes[i].is_media() {
+        // One that's as wide as a part of its parent can shrink to nothing.
+        if least && (t.nodes[i].style.width.part != 0.0 || t.nodes[i].style.max_w.part != 0.0) { return fr }
         let (nw, nh) = t.natural(mut w, mut f, i)?
         if t.nodes[i].style.ratio > 0.0 { nw = nh * t.nodes[i].style.ratio }
         let fy = t.nodes[i].style.frame_y(0.0)
@@ -322,6 +339,7 @@ fn Tree.lay_block(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f6
                 run.push(k)
                 q += 1
             }
+            t.room_h = ih
             let more = t.lay_lines(mut w, mut f, i, run, iw, x0, y0 + y + gap)?
             if more > 0.0 { y += gap + more; gap = 0.0 }
             continue

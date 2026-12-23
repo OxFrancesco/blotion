@@ -15,7 +15,7 @@ struct Afloat { left: bool, x0: f64, x1: f64, y0: f64, y1: f64 }
 /// A counter, and the element it goes away with.
 struct Count { name: str, value: i64, home: u64 }
 
-struct Tree { nodes: Vec<Node>, k: Units, dom: Dom, said: Vec<Vec<(str, str)>>, passed: Vec<Vec<(str, str)>>, cast: Cast, counts: Vec<Count> = [], quoted: u64 = 0, foreign: Vec<(u64, u64)> = [], afloat: Vec<Afloat> = [], fx: f64 = 0.0, fy: f64 = 0.0, lines_left: i64 = -1 }
+struct Tree { nodes: Vec<Node>, k: Units, dom: Dom, said: Vec<Vec<(str, str)>>, passed: Vec<Vec<(str, str)>>, cast: Cast, counts: Vec<Count> = [], quoted: u64 = 0, foreign: Vec<(u64, u64)> = [], afloat: Vec<Afloat> = [], fx: f64 = 0.0, fy: f64 = 0.0, lines_left: i64 = -1, room_h: f64 = -1.0 }
 
 fn Tree.attr(t: Tree, i: u64, name: str) -> str { if t.nodes[i].tag.starts_with("#") { "" } else { t.dom.marks[t.nodes[i].el].get(name) } }
 
@@ -58,7 +58,7 @@ small{font-size:.8333333em} sup{font-size:.8333333em;vertical-align:super} sub{f
 code,kbd,samp,pre,tt{font-family:monospace} pre{white-space:pre} center{text-align:center} nobr{white-space:nowrap}
 ul,menu{list-style-type:disc;padding-inline-start:40px} ol{list-style-type:decimal;padding-inline-start:40px} li{display:list-item} summary{display:block}
 ul ul,ol ul{list-style-type:circle} ul ul ul,ol ul ul,ul ol ul,ol ol ul{list-style-type:square} ul ul,ul ol,ol ul,ol ol{margin-block:0}
-hr{border:1px inset #808080;margin:.5em auto;color:#808080;overflow:hidden} a[href]{color:#0000ee;text-decoration:underline}
+hr{border:1px solid;border-color:#9a9a9a #eee #eee #9a9a9a;margin:.5em auto;color:#808080;overflow:hidden} a[href]{color:#0000ee;text-decoration:underline}
 table{display:table;border-spacing:2px;text-indent:0;box-sizing:border-box} thead,tbody,tfoot{display:table-row-group;vertical-align:middle} tr{display:table-row;vertical-align:inherit} td,th{display:table-cell;padding:1px;vertical-align:inherit} th{text-align:center} caption{display:table-caption;text-align:center} col,colgroup{display:table-column}
 q::before{content:open-quote} q::after{content:close-quote}
 img,video,Img,Video,OffthreadVideo,canvas,svg,iframe,audio,embed,object{display:inline}
@@ -202,9 +202,16 @@ fn Tree.grow(mut t: Tree, el: u64, p: u64, look: u64) {
     if t.dom.marks[el].tag == "#text" { let text = t.dom.marks[el].text.clone(); t.add_text(p, look, text); return }
     let (list, scope) = t.cast.list(t.dom, el, t.nodes[look].scope, 0)
     let s = t.nodes[look].style.child()
-    s.take(list, Units { em: t.nodes[look].style.size, ..t.k }, t.nodes[look].style)
+    let k = Units { em: t.nodes[look].style.size, ..t.k }
+    s.take(list, if t.cast.rooms.len() > 0 { t.cast.units_at(t.dom, el, k) } else { k }, t.nodes[look].style)
     if s.show == Show.None { return }
     let tag = t.dom.marks[el].tag.clone()
+    // Buttons and fields nobody styled are drawn by the browser: a thin grey line with round corners.
+    let line: u8 = if tag == "button" { 8 } else if tag == "input" || tag == "textarea" { 7 } else { 0 }
+    if line > 0 && s.border_style[0] == line && s.border_style[1] == line && s.border_style[2] == line && s.border_style[3] == line && s.edge[0] == 2.0 && s.edge[2] == 2.0 && s.radius[0].px == 0.0 {
+        let grey = px_of([0.4627, 0.4627, 0.4627], 1.0)
+        for q in 0..4u64 { s.border[q] = 1.0; s.border_style[q] = 1; s.border_color[q] = grey; s.padding[q].px += 1.0; s.radius[q] = px_len(2.5); s.radius_y[q] = px_len(2.5) }
+    }
     // Lines and fills of drawings can be set on an element around them.
     if !t.dom.marks[el].vector { for q in list { if q.0.starts_with("stroke") || q.0.starts_with("fill") { t.passed[el].push((q.0.clone(), q.1.clone())) } } }
     if s.show == Show.Contents {

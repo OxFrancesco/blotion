@@ -32,7 +32,7 @@ struct Style2 { family: str, size: f64, weight: f64, slant: bool }
 struct Style {
     show: Show = .Inline, stand: Stand = .Static
     /// A flex box, grid or table that stands in a line of text. A block that keeps floats and margins in. A list item.
-    in_line: bool = false, root: bool = false, item: bool = false, sticky: bool = false
+    in_line: bool = false, root: bool = false, item: bool = false, sticky: bool = false, boxed: bool = false
     width: Len = Len { auto: true }, height: Len = Len { auto: true }, min_w: Len = Len { auto: true }, min_h: Len = Len { auto: true }, max_w: Len = Len { auto: true }, max_h: Len = Len { auto: true }
     top: Len = Len { auto: true }, right: Len = Len { auto: true }, bottom: Len = Len { auto: true }, left: Len = Len { auto: true }
     margin: [Len; 4] = [Len {}, Len {}, Len {}, Len {}], padding: [Len; 4] = [Len {}, Len {}, Len {}, Len {}]
@@ -714,6 +714,7 @@ fn Style.set_rest(mut s: Style, n: str, v: str, k: Units) {
     else if n == "column-fill" { s.fill_first = v == "auto" } else if n == "column-span" { s.span_all = v == "all" }
     else if n == "clear" { s.clear = if v == "left" { 1 } else if v == "right" { 2 } else if v == "both" { 3 } else { 0 } }
     else if n == "caption-side" { s.caption_low = v == "bottom" }
+    else if n == "container-type" { s.boxed = v != "normal" } else if n == "container" { let p = css_split(v, '/'); s.boxed = p.len() > 1 && p[1] != "normal" }
     else if n == "content" { s.inner = v.clone() } else if n == "counter-reset" { s.count_reset = v.clone() } else if n == "counter-increment" { s.count_up = v.clone() } else if n == "counter-set" { s.count_set = v.clone() }
     else if n == "scale" { s.lone[2].clear(); if v != "none" { let p = css_split(v, ' '); let x = css_num(p[0], 1.0); s.lone[2].push(.Scale(x, if p.len() > 1 { css_num(p[1], x) } else { x })); if p.len() > 2 { s.lone[2].push(.ScaleZ(css_num(p[2], 1.0))) } } }
     else if n == "isolation" { s.isolate = v == "isolate" }

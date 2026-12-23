@@ -153,11 +153,11 @@ fn share_columns(v: Needs, room: f64) -> Vec<f64> {
     }
     // What's over goes to columns without a width, larger ones first in line.
     let sum: f64 = 0.0
-    let free = false
-    for c in 0..n { if !v.given[c] && v.part[c] == 0.0 { sum += v.high[c]; free = true } }
+    let free: u64 = 0
+    for c in 0..n { if !v.given[c] && v.part[c] == 0.0 { sum += v.high[c]; free += 1 } }
     let all: f64 = 0.0
     for c in 0..n { all += o[c] }
-    for c in 0..n { if free { if !v.given[c] && v.part[c] == 0.0 { o[c] += left * if sum > 0.0 { v.high[c] / sum } else { 1.0 / n.to_f64() } } } else { o[c] += left * if all > 0.0 { o[c] / all } else { 1.0 / n.to_f64() } } }
+    for c in 0..n { if free > 0 { if !v.given[c] && v.part[c] == 0.0 { o[c] += left * if sum > 0.0 { v.high[c] / sum } else { 1.0 / free.to_f64() } } } else { o[c] += left * if all > 0.0 { o[c] / all } else { 1.0 / n.to_f64() } } }
     o
 }
 

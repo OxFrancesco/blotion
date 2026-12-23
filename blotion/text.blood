@@ -322,7 +322,9 @@ fn Tree.gather(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, how: u8, 
     if t.nodes[i].is_atom() {
         if how > 0 { let v = t.wants(mut w, mut f, i, how == 2)? + t.sides(i, 0.0); o.push(Bit { node: i, w: v, atom: true, can: true }); return }
         let want = t.fitted_width(mut w, mut f, i, iw, iw - t.sides(i, iw))?
-        t.lay(mut w, mut f, i, iw, -1.0, want, -1.0)?
+        let high = t.room_h
+        t.lay(mut w, mut f, i, iw, high, want, -1.0)?
+        t.room_h = high
         let n = o.len()
         if n > 0 && !o[n - 1].cut { o[n - 1].can = !t.nodes[t.nodes[i].up].style.no_wrap }
         o.push(Bit { node: i, w: t.nodes[i].w + t.sides(i, iw), atom: true, can: !t.nodes[t.nodes[i].up].style.no_wrap })
@@ -524,6 +526,8 @@ fn Tree.lay_lines(mut t: Tree, mut w: Web, mut f: Frame, i: u64, run: Vec<u64>, 
             words = true
             end = next
         }
+        // What only floats takes no line.
+        if !words && !cut && end > at { let all = true; for q in at..end { if !bits[q].floats { all = false } }; if all { at = end; continue } }
         let final_line = end >= bits.len() || cut
         if end > at && !cut && end < bits.len() && bits[end - 1].shy { bits[end - 1].text.push("-"); let v = w.width(t.nodes[bits[end - 1].node].style, "-")?; bits[end - 1].w += v; used += v }
         // Only the last space of a line hangs over its end.

@@ -1,0 +1,82 @@
+[
+{
+"id": "inline-boxes",
+"name": "html",
+"html": "<style>.h{background:#ffe08a;border:2px solid #e67e22;border-radius:8px;padding:2px 8px} .g{background:linear-gradient(90deg,#e74c3c,#3498db);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:800}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:22px\"><p style=\"width:330px;line-height:1.9;margin:0\">Text with <span class=\"h\">a highlighted phrase that breaks over two lines</span> and <span style=\"opacity:.4\">faded words</span> then <a href=\"#\">a link</a>, <span style=\"position:relative;top:-6px;color:#c0392b\">moved up</span>, <span class=\"g\">gradient words here</span>.</p><p style=\"margin:14px 0 0\"><span style=\"border:2px dashed #2980b9;padding:4px 12px;margin:0 10px;border-radius:99px\">pill</span><i style=\"display:inline-block;width:40px;height:40px;background:#2ecc71;vertical-align:middle\"></i> <span style=\"vertical-align:middle\">beside it</span> <img src=\"c.png\" style=\"height:1em;vertical-align:-.125em\"> icon</p></div>"
+},
+{
+"id": "min-height",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:22px;width:300px\"><div style=\"min-height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;background:#fff\"><h2 style=\"margin:0\">Centred by min-height</h2><p style=\"margin:8px 0\">second line</p></div></div>"
+},
+{
+"id": "percent-heights",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px\"><div style=\"height:100%;display:flex;gap:16px\"><div style=\"flex:1;height:100%;background:#fff\"><div style=\"height:50%;background:#e74c3c\"></div><div style=\"height:25%;background:#3498db\"></div></div><div style=\"flex:1;display:flex;flex-direction:column\"><div style=\"flex:1;background:#2ecc71\"><div style=\"height:50%;background:#16a085\"></div></div><div style=\"flex:2;min-height:0;background:#f1c40f;overflow:hidden\"><img src=\"a.png\" style=\"width:100%;height:100%;object-fit:cover\"></div></div><div style=\"flex:1;display:grid;grid-template-rows:1fr 2fr;gap:8px\"><div style=\"background:#9b59b6;height:100%\"></div><div style=\"background:#e67e22\"><div style=\"height:100%;width:50%;background:#d35400\"></div></div></div></div></div>"
+},
+{
+"id": "deep-flex",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:10px;display:flex;font-size:14px\"><div style=\"display:flex;flex-direction:column;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">0</span><div style=\"display:flex;flex-direction:row;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">1</span><div style=\"display:flex;flex-direction:column;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">2</span><div style=\"display:flex;flex-direction:row;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">3</span><div style=\"display:flex;flex-direction:column;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">4</span><div style=\"display:flex;flex-direction:row;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">5</span><div style=\"display:flex;flex-direction:column;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">6</span><div style=\"display:flex;flex-direction:row;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">7</span><div style=\"display:flex;flex-direction:column;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">8</span><div style=\"display:flex;flex-direction:row;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">9</span><div style=\"display:flex;flex-direction:column;gap:4px;padding:5px;background:rgba(41,128,185,.12);flex:1\"><span style=\"background:#fff;padding:2px 6px\">10</span><b>core</b></div></div></div></div></div></div></div></div></div></div></div></div>"
+},
+{
+"id": "fixed-inside",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;font-size:20px\"><div style=\"position:relative;margin:60px;padding:20px;background:#fff\"><div style=\"position:fixed;left:10px;top:10px;background:#e74c3c;padding:8px\">fixed</div><div style=\"position:absolute;right:-20px;top:-20px;background:#3498db;padding:8px\">badge</div>box</div><div style=\"transform:translate(20px,0);margin:20px;padding:20px;background:#ffe08a;position:relative\"><div style=\"position:fixed;right:10px;bottom:-10px;background:#2ecc71;padding:8px\">held</div>turned</div><div style=\"position:sticky;top:0;background:#ddd;width:200px\">sticky</div></div>"
+},
+{
+"id": "forms",
+"name": "html",
+"html": "<style>button{font-family:Inter}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:20px\"><button>Default</button> <button style=\"width:140px;height:50px;border:0;border-radius:10px;background:#2980b9;color:#fff;font:700 18px Inter\">Send it</button> <input value=\"typed text\" style=\"font:18px Inter;padding:8px 12px;border:2px solid #888;border-radius:8px;width:200px\"> <input placeholder=\"hint\" style=\"font:18px Inter;padding:8px 12px;border:1px solid #888;width:120px;margin-top:12px\"><hr><label style=\"display:flex;gap:8px;align-items:center;margin-top:12px\"><span style=\"width:44px;height:24px;border-radius:12px;background:#2ecc71;padding:2px;display:inline-flex;justify-content:flex-end\"><i style=\"width:20px;height:20px;border-radius:50%;background:#fff\"></i></span>Switch</label></div>"
+},
+{
+"id": "svg-refs",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;display:flex;flex-wrap:wrap;gap:20px;font-size:26px\"><svg width=\"0\" height=\"0\" style=\"position:absolute\"><defs><filter id=\"goo\"><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"8\" result=\"b\"/><feColorMatrix in=\"b\" values=\"1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 18 -7\"/></filter><clipPath id=\"cp\" clipPathUnits=\"objectBoundingBox\"><path d=\"M0 .2 Q.5 -.2 1 .2 V.8 Q.5 1.2 0 .8Z\"/></clipPath></defs></svg><div style=\"filter:url(#goo);width:260px;height:140px;position:relative\"><i style=\"position:absolute;left:30px;top:30px;width:80px;height:80px;border-radius:50%;background:#e74c3c\"></i><i style=\"position:absolute;left:100px;top:40px;width:70px;height:70px;border-radius:50%;background:#e74c3c\"></i></div><div style=\"clip-path:url(#cp);width:260px;height:120px;background:linear-gradient(90deg,#3498db,#8e44ad);color:#fff;display:grid;place-items:center\">Clipped</div><img src=\"a.png\" style=\"width:220px;height:120px;clip-path:url(#cp)\"></div>"
+},
+{
+"id": "container",
+"name": "html",
+"html": "<style>.w{container-type:inline-size;width:592px} .i{padding:3cqw;background:#fff} @container (min-width:400px){.i{background:#2ecc71;display:flex;justify-content:flex-end}}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:22px\"><div class=\"w\"><div class=\"i\">wide</div></div></div>"
+},
+{
+"id": "negative",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px;font-size:22px\"><div style=\"display:flex\"><img src=\"a.png\" style=\"width:90px;height:90px;border-radius:50%;border:4px solid #fff\"><img src=\"b.png\" style=\"width:90px;height:90px;border-radius:50%;border:4px solid #fff;margin-left:-24px\"><div style=\"width:90px;height:90px;border-radius:50%;border:4px solid #fff;margin-left:-24px;background:#34495e;color:#fff;display:flex;align-items:center;justify-content:center\">+5</div></div><div style=\"margin:20px -40px 0 20px;background:#fff;padding:10px\">wider than its parent</div><div style=\"margin-top:-10px;margin-left:60px;background:#ffd34d;width:200px;padding:6px\">pulled up</div></div>"
+},
+{
+"id": "captions",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><img src=\"a.png\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover\"><div style=\"position:absolute;left:40px;right:40px;bottom:40px;text-align:center;font-size:44px;font-weight:900;line-height:1.15;color:#fff;text-transform:uppercase;-webkit-text-stroke:8px #000;paint-order:stroke fill;text-shadow:0 6px 0 rgba(0,0,0,.4)\">This is <span style=\"color:#ffe600\">the word</span> you hear</div><div style=\"position:absolute;top:30px;left:50%;transform:translateX(-50%) rotate(-3deg);background:#fff;color:#111;font-size:30px;font-weight:800;padding:8px 20px;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.5);white-space:nowrap\">Tag 🔥 line</div></div>"
+},
+{
+"id": "lower-third",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"position:absolute;left:40px;bottom:50px;display:flex;align-items:stretch;filter:drop-shadow(0 8px 16px rgba(0,0,0,.35))\"><div style=\"width:10px;background:linear-gradient(#ff5f6d,#ffc371);border-radius:6px 0 0 6px\"></div><div style=\"background:rgba(20,22,30,.92);color:#fff;padding:14px 26px 16px 18px;border-radius:0 14px 14px 0\"><div style=\"font-size:30px;font-weight:800;letter-spacing:-.5px\">Ada Lovelace</div><div style=\"font-size:16px;color:#9fb0d0;text-transform:uppercase;letter-spacing:.18em;margin-top:2px\">First programmer</div></div></div><div style=\"position:absolute;right:30px;top:30px;width:200px;height:200px;border-radius:32px;background:conic-gradient(from 210deg at 50% 50%,#ff5f6d,#ffc371,#4facfe,#ff5f6d);display:grid;place-items:center\"><div style=\"width:184px;height:184px;border-radius:24px;background:#14161e;color:#fff;display:grid;place-items:center;font-size:60px;font-weight:900\">87<small style=\"font-size:18px;font-weight:400\">score</small></div></div></div>"
+},
+{
+"id": "code-block",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:40px\"><pre style=\"margin:0;background:#1e1e2e;color:#cdd6f4;border-radius:14px;padding:20px 24px;font:17px/1.6 DejaVu Sans;box-shadow:0 20px 40px rgba(0,0,0,.35)\"><span style=\"color:#cba6f7\">const</span> <span style=\"color:#89b4fa\">sum</span> = (a, b) =&gt; {\n  <span style=\"color:#6c7086\">// adds two numbers</span>\n  <span style=\"color:#cba6f7\">return</span> a + b;\n};\n\n<span style=\"background:#313244\">sum(1, 2);</span>   <span style=\"color:#a6e3a1\">\"three\"</span></pre></div>"
+},
+{
+"id": "rtl-layout",
+"name": "html",
+"html": "<style>td{background:#ddd;padding:6px 12px}</style><div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;font-size:20px;font-family:DejaVu Sans\"><div dir=\"rtl\"><div style=\"float:left;width:80px;height:60px;background:#e74c3c\"></div><div style=\"float:right;width:80px;height:60px;background:#3498db\"></div><p style=\"margin:0 100px\">نص يلتف حول الصناديق العائمة</p><div style=\"clear:both;display:grid;grid-template-columns:100px 1fr 2fr;gap:8px;margin-top:10px\"><b style=\"background:#fff\">1</b><b style=\"background:#fff\">2</b><b style=\"background:#fff\">3</b></div><table style=\"margin-top:10px\"><tr><td>אחד</td><td>שתיים ארוך</td></tr></table><div style=\"width:200px;background:#ffe08a;margin-top:10px\">קצר</div><div style=\"display:flex;flex-direction:column;align-items:flex-start;margin-top:8px\"><span style=\"background:#2ecc71\">התחלה</span></div></div></div>"
+},
+{
+"id": "nested-3d",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;\"><div style=\"perspective:900px;width:100%;height:100%;display:flex;justify-content:center;align-items:center;gap:20px\"><div style=\"width:150px;height:200px;border-radius:16px;background:linear-gradient(160deg,#e74c3c,#8e44ad);transform:rotateY(45deg) translateZ(-60px);box-shadow:0 20px 30px rgba(0,0,0,.3);color:#fff;padding:16px;font-size:24px;font-weight:800\">One</div><div style=\"width:150px;height:200px;border-radius:16px;background:linear-gradient(160deg,#3498db,#2ecc71);transform:rotateY(0deg) translateZ(60px);box-shadow:0 20px 30px rgba(0,0,0,.3);color:#fff;padding:16px;font-size:24px;font-weight:800\">Two</div><div style=\"width:150px;height:200px;border-radius:16px;background:linear-gradient(160deg,#f1c40f,#e67e22);transform:rotateY(-45deg) translateZ(-60px);box-shadow:0 20px 30px rgba(0,0,0,.3);color:#fff;padding:16px;font-size:24px;font-weight:800\">Three</div></div></div>"
+},
+{
+"id": "columns-span",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:24px\"><div style=\"columns:2;column-gap:20px;font-size:16px\"><h3 style=\"margin:0 0 6px\">Head</h3><p style=\"margin:0 0 8px\">Some words that fill a column until there are enough of them to run on.</p><div style=\"break-inside:avoid;background:#fff;padding:10px\">A box that stays whole wherever it lands</div><p style=\"margin:8px 0\">And more words after the box to end with.</p></div></div>"
+},
+{
+"id": "backgrounds-fixed-size",
+"name": "html",
+"html": "<div class=\"page\" style=\"position:absolute;inset:0;background:#f4f1ea;font-family:Inter;color:#1c1a17;padding:20px;display:flex;flex-wrap:wrap;gap:20px\"><div style=\"width:301px;height:151px;background:repeating-linear-gradient(90deg,#222 0 1px,transparent 1px 20px),repeating-linear-gradient(#222 0 1px,transparent 1px 20px),#fff\"></div><div style=\"width:251px;height:151px;background-color:#e5e5f7;background-image:linear-gradient(45deg,#444cf7 25%,transparent 25%,transparent 75%,#444cf7 75%),linear-gradient(45deg,#444cf7 25%,transparent 25%,transparent 75%,#444cf7 75%);background-size:30px 30px;background-position:0 0,15px 15px\"></div><div style=\"width:301px;height:101px;background:radial-gradient(circle at 20px 20px,#e74c3c 10px,transparent 11px) 0 0/40px 40px,#fff\"></div><div style=\"width:200px;height:100px;background:linear-gradient(to right,rgba(255,255,255,0),#fff),url(a.png) center/cover;border-radius:20px\"></div></div>"
+}
+]

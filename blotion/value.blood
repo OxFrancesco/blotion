@@ -13,7 +13,7 @@ fn px_len(x: f64) -> Len { Len { px: x } }
 
 /// What percentages and `em`, `vw` and `vh` are measured against. `ch` is the width of a zero and `line` a line's height, 0 when nobody asked.
 @derive(Copy)
-struct Units { em: f64, rem: f64, vw: f64, vh: f64, ch: f64 = 0.0, line: f64 = 0.0 }
+struct Units { em: f64, rem: f64, vw: f64, vh: f64, ch: f64 = 0.0, line: f64 = 0.0, cw: f64 = 0.0, ch2: f64 = 0.0 }
 
 fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 fn is_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || is_digit(c) || c == '-' || c == '_' || c >= 0x80 }
@@ -60,6 +60,7 @@ fn css_unit(s: str) -> Option<(f64, str)> {
 /// How many pixels one of this unit is, or not a number when it isn't a length.
 fn unit_px(u: str, k: Units) -> f64 {
     if u == "px" || u == "" { 1.0 } else if u == "em" { k.em } else if u == "rem" { k.rem }
+    else if u.starts_with("cq") && k.cw > 0.0 { (if u == "cqh" || u == "cqb" { k.ch2 } else if u == "cqmin" { std.num.min(k.cw, k.ch2) } else if u == "cqmax" { std.num.max(k.cw, k.ch2) } else { k.cw }) / 100.0 }
     else if u == "vw" || u == "dvw" || u == "svw" || u == "lvw" || u == "cqw" || u == "cqi" || u == "vi" { k.vw / 100.0 }
     else if u == "vh" || u == "dvh" || u == "svh" || u == "lvh" || u == "cqh" || u == "cqb" || u == "vb" { k.vh / 100.0 }
     else if u == "vmin" || u == "cqmin" { std.num.min(k.vw, k.vh) / 100.0 } else if u == "vmax" || u == "cqmax" { std.num.max(k.vw, k.vh) / 100.0 }

@@ -100,6 +100,7 @@ pub fn Frame.html(mut f: Frame, mut w: Web, src: str) needs { Native, std.sys.Fs
 pub fn Frame.html_in(mut f: Frame, mut w: Web, src: str, to: Place) needs { Native, std.sys.Fs } fails { Refused } {
     w.tidy()
     let t = w.grow(f, src, to.w, to.h)
+    t = w.grow_again(move t, mut f, to.w, to.h)?
     t.lay_page(mut w, mut f, to.w, to.h)?
     t.paint(mut w, mut f, 0, to.x, to.y, Brush {})?
     w.done(mut t)
@@ -1263,7 +1264,7 @@ fn css_gradient(kind: str, args: str, w: f64, h: f64, k: Units, now: Px) -> Pic 
 }
 
 fn grade_at(t: f64, a: f64, z: f64, again: bool) -> f64 {
-    if z <= a { return if t < a { 0.0 } else { 1.0 } }
+    if z <= a { return if t < a { -1.0 } else { 1.0 } }
     let p = (t - a) / (z - a)
     if again { p - std.f64.floor(p) } else { p }
 }
@@ -1432,14 +1433,24 @@ fn Tree.paint_row(t: Tree, mut w: Web, mut f: Frame, i: u64, at: u64, x: f64, y:
         let mine = inside == i
         while n != i { o.opacity = o.opacity * t.nodes[n].style.opacity; if n == inside { mine = true }; n = t.nodes[n].up }
         if !mine { continue }
-        if vertical > 0 && t.nodes[q.node].style.upright < 2 { w.lay_upright(mut f, t.nodes[q.node].style, q.text, px + q.x, py + r.base + q.lift, o, shape)? } else { w.lay_word(mut f, t.nodes[q.node].style, q.text, px + q.x, py + r.base + q.lift, o, shape, q.back)? }
+        let (mx, my) = t.moved_inline(q.node, i)
+        if vertical > 0 && t.nodes[q.node].style.upright < 2 { w.lay_upright(mut f, t.nodes[q.node].style, q.text, px + q.x + mx, py + r.base + q.lift + my, o, shape)? } else { w.lay_word(mut f, t.nodes[q.node].style, q.text, px + q.x + mx, py + r.base + q.lift + my, o, shape, q.back)? }
     }
     if !shape { t.paint_lines(mut w, mut f, i, at, px, py, b, true)? }
 }
 
+/// How far `position: relative` on inline elements moves the words inside of them.
+fn Tree.moved_inline(t: Tree, n0: u64, i: u64) -> (f64, f64) {
+    let (x, y) = (0.0f64, 0.0f64)
+    let n = n0
+    while n != i && n != 0 { if t.nodes[n].style.stand == Stand.Relative && t.nodes[n].tag != "#text" { let (a, b) = t.nudge(n); x += a; y += b }; n = t.nodes[n].up }
+    (x, y)
+}
 /// The background, border and shadow of an inline element on one line.
-fn Tree.paint_mark(t: Tree, mut w: Web, mut f: Frame, c: u64, i: u64, at: u64, x: f64, y: f64, brush: Brush) needs { Native, std.sys.Fs } fails { Refused } {
+fn Tree.paint_mark(t: Tree, mut w: Web, mut f: Frame, c: u64, i: u64, at: u64, x9: f64, y9: f64, brush: Brush) needs { Native, std.sys.Fs } fails { Refused } {
     let b = brush
+    let (mx, my) = t.moved_inline(c, i)
+    let (x, y) = (x9 + mx, y9 + my)
     let s = t.nodes[c].style
     let bd = s.border
     if s.back.a <= 0.0 && s.back_image == "" && s.shadows.len() == 0 && bd[0] + bd[1] + bd[2] + bd[3] <= 0.0 || s.unseen { return }
