@@ -1,0 +1,233 @@
+namespace teaching
+
+// Solid sticks of chalk in 3D, and one stick drawing the next.
+
+/// A stick from `a` (its foot) to `b`.
+@derive(Copy)
+pub struct SpaceStick {
+    pub a: P3
+    pub b: P3
+    /// Its radius.
+    pub r: f32
+    /// 1 is lit from the front, less is in the dark.
+    pub light: f32 = 1.0
+    /// 0 is a clean new stick, 1 a worn stump with flat sides and a chewed end.
+    pub worn: f32 = 0.0
+    pub opacity: f32 = 1.0
+}
+
+/// Draws a stick on the frame. It hides what's behind it. The light comes from the upper left, in front.
+pub fn space_stick(mut f: blotion.Frame, cam: SpaceCam, k: SpaceStick) {
+    let w = f.w.to_f32()
+    let h = f.h.to_f32()
+    let pa = cam.at(k.a)
+    let pb = cam.at(k.b)
+    if pa.z < 0.05 || pb.z < 0.05 || k.opacity <= 0.0 { return }
+    let ra = k.r * cam.zoom / pa.z * 1.2 + 2.0
+    let rb = k.r * cam.zoom / pb.z * 1.2 + 2.0
+    let ax = pa.x / pa.z
+    let ay = pa.y / pa.z
+    let bx = pb.x / pb.z
+    let by = pb.y / pb.z
+    let x0 = std.f32.clamp(std.f32.min(ax - ra, bx - rb), 0.0, w).to_u64()
+    let y0 = std.f32.clamp(std.f32.min(ay - ra, by - rb), 0.0, h).to_u64()
+    let x1 = std.num.min(std.f32.clamp(std.f32.max(ax + ra, bx + rb) + 1.0, 0.0, w).to_u64(), f.w)
+    let y1 = std.num.min(std.f32.clamp(std.f32.max(ay + ra, by + rb) + 1.0, 0.0, h).to_u64(), f.h)
+    // Start on even pixels, so colour lines up.
+    x0 = x0 / 2 * 2
+    y0 = y0 / 2 * 2
+    if x1 <= x0 || y1 <= y0 { return }
+    let (eye, back) = space_eye(cam)
+    let axis = k.b.sub(k.a).unit()
+    let long = k.b.sub(k.a).len()
+    let side = axis.cross(if std.f32.abs(axis.z) < 0.9 { p3(0.0, 0.0, 1.0) } else { p3(1.0, 0.0, 0.0) }).unit()
+    let up = axis.cross(side)
+    let sun = p3(-0.5, -0.72, 0.62).unit()
+    let y = y0
+    let half = f.w / 2
+    let n = f.w * f.h
+    let cu: f32 = 126.6
+    let cv: f32 = 128.6
+    let tint: Vec<f32> = Vec.filled<f32>(half + 1, 0.0)
+    while y < y1 {
+        for t in mut tint { t = 0.0 }
+        for row in y..std.num.min(y + 2, f.h) {
+            for x in x0..x1 {
+                let sum: f32 = 0.0
+                let hit: f32 = 0.0
+                // Only edges need all four looks.
+                for q in 0..4u64 {
+                    // Two opposite corners agree: we're inside or outside, and that's enough.
+                    if q == 2 && hit != 1.0 { sum *= 2.0; hit *= 2.0; break }
+                    let ox: f32 = if q == 0 || q == 2 { 0.25 } else { 0.75 }
+                    let oy: f32 = if q == 0 || q == 3 { 0.25 } else { 0.75 }
+                    let d = space_ray(back, x.to_f32() + ox, row.to_f32() + oy)
+                    let l = stick_look(eye, d, k, axis, side, up, long, sun)
+                    if l >= 0.0 { sum += l; hit += 1.0 }
+                }
+                if hit > 0.0 {
+                    let i = row * f.w + x
+                    let c = hit * 0.25 * k.opacity
+                    let l = 16.0 + 219.0 * space_unit(sum / hit * k.light)
+                    let v = f.px[i].to_f32()
+                    f.px[i] = (v + (l - v) * c + 0.5).to_u8()
+                    tint[x / 2] = tint[x / 2] + c * 0.25
+                }
+            }
+        }
+        for x in x0 / 2..(x1 + 1) / 2 {
+            let c = tint[x]
+            if c <= 0.0 || x >= half { continue }
+            let iu = n + y / 2 * half + x
+            let iv = iu + n / 4
+            f.px[iu] = (f.px[iu].to_f32() + (cu - f.px[iu].to_f32()) * c + 0.5).to_u8()
+            f.px[iv] = (f.px[iv].to_f32() + (cv - f.px[iv].to_f32()) * c + 0.5).to_u8()
+        }
+        y += 2
+    }
+}
+
+/// Where the camera stands, and the matrix from pixels back to directions, as three columns.
+fn space_eye(c: SpaceCam) -> (P3, [P3; 3]) {
+    let a = p3(c.m[0], c.m[1], c.m[2])
+    let b = p3(c.m[4], c.m[5], c.m[6])
+    let d = p3(c.m[8], c.m[9], c.m[10])
+    let k = 1.0 / a.dot(b.cross(d))
+    let i = b.cross(d).times(k)
+    let j = d.cross(a).times(k)
+    let l = a.cross(b).times(k)
+    (i.times(-c.m[3]).add(j.times(-c.m[7])).add(l.times(-c.m[11])), [i, j, l])
+}
+
+@inline
+fn space_ray(m: [P3; 3], x: f32, y: f32) -> P3 { m[0].times(x).add(m[1].times(y)).add(m[2]).unit() }
+
+/// The light where a ray meets the stick, or -1.
+fn stick_look(eye: P3, d: P3, k: SpaceStick, axis: P3, side: P3, up: P3, long: f32, sun: P3) -> f32 {
+    let o = eye.sub(k.a)
+    let da = d.dot(axis)
+    let oa = o.dot(axis)
+    let dp = d.sub(axis.times(da))
+    let op = o.sub(axis.times(oa))
+    let a = dp.dot(dp)
+    let b = op.dot(dp)
+    let c = op.dot(op) - k.r * k.r
+    let q = b * b - a * c
+    if q < 0.0 { return -1.0 }
+    let t = if a > 0.0000001 { (-b - std.f32.sqrt(q)) / a } else { -1.0 }
+    let h = oa + t * da
+    if t > 0.0 && h >= 0.0 && h <= long {
+        let p = op.add(dp.times(t)).times(1.0 / k.r)
+        let u = p.dot(side)
+        let v = p.dot(up)
+        let turn = space_angle(v, u)
+        let normal = p
+        if k.worn > 0.0 {
+            // A stump has seven flat sides, not quite even.
+            let flat = std.f32.floor(turn * 1.1140846 + 0.5) / 1.1140846
+            let (s, c2) = space_sin_cos(flat)
+            normal = p.toward(side.times(c2).add(up.times(s)), 0.75 * k.worn).unit()
+            let chew = 0.35 * k.r * hole_noise(turn * 1.9 + 20.0, 3.0, 64, 64, 5) * k.worn
+            if h < chew || h > long - chew { return -1.0 }
+        }
+        let l = stick_light(normal, sun)
+        // Fine pores, and long faint scratches.
+        let pores = hole_noise(turn * 24.0 + 200.0, h / k.r * 24.0 + 7.0, 512, 512, 6)
+        let scratch = hole_noise(turn * 9.0 + 100.0, h / k.r * 0.8 + 3.0, 256, 256, 7)
+        let edge = space_step(0.0, 0.12 * k.r, std.f32.min(h, long - h))
+        return l * (0.93 + 0.07 * pores - (0.03 + 0.2 * k.worn) * scratch) * (0.94 + 0.06 * edge)
+    }
+    // The flat ends.
+    let near = if da < 0.0 { long } else { 0.0 }
+    if std.f32.abs(da) < 0.00001 { return -1.0 }
+    let e = (near - oa) / da
+    let p = op.add(dp.times(e))
+    let far = p.dot(p)
+    if e > 0.0 && far <= k.r * k.r {
+        let normal = if da < 0.0 { axis } else { axis.times(-1.0) }
+        let pores = hole_noise(p.dot(side) / k.r * 6.0 + 40.0, p.dot(up) / k.r * 6.0 + 40.0, 512, 512, 8)
+        let rim = space_step(0.75, 1.0, std.f32.sqrt(far) / k.r)
+        return (stick_light(normal, sun) + 0.05) * (0.92 + 0.08 * pores) * (1.0 - 0.06 * rim)
+    }
+    -1.0
+}
+
+@inline
+fn stick_light(n: P3, sun: P3) -> f32 {
+    let d = n.dot(sun)
+    let wrap = space_unit((d + 0.35) / 1.35)
+    0.34 + 0.6 * wrap + 0.05 * space_unit(n.z)
+}
+
+/// A stick drawn with a stick: an outline, and strokes across it one way and back.
+/// It lies from `a` to `b` in a plane of x and z, so it faces the camera.
+@derive(Copy)
+pub struct SpaceSketch { pub a: P3, pub b: P3, pub r: f32, pub hatch: u64 = 0 }
+
+/// One point of the drawing, by how much is drawn, 0 to 1. The outline takes the first half when there's hatching.
+pub fn SpaceSketch.at(k: SpaceSketch, p: f32) -> P3 {
+    let d = k.b.sub(k.a).unit()
+    let u = p3(-d.z, 0.0, d.x)
+    let long = k.b.sub(k.a).len()
+    let split: f32 = if k.hatch > 0 { 0.45 } else { 1.0 }
+    if p <= split {
+        // Round the foot, along the top, round the head and back.
+        let turn = 3.1415927 * 0.5 * k.r
+        let whole = 2.0 * long + 4.0 * turn
+        let q = p / split * whole
+        if q < 2.0 * turn { return k.end(d, u, 0.0, 3.1415927 - q / turn * 1.5707963, -1.0) }
+        if q < 2.0 * turn + long { return k.a.add(d.times(q - 2.0 * turn)).add(u.times(k.r)) }
+        if q < 4.0 * turn + long { return k.end(d, u, long, (q - 2.0 * turn - long) / turn * 1.5707963, 1.0) }
+        return k.a.add(d.times(std.f32.max(long - (q - 4.0 * turn - long), 0.0))).add(u.times(-k.r))
+    }
+    let q = (p - split) / (1.0 - split) * 2.0
+    let back = q > 1.0
+    let along = if back { 2.0 - q } else { q }
+    let zig = along * k.hatch.to_f32()
+    let part = zig - std.f32.floor(zig)
+    let v = 1.0 - std.f32.abs(part * 2.0 - 1.0) * 2.0
+    // Strokes across a round thing bend.
+    let lean = (if back { -1.0 } else { 1.0 }) * (v * 0.35 + 0.5 * (1.0 - v * v)) * k.r
+    k.a.add(d.times(std.f32.clamp(along * long + lean, 0.0, long))).add(u.times(v * k.r * 0.92))
+}
+
+/// The ends are narrow ovals, because we look at them from the side.
+fn SpaceSketch.end(k: SpaceSketch, d: P3, u: P3, at: f32, angle: f32, way: f32) -> P3 {
+    let (s, c) = space_sin_cos(angle)
+    k.a.add(d.times(at + way * 0.32 * k.r * std.f32.abs(s))).add(u.times(k.r * c))
+}
+
+/// The drawing so far. `from` leaves out its beginning.
+pub fn SpaceSketch.art(k: SpaceSketch, drawn: f32) -> SpaceArt {
+    let o = SpaceArt.new()
+    o.pen(k.r * 0.2, 1.6)
+    if drawn <= 0.0 { return o }
+    let n: u64 = 60 + k.hatch * 24
+    o.begin(k.at(0.0))
+    for i in 1..=n {
+        let p = i.to_f32() / n.to_f32()
+        if p >= drawn { o.to(k.at(drawn)); break }
+        o.to(k.at(p))
+    }
+    o.runs[0].at = 0.0
+    o
+}
+
+/// Between two places: the middle goes straight, the stick turns.
+pub fn SpaceStick.toward(p: SpaceStick, q: SpaceStick, k: f32) -> SpaceStick {
+    let dp = p.b.sub(p.a)
+    let dq = q.b.sub(q.a)
+    let long = space_mix(dp.len(), dq.len(), k) * 0.5
+    let mid = p.a.add(p.b).times(0.5).toward(q.a.add(q.b).times(0.5), k)
+    // Turn at an even speed from one direction to the other.
+    let u = dp.unit()
+    let v = dq.unit()
+    let c = std.f32.clamp(u.dot(v), -0.9999, 0.9999)
+    let angle = std.f32.acos(c)
+    let s = std.f32.sin(angle)
+    let d = if s < 0.001 { v } else { u.times(std.f32.sin((1.0 - k) * angle) / s).add(v.times(std.f32.sin(k * angle) / s)) }
+    SpaceStick { a: mid.sub(d.times(long)), b: mid.add(d.times(long)), r: space_mix(p.r, q.r, k), light: space_mix(p.light, q.light, k), worn: q.worn, opacity: space_mix(p.opacity, q.opacity, k) }
+}
+
+/// A stick `long` metres that writes at `tip` and leans away along `lean`.
+pub fn space_held(tip: P3, lean: P3, long: f32, r: f32) -> SpaceStick { SpaceStick { a: tip, b: tip.add(lean.unit().times(long)), r } }
