@@ -74,7 +74,8 @@ pub fn Sheet.halftone(mut s: Sheet, o: Halftone) {
         let ax = std.f32.abs(gx - cx) * gap
         let ay = std.f32.abs(gy - cy) * gap
         let hit = if o.shape == "circle" { dot_edge(r - std.f32.hypot(ax, ay)) } else { side_edge(r - (if o.shape == "square" { std.f32.max(ax, ay) } else { ay })) }
-        if r <= 0.0 { return Px {} }
+        // Lines thinner than two pixels are left out.
+        if r <= 0.0 || o.shape == "line" && r < 1.0 { return Px {} }
         (if o.colorMode == "source" { c } else { ink }).scale(hit)
     } }
 }
@@ -371,14 +372,15 @@ pub fn Sheet.emboss(mut s: Sheet, o: Emboss) {
         if p.a <= 0.0 { return Px {} }
         let dx = px - mx
         let up = my - py
-        let x = dx * c - up * n + off
-        let y = up * c + dx * n
+        // Unlike the other patterns, this one turns with the clock. The light stays where it is.
+        let x = dx * c + up * n + off
+        let y = up * c - dx * n
         let high = dash_height(x, y, size, r)
         // The slope, measured a pixel and a half each way, turned back to how the picture lies.
         let gu = dash_height(x + 1.59, y, size, r) - dash_height(x - 1.59, y, size, r)
         let gv = dash_height(x, y + 1.59, size, r) - dash_height(x, y - 1.59, size, r)
-        let gx = (gu * c + gv * n) * 0.78 * depth
-        let gy = (gv * c - gu * n) * 0.78 * depth
+        let gx = (gu * c - gv * n) * 0.78 * depth
+        let gy = (gv * c + gu * n) * 0.78 * depth
         let lit = (0.8113 - gx * lx - gy * ly) / std.f32.sqrt(1.0 + gx * gx + gy * gy)
         let d = ((lit - 0.8113) * 1.2147 + depth * (high * 0.0784 - 0.0863)) * k
         p.whole().each { v => sat(v + d) }.times_alpha()
@@ -412,12 +414,13 @@ pub fn Sheet.flannel(mut s: Sheet, o: Flannel) {
         if p.a <= 0.0 { return Px {} }
         let (wx, tx) = plaid(fract(x / size), soft)
         let (wy, ty) = plaid(fract((h - y) / size), soft)
-        let cover = sat(std.f32.max(wx, tx * 0.72) + std.f32.max(wy, ty * 0.72)) * stripe.a
-        let dark = 1.0 - 0.28 * sat(wx * wy + tx * ty)
+        let cover = std.f32.max(std.f32.max(wx, wy), std.f32.max(tx, ty) * 0.72)
+        // Where two stripes of a kind cross, a darker stripe lies on top.
+        let cross = std.f32.max(wx * wy, tx * ty)
         let q = p.whole()
         let thread: f32 = if wrap(std.f32.floor(x) + std.f32.floor(h - y), 2.0) < 1.0 { 0.61 } else { 0.55 }
-        let l = (q.light() * 0.6 + thread) * dark
-        let c = base.mix(stripe, cover)
+        let l = q.light() * 0.6 + thread
+        let c = base.mix(stripe, cover * stripe.a).mix(stripe.scale(0.72), cross * stripe.a)
         q.mix(Px { r: sat(c.r * l), g: sat(c.g * l), b: sat(c.b * l), a: q.a }, k).times_alpha()
     } }
 }

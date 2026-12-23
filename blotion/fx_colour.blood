@@ -19,11 +19,11 @@ fn Px.capped(p: Px) -> Px { Px { r: sat(p.r), g: sat(p.g), b: sat(p.b), a: p.a }
 fn to_light(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
 fn from_light(x: f32) -> f32 { if x <= 0.0 { 0.0 } else if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 } }
 
-/// Numbers from 0 to 1 that look random and stay the same for the same place and seed.
+/// Numbers from 0 to 1 that look random and stay the same for the same place and seed. y goes up.
 /// From "Hash without Sine" by Dave Hoskins, https://www.shadertoy.com/view/4djSRW, MIT licence.
-fn hash12(x: f32, y: f32) -> f32 {
-    let a = fract(x * 0.1031)
-    let b = fract(y * 0.1031)
+fn hash12(x: f32, y: f32, seed: f32) -> f32 {
+    let a = fract(x * 0.1031 + seed * 0.0973)
+    let b = fract(y * 0.1031 + seed * 0.0973)
     let d = a * (b + 33.33) + b * (a + 33.33) + a * (a + 33.33)
     fract((a + d + b + d) * (a + d))
 }
@@ -379,8 +379,9 @@ pub fn Sheet.white_noise(mut s: Sheet, o: WhiteNoise) {
     if s.noted("white-noise", "${o.amount} ${o.seed}") { return }
     let k = o.amount.to_f32()
     let h = s.h.to_f32()
-    let (ox, oy) = seed_offset(o.seed + 1.0)
-    s.shade { _, x, y, p => { let n = hash12(x + ox, h - y + oy) * p.a; p.mix(Px { r: n, g: n, b: n, a: p.a }, k) } }
+    // Remotion's own static is another one, so this doesn't match it pixel for pixel.
+    let seed = (o.seed + 0.37).to_f32()
+    s.shade { _, x, y, p => { let n = hash12(x, h - y, seed) * p.a; p.mix(Px { r: n, g: n, b: n, a: p.a }, k) } }
 }
 
 /// `noise`: grain added to the picture. With `premultiply` it's weaker where the picture is dark.
@@ -389,19 +390,12 @@ pub fn Sheet.noise(mut s: Sheet, o: Noise) {
     if s.noted("noise", "${o.amount} ${o.seed} ${o.premultiply}") { return }
     let k = o.amount.to_f32()
     let h = s.h.to_f32()
-    let (ox, oy) = seed_offset(o.seed)
+    let seed = o.seed.to_f32()
     s.shade { _, x, y, p => {
         if p.a <= 0.0 { return Px {} }
-        let n = (hash12(x + ox, h - y + oy) - 0.5) * k
+        let n = (hash12(x, h - y, seed) - 0.5) * k
         p.whole().each { v => sat(v + (if o.premultiply { n * v } else { n })) }.times_alpha()
     } }
-}
-
-/// Where in the noise a seed looks. Seed 0 is the start.
-fn seed_offset(seed: f64) -> (f32, f32) {
-    let a = seed * 0.754877666
-    let b = seed * 0.569840296
-    (((a - std.f64.floor(a)) * 4096.0).to_f32(), ((b - std.f64.floor(b)) * 4096.0).to_f32())
 }
 
 /// `colorKey`: takes a colour out, for a green screen.
