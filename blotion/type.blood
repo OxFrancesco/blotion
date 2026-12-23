@@ -5,7 +5,14 @@ pub struct Setter { faces: Vec<i64> }
 
 /// `slot` is a font opened with `Setter.font`. `weight` picks from fonts that hold a range of weights.
 @derive(Copy)
-pub struct Font { pub slot: u64 = 0, pub size: f64, pub tracking: f64 = 0.0, pub weight: f64 = 0.0 }
+pub struct Font { pub slot: u64 = 0, pub size: f64, pub tracking: f64 = 0.0, pub weight: f64 = 0.0
+    /// The size a font with an optical axis is tuned for. 0 takes `size`.
+    pub optical: f64 = 0.0
+    /// Leans upright letters over, for fonts without an italic. Browsers use 0.25.
+    pub slant: f64 = 0.0
+    /// Thickens letters, for fonts without a bold.
+    pub bold: bool = false
+}
 
 pub fn Setter.new() -> Setter { Setter { faces: [] } }
 
@@ -18,11 +25,15 @@ pub fn Setter.font(mut t: Setter, path: str) -> u64 needs { Native } fails { Ref
     t.faces.len() - 1
 }
 
+/// Tells a font how the next calls want it.
+fn Setter.dress(t: Setter, f: Font) needs { Native } { if f.slot < t.faces.len() { let _ = Native.dress(t.faces[f.slot], f.optical, f.slant, if f.bold { 1.0 } else { 0.0 }) } }
+
 /// A shaped line: each glyph's number, place and first byte in the text, and the whole width.
 pub struct Line { glyphs: Vec<f64>, count: u64, pub width: f64 }
 
 pub fn Setter.shape(t: Setter, s: str, f: Font) -> Line needs { Native } fails { Refused } {
     if f.slot >= t.faces.len() { fail Refused { why: "there is no font in slot ${f.slot}" } }
+    t.dress(f)
     let b = std.bytes.of_str(s)
     let cap = b.len() * 8 + 9
     let g: Vec<f64> = Vec.filled<f64>(cap, 0.0f64)
@@ -39,16 +50,18 @@ pub fn Setter.width(t: Setter, s: str, f: Font) -> f64 needs { Native } fails { 
 pub struct Reach { pub up: f64, pub down: f64, pub line: f64 }
 
 pub fn Setter.reach(t: Setter, f: Font) -> Reach needs { Native } {
+    t.dress(f)
     let o: [f64; 3] = [0.0, 0.0, 0.0]
     if f.slot < t.faces.len() { let _ = Native.font_box(t.faces[f.slot], f.size, f.weight, mut o) }
     Reach { up: o[0], down: o[1], line: o[2] }
 }
 
-/// Where a font wants its underline: how far below the baseline, and how thick.
-fn Setter.rule(t: Setter, f: Font) -> (f64, f64) needs { Native } {
-    let o: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+/// Where a font wants its underline: how far below the baseline, and how thick. Then the height of an x.
+fn Setter.rule(t: Setter, f: Font) -> (f64, f64, f64) needs { Native } {
+    t.dress(f)
+    let o: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     if f.slot < t.faces.len() { let _ = Native.font_box(t.faces[f.slot], f.size, f.weight, mut o) }
-    (o[3], o[4])
+    (o[3], o[4], o[5])
 }
 
 /// The size that makes `s` exactly `width` wide. `fitText`.
@@ -156,9 +169,14 @@ pub fn Setter.letters(t: Setter, s: str, f: Font, height: f64) -> Path needs { N
 pub fn Setter.emoji(t: Setter, s: str, slot: u64) -> Pic needs { Native } fails { Refused } {
     let l = t.shape(s, Font { slot, size: 100.0 })?
     if l.count == 0 { fail Refused { why: "there is no emoji in $s" } }
+    t.color_glyph(l.glyphs[0].to_u32(), slot)?.0
+}
+
+/// A colour glyph, with its left and top from the pen and the size it's drawn for.
+fn Setter.color_glyph(t: Setter, glyph: u32, slot: u64) -> (Pic, f64, f64, f64) needs { Native } fails { Refused } {
     let b: Vec<u8> = Vec.filled<u8>(1048576, 0u8)
     let d: [i32; 5] = [0, 0, 0, 0, 0]
-    let n = Native.emoji(t.faces[slot], l.glyphs[0].to_u32(), mut b.items.slice_mut(0, 1048576), mut d)
+    let n = Native.emoji(t.faces[slot], glyph, mut b.items.slice_mut(0, 1048576), mut d)
     if n < 0 { fail refused() }
-    Pic.of_rgba(d[0].to_u64(), d[1].to_u64(), b.view_of()[0..n.to_u64()])
+    (Pic.of_rgba(d[0].to_u64(), d[1].to_u64(), b.view_of()[0..n.to_u64()]), d[2].to_f64(), d[3].to_f64(), d[4].to_f64())
 }

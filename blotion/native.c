@@ -29,6 +29,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_OUTLINE_H
+#include FT_TRUETYPE_TABLES_H
 #include FT_MULTIPLE_MASTERS_H
 #include <hb-ft.h>
 #include <hb.h>
@@ -579,7 +580,7 @@ void blot_audio_take(int64_t h, float *out, size_t n) {
 // ---------------------------------------------------------------- type
 
 static FT_Library ft;
-typedef struct { FT_Face face; hb_font_t *hb; double size, weight; } Face;
+typedef struct { FT_Face face; hb_font_t *hb; double size, weight, optical, slant, bold; double set; } Face;
 
 int64_t blot_font_open(const uint8_t *path, size_t n) {
   if (!ft && FT_Init_FreeType(&ft)) FAIL("FreeType would not start");
@@ -588,13 +589,15 @@ int64_t blot_font_open(const uint8_t *path, size_t n) {
   if (FT_New_Face(ft, p, 0, &f->face)) FAIL("cannot open font %.300s", p);
   free(p);
   f->hb = hb_ft_font_create_referenced(f->face);
-  hb_ft_font_set_load_flags(f->hb, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP);
+  hb_ft_font_set_load_flags(f->hb, FT_IS_SCALABLE(f->face) ? FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP : FT_LOAD_COLOR);
   return H(f);
 }
 
 // Size in pixels, and a weight for fonts that hold a range of them.
 static void face_set(Face *f, double size, double weight) {
-  if (f->size == size && f->weight == weight) return;
+  double optical = f->optical > 0 ? f->optical : size;
+  if (f->size == size && f->weight == weight && f->set == optical) return;
+  if (!FT_IS_SCALABLE(f->face) && FT_HAS_FIXED_SIZES(f->face)) FT_Select_Size(f->face, f->face->num_fixed_sizes - 1);
   if (FT_IS_SCALABLE(f->face)) FT_Set_Char_Size(f->face, 0, (FT_F26Dot6)lround(size * 64), 72, 72);
   FT_MM_Var *mm = NULL;
   if (weight > 0 && FT_HAS_MULTIPLE_MASTERS(f->face) && !FT_Get_MM_Var(f->face, &mm)) {
@@ -602,7 +605,7 @@ static void face_set(Face *f, double size, double weight) {
     for (FT_UInt i = 0; i < mm->num_axis && i < 16; i++) {
       FT_Var_Axis *x = &mm->axis[i];
       at[i] = x->def;
-      double v = x->tag == FT_MAKE_TAG('w', 'g', 'h', 't') ? weight : x->tag == FT_MAKE_TAG('o', 'p', 's', 'z') ? size : x->def / 65536.0;
+      double v = x->tag == FT_MAKE_TAG('w', 'g', 'h', 't') ? weight : x->tag == FT_MAKE_TAG('o', 'p', 's', 'z') ? optical : x->def / 65536.0;
       FT_Fixed w = (FT_Fixed)(v * 65536);
       at[i] = w < x->minimum ? x->minimum : w > x->maximum ? x->maximum : w;
     }
@@ -610,7 +613,23 @@ static void face_set(Face *f, double size, double weight) {
     FT_Done_MM_Var(ft, mm);
   }
   hb_ft_font_changed(f->hb);
-  f->size = size; f->weight = weight;
+  f->size = size; f->weight = weight; f->set = optical;
+}
+
+// How much a font that only holds pictures at one size has to grow. 1 for the others.
+static double face_scale(Face *f, double size) { return FT_IS_SCALABLE(f->face) || !f->face->size->metrics.y_ppem ? 1 : size / f->face->size->metrics.y_ppem; }
+
+// What the next calls draw with: the optical size (0 for the real one), a lean for fonts without an italic, and extra weight for fonts without a bold.
+int32_t blot_dress(int64_t h, double optical, double slant, double bold) {
+  Face *f = P(h);
+  f->optical = optical; f->slant = slant; f->bold = bold;
+  return 0;
+}
+static void face_dress(Face *f, double size) {
+  FT_Outline *o = &f->face->glyph->outline;
+  // As thick as browsers make it: a 24th of a small size, a 32nd of a large one.
+  if (f->bold > 0) { double k = size <= 9 ? 1.0 / 24 : size >= 36 ? 1.0 / 32 : 1.0 / 24 + (size - 9) / 27 * (1.0 / 32 - 1.0 / 24), g = size * k * 64; FT_Outline_Embolden(o, lround(g)); FT_Outline_Translate(o, -lround(g / 2), -lround(g / 2)); }
+  if (f->slant > 0) { FT_Matrix m = {65536, (FT_Fixed)(f->slant * 65536), 0, 65536}; FT_Outline_Transform(o, &m); }
 }
 
 // Ascent and descent in pixels.
@@ -621,6 +640,7 @@ int32_t blot_font_box(int64_t h, double size, double weight, double *out, size_t
   if (n >= 5) { double u = f->face->units_per_EM ? size / f->face->units_per_EM : 0; out[3] = -f->face->underline_position * u; out[4] = f->face->underline_thickness * u; }
   double k = f->face->units_per_EM ? size / f->face->units_per_EM : 0;
   out[0] = f->face->ascender * k; out[1] = -f->face->descender * k; out[2] = f->face->height * k;
+  if (n >= 6) { TT_OS2 *t = FT_Get_Sfnt_Table(f->face, FT_SFNT_OS2); out[5] = t && t->version >= 2 && t->sxHeight > 0 ? t->sxHeight * k : size / 2; }
   return 0;
 }
 
@@ -641,13 +661,13 @@ int64_t blot_shape(int64_t h, double size, double weight, double tracking, const
   hb_glyph_info_t *g = hb_buffer_get_glyph_infos(b, &k);
   hb_glyph_position_t *p = hb_buffer_get_glyph_positions(b, &k);
   if (cap < (size_t)k * 4 + 1) { hb_buffer_destroy(b); FAIL("the line is too long"); }
-  double x = 0;
+  double x = 0, z = face_scale(f, size) / 64;
   for (unsigned i = 0; i < k; i++) {
     out[i * 4] = g[i].codepoint;
-    out[i * 4 + 1] = x + p[i].x_offset / 64.0;
-    out[i * 4 + 2] = -p[i].y_offset / 64.0;
+    out[i * 4 + 1] = x + p[i].x_offset * z;
+    out[i * 4 + 2] = -p[i].y_offset * z;
     out[i * 4 + 3] = g[i].cluster;
-    x += p[i].x_advance / 64.0;
+    x += p[i].x_advance * z;
     if (i + 1 == k || g[i + 1].cluster != g[i].cluster) x += tracking;
   }
   out[cap - 1] = x;
@@ -662,6 +682,7 @@ int32_t blot_glyph(int64_t h, double size, double weight, uint32_t glyph, double
   if ((size_t)w * hh > n || FT_Load_Glyph(f->face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)) return -1;
   if (f->face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) return -1;
   FT_Outline *o = &f->face->glyph->outline;
+  face_dress(f, size);
   double fx = floor(x), fy = floor(y);
   FT_Outline_Translate(o, lround((x - fx) * 64), -lround((y - fy) * 64));
   if (FT_Render_Glyph(f->face->glyph, FT_RENDER_MODE_NORMAL)) return -1;
@@ -699,6 +720,7 @@ int64_t blot_outline(int64_t h, double size, double weight, uint32_t glyph, doub
   Face *f = P(h);
   face_set(f, size, weight);
   if (FT_Load_Glyph(f->face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) || f->face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) return 0;
+  face_dress(f, size);
   FT_Outline_Funcs fn = {pen_m, pen_l, pen_q, pen_c, 0, 0};
   Pen p = {out, 0, cap, x, y, 0};
   FT_Outline_Decompose(&f->face->glyph->outline, &fn, &p);

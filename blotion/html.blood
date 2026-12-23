@@ -35,6 +35,8 @@ fn sheet_for(tag: str) -> str {
     else if tag == "u" { "text-decoration:underline" }
     else if tag == "s" || tag == "del" { "text-decoration:line-through" }
     else if tag == "small" { "font-size:.833em" }
+    else if tag == "sup" { "font-size:.833em;vertical-align:super" }
+    else if tag == "sub" { "font-size:.833em;vertical-align:sub" }
     else if tag == "pre" { "display:block;white-space:pre;margin:1em 0" }
     else if tag == "center" { "display:block;text-align:center" }
     else { "" }

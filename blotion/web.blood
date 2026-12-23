@@ -607,7 +607,7 @@ fn css_gradient(kind: str, args: str, w: f64, h: f64, k: Scale, current: u32) ->
         let (s, c) = std.f64.sin_cos(deg * PI / 180.0)
         let l = std.f64.abs(w * s) + std.f64.abs(h * c)
         let (stops, a, z) = settle(marks, l)
-        return gradient(pw, ph, stops.view_of()) { x, y => along(((x * kx - w / 2.0) * s - (y * ky - h / 2.0) * c) / l + 0.5, a, z, again) }
+        return gradient(pw, ph, stops.view_of()) { x, y => grade_at(((x * kx - w / 2.0) * s - (y * ky - h / 2.0) * c) / l + 0.5, a, z, again) }
     }
     let spot = [Len { part: 0.5 }, Len { part: 0.5 }]
     let shape = head.clone()
@@ -618,7 +618,7 @@ fn css_gradient(kind: str, args: str, w: f64, h: f64, k: Scale, current: u32) ->
     if kind.ends_with("conic-gradient") {
         let from = css_angle(shape.replace("from", "").trim().clone())
         let (stops, a, z) = settle(marks, 1.0)
-        return gradient(pw, ph, stops.view_of()) { x, y => along(part_of_turn(x * kx - x0, y * ky - y0, from), a, z, again) }
+        return gradient(pw, ph, stops.view_of()) { x, y => grade_at(part_of_turn(x * kx - x0, y * ky - y0, from), a, z, again) }
     }
     // How far out the last colour falls.
     let near_x = std.num.min(std.f64.abs(x0), std.f64.abs(w - x0))
@@ -641,10 +641,10 @@ fn css_gradient(kind: str, args: str, w: f64, h: f64, k: Scale, current: u32) ->
     rx = std.num.max(rx, 0.01)
     ry = std.num.max(ry, 0.01)
     let (stops, a, z) = settle(marks, rx)
-    gradient(pw, ph, stops.view_of()) { x, y => along(std.f64.hypot((x * kx - x0) / rx, (y * ky - y0) / ry), a, z, again) }
+    gradient(pw, ph, stops.view_of()) { x, y => grade_at(std.f64.hypot((x * kx - x0) / rx, (y * ky - y0) / ry), a, z, again) }
 }
 
-fn along(t: f64, a: f64, z: f64, again: bool) -> f64 {
+fn grade_at(t: f64, a: f64, z: f64, again: bool) -> f64 {
     if z <= a { return if t < a { 0.0 } else { 1.0 } }
     let p = (t - a) / (z - a)
     if again { p - std.f64.floor(p) } else { p }
@@ -826,7 +826,7 @@ fn Web.lay_word(mut w: Web, mut f: Frame, s: Style, text: str, x: f64, y: f64, w
     let q = s.text_shadows.len()
     if text != "" && !white { while q > 0 { q -= 1; let d = s.text_shadows[q].clone(); w.lay_glyphs(mut f, s, text, x + d.x, y + d.y, d.blur / 2.0, 0.0, d.color, b)? } }
     if s.under || s.over {
-        let (at, thick) = w.type.rule(w.pick(s, 32))
+        let (at, thick, _) = w.type.rule(w.pick(s, 32))
         thick = std.num.max(1.0, std.f64.floor(thick + 0.5))
         let r = w.type.reach(w.pick(s, 32))
         let none: [(f64, f64); 4] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
@@ -839,7 +839,7 @@ fn Web.lay_word(mut w: Web, mut f: Frame, s: Style, text: str, x: f64, y: f64, w
         if s.stroke > 0.0 && !s.stroke_first && !white { w.lay_glyphs(mut f, s, text, x, y, 0.0, s.stroke, s.stroke_color, b)? }
     }
     if s.strike {
-        let (_, thick) = w.type.rule(w.pick(s, 32))
+        let (_, thick, _) = w.type.rule(w.pick(s, 32))
         thick = std.num.max(1.0, std.f64.floor(thick + 0.5))
         let r = w.type.reach(w.pick(s, 32))
         w.lay_box(mut f, Place { x, y: std.f64.floor(y - r.up / 3.0 - thick / 2.0 + 0.5), w: wide, h: thick }, [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)], c, b)
@@ -890,18 +890,20 @@ fn Web.lay_glyphs(mut w: Web, mut f: Frame, s: Style, text: str, x0: f64, y: f64
 }
 fn Web.is_color(w: Web, slot: u64) -> bool { for f in w.fonts { if f.slot == slot { return f.color } }; false }
 
-/// A colour emoji in the line. Returns how wide it is.
+/// Colour emoji in the line. Returns how wide they are.
 fn Web.lay_emoji(mut w: Web, mut f: Frame, text: str, fo: Font, x: f64, y: f64, b: Brush) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
-    let k = "emoji ${fo.slot} $text"
-    if w.pics.get_view(k) is .None { let p = w.type.emoji(text, fo.slot)?; w.pics.insert(k.clone(), p) }
-    let wide = w.type.width(text, fo)?
-    if w.pics.get_view(k) is .Some(p) {
-        let h = wide * p.h.to_f64() / p.w.to_f64()
-        let r = w.type.reach(fo)
-        let (to, look) = b.lay(Place { x, y: y - r.up + (r.up + r.down - h) / 2.0, w: wide, h }, 1.0)
-        f.picture(p, to, look)
+    let l = w.type.shape(text, fo)?
+    for i in 0..l.count {
+        let k = "emoji ${fo.slot} ${l.glyphs[i * 4]}"
+        if w.pics.get_view(k) is .None { let (p, left, top, size) = w.type.color_glyph(l.glyphs[i * 4].to_u32(), fo.slot)?; w.pics.insert(k.clone(), p); w.spots.insert(k.clone(), (left, top, size)) }
+        let s = w.spots.lookup(k) ?? (0.0, 0.0, 1.0)
+        let z = fo.size / s.2
+        if w.pics.get_view(k) is .Some(p) {
+            let (to, look) = b.lay(Place { x: x + l.glyphs[i * 4 + 1] + s.0 * z, y: y + l.glyphs[i * 4 + 2] - s.1 * z, w: p.w.to_f64() * z, h: p.h.to_f64() * z }, 1.0)
+            f.picture(p, to, look)
+        }
     }
-    wide
+    l.width
 }
 
 /// Where a picture goes in its box, by `object-fit` and `object-position`.
@@ -935,14 +937,7 @@ fn Tree.paint_media(t: Tree, mut w: Web, mut f: Frame, i: u64, x: f64, y: f64, b
     if !b.is_flat() && !odd { look.radius = r }
     let g = if odd { f.open() } else { Frame.new(2, 2) }
     if n.tag == "svg" {
-        let z = b.zoom()
-        let pw = std.num.max(4, (to.w * z + 0.5).to_u64())
-        let ph = std.num.max(4, (to.h * z + 0.5).to_u64())
-        let doc = n.text.replace("currentColor", css_hex(s.color)).replace("className=", "class=")
-        if !doc.contains("xmlns=") { doc = doc.replace("<svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"") }
-        let key = std.hash.wymix(std.hash.wyhash(std.bytes.of_str(doc).view_of(), 9), key_of(6, [pw.to_f64(), ph.to_f64()]))
-        if w.paints.get_view(key) is .None { let p = Pic.svg(doc, pw, ph)?; w.paints.insert(key, move p) }
-        if w.paints.get_view(key) is .Some(p) { if odd { g.picture(p, at, look) } else { f.picture(p, at, look) } }
+        if odd { w.lay_svg(mut g, n.text, to, Brush { m: b.m }, s)? } else { w.lay_svg(mut f, n.text, to, part, s)? }
     } else if n.tag == "img" || n.tag == "Img" {
         if w.pics.get_view(n.attr("src")) is .Some(p) { if odd { g.picture(p, at, look) } else { f.picture(p, at, look) } }
     } else {

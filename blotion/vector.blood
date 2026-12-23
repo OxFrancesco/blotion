@@ -1,0 +1,574 @@
+namespace blotion
+
+// SVG drawn straight onto the frame: shapes, dashes, gradients, masks, clips, blurs, text and pictures.
+
+struct Tag { tag: str, attrs: Vec<(str, str)>, kids: Vec<u64>, text: str }
+struct Drawing { marks: Vec<Tag>, rules: Vec<(str, str)> }
+
+fn Tag.get(m: Tag, name: str) -> str { for a in m.attrs { if a.0 == name { return a.1.clone() } }; "" }
+fn Tag.num(m: Tag, name: str, whole: f64, other: f64) -> f64 { let v = m.get(name); if v == "" { return other }; if css_unit(v) is .Some(u) { if u.1 == "%" { u.0 / 100.0 * whole } else { u.0 } } else { other } }
+
+/// Reads the markup. JSX names such as `strokeWidth` work too.
+fn Drawing.read(src: str) -> Drawing {
+    let d = Drawing { marks: [Tag { tag: "", attrs: [], kids: [], text: "" }], rules: [] }
+    let open: Vec<u64> = [0]
+    let b = std.bytes.of_str(src)
+    let i: u64 = 0
+    while i < b.len() {
+        let top = open[open.len() - 1]
+        if b[i] != '<' {
+            let e = i
+            while e < b.len() && b[e] != '<' { e += 1 }
+            if d.marks[top].tag == "text" || d.marks[top].tag == "tspan" {
+                let t = unescape(squeeze("${src[i..e]}"))
+                if t != "" { d.marks.push(Tag { tag: "#text", attrs: [], kids: [], text: t }); let n = d.marks.len() - 1; d.marks[top].kids.push(n) }
+            } else if d.marks[top].tag == "style" { read_rules("${src[i..e]}", mut d.rules) }
+            i = e
+            continue
+        }
+        if src[i..b.len()].starts_with("<!--") { i = (src.find_from("-->", i) catch { _ => b.len() }) + 3; continue }
+        let e = i + 1
+        let quote: u8 = 0
+        while e < b.len() && (b[e] != '>' || quote != 0) { if quote != 0 { if b[e] == quote { quote = 0 } } else if b[e] == '"' || b[e] == '\'' { quote = b[e] }; e += 1 }
+        let inner = "${src[i + 1..std.num.min(e, b.len())].trim()}"
+        i = e + 1
+        if inner.starts_with("?") || inner.starts_with("!") { continue }
+        if inner.starts_with("/") {
+            let name = "${inner[1..inner.len()].trim()}"
+            let at = open.len()
+            while at > 1 { at -= 1; if d.marks[open[at]].tag == name { open.truncate(at); break } }
+            continue
+        }
+        let shut = inner.ends_with("/")
+        let (tag, attrs) = read_tag(if shut { "${inner[0..inner.len() - 1]}" } else { inner })
+        let list: Vec<(str, str)> = []
+        for a in attrs { list.push((svg_name(a.0), a.1.clone())) }
+        d.marks.push(Tag { tag, attrs: move list, kids: [], text: "" })
+        let n = d.marks.len() - 1
+        d.marks[top].kids.push(n)
+        if !shut { open.push(n) }
+    }
+    d
+}
+
+/// `strokeWidth` as `stroke-width`. Names that are written that way in SVG stay.
+fn svg_name(s: str) -> str {
+    for k in ["viewBox", "gradientUnits", "gradientTransform", "patternUnits", "preserveAspectRatio", "spreadMethod", "pathLength", "clipPathUnits", "filterUnits", "maskUnits", "stdDeviation", "textLength", "startOffset"] { if s == k { return s.clone() } }
+    if s == "className" { "class" } else if s == "xlink:href" || s == "xlinkHref" { "href" } else { css_name(s) }
+}
+
+fn Drawing.find(d: Drawing, url: str) -> Option<u64> {
+    let id = url.replace("url(", "").replace(")", "").replace("#", "").replace("\"", "").replace("'", "")
+    for i in 0..d.marks.len() { if d.marks[i].get("id") == id { return .Some(i) } }
+    .None
+}
+
+/// What shapes take over from the groups around them.
+struct Coat { fill: str, stroke: str, width: f64, cap: str, join: str, miter: f64, dash: Vec<f64>, shift: f64, fill_a: f64, stroke_a: f64, odd: bool, first: bool, color: Px, seen: bool, anchor: str, base: str, type: Style, clip_odd: bool }
+
+fn Coat.again(c: Coat) -> Coat {
+    let t = c.type.child()
+    Coat { fill: c.fill.clone(), stroke: c.stroke.clone(), width: c.width, cap: c.cap.clone(), join: c.join.clone(), miter: c.miter, dash: c.dash.clone(), shift: c.shift, fill_a: c.fill_a, stroke_a: c.stroke_a, odd: c.odd, first: c.first, color: c.color, seen: c.seen, anchor: c.anchor.clone(), base: c.base.clone(), type: move t, clip_odd: c.clip_odd }
+}
+
+/// The attributes and styles of one element, styles last because they win.
+fn Drawing.styles(d: Drawing, i: u64) -> Vec<(str, str)> {
+    let o: Vec<(str, str)> = []
+    let class = d.marks[i].get("class").split(" ")
+    let id = d.marks[i].get("id")
+    let text = ""
+    for r in d.rules {
+        let hit = r.0 == d.marks[i].tag || r.0 == "*" || id != "" && r.0 == "#$id"
+        for c in class { if c != "" && r.0 == ".$c" { hit = true } }
+        if hit { text = "$text;${r.1}" }
+    }
+    for a in d.marks[i].attrs { if a.0 == "style" { text = "$text;${a.1}" } else { o.push((a.0.clone(), a.1.clone())) } }
+    for p in css_split(text, ';') { let at = p.find(":") catch { _ => continue }; o.push((css_name("${p[0..at]}"), "${p[at + 1..p.len()].trim()}")) }
+    o
+}
+fn style_of(s: Vec<(str, str)>, name: str) -> str { let o = ""; for a in s { if a.0 == name { o = a.1.clone() } }; if o == "none" { "" } else { o } }
+
+fn Coat.set(mut c: Coat, n: str, v: str, k: Scale) {
+    if v == "inherit" { return }
+    if n == "fill" { c.fill = v.clone() } else if n == "stroke" { c.stroke = v.clone() } else if n == "stroke-width" { c.width = css_len(v, k).of(k.vw) } else if n == "stroke-linecap" { c.cap = v.clone() } else if n == "stroke-linejoin" { c.join = v.clone() }
+    else if n == "stroke-miterlimit" { c.miter = css_num(v, 4.0) } else if n == "stroke-dashoffset" { c.shift = css_len(v, k).of(k.vw) } else if n == "fill-opacity" { c.fill_a = unit(css_num(v, 1.0)) } else if n == "stroke-opacity" { c.stroke_a = unit(css_num(v, 1.0)) }
+    else if n == "stroke-dasharray" { c.dash.clear(); if v != "none" { for p in css_split(v.replace(",", " "), ' ') { c.dash.push(std.num.max(0.0, css_len(p, k).of(k.vw))) } }; if c.dash.len() % 2 == 1 { let m = c.dash.clone(); for x in m { c.dash.push(x) } } }
+    else if n == "fill-rule" { c.odd = v == "evenodd" } else if n == "clip-rule" { c.clip_odd = v == "evenodd" } else if n == "paint-order" { c.first = v.starts_with("stroke") } else if n == "color" { c.color = css(v) } else if n == "visibility" { c.seen = v != "hidden" }
+    else if n == "text-anchor" { c.anchor = v.clone() } else if n == "dominant-baseline" || n == "alignment-baseline" { c.base = v.clone() }
+    else if n == "font-size" { let l = css_len(v, k); if !l.auto { c.type.size = l.of(k.em) } }
+    else if n.starts_with("font") || n == "letter-spacing" { c.type.set(n, v, k) }
+}
+
+/// `transform` as SVG writes it: numbers with spaces or commas, `rotate` around a point, `matrix`.
+fn svg_turn(s: str, k: Scale) -> Matrix {
+    let o = Matrix {}
+    let all = css_split(s.replace(") ", ")\n").replace(")", ") "), ' ')
+    let q = all.len()
+    while q > 0 {
+        q -= 1
+        let (name, args) = css_call(all[q])
+        let n: Vec<f64> = []
+        for p in css_split(args.replace(",", " "), ' ') { n.push(if p.ends_with("deg") || p.ends_with("rad") || p.ends_with("turn") { css_angle(p) } else { css_len(p, k).px }) }
+        while n.len() < 6 { n.push(std.f64.NAN) }
+        let two = if n[1] == n[1] { n[1] } else { 0.0 }
+        if name == "translate" { o = o.move_by(n[0], two) } else if name == "translateX" { o = o.move_by(n[0], 0.0) } else if name == "translateY" { o = o.move_by(0.0, n[0]) }
+        else if name == "scale" { o = o.scale(n[0], if n[1] == n[1] { n[1] } else { n[0] }) } else if name == "scaleX" { o = o.scale(n[0], 1.0) } else if name == "scaleY" { o = o.scale(1.0, n[0]) }
+        else if name == "rotate" { o = if n[2] == n[2] { o.then(Matrix {}.turn(n[0]).around(n[1], n[2])) } else { o.turn(n[0]) } }
+        else if name == "skewX" { o = o.skew(n[0], 0.0) } else if name == "skewY" { o = o.skew(0.0, n[0]) }
+        else if name == "matrix" && n[5] == n[5] { o = o.then(Matrix { a: n[0], d: n[1], b: n[2], e: n[3], c: n[4], f: n[5] }) }
+    }
+    o
+}
+
+/// The outline of a shape element, in its own units.
+fn Tag.path(m: Tag, k: Scale) -> Option<Path> {
+    let o = Path.new()
+    let t = m.tag
+    if t == "path" { return .Some(Path.parse(m.get("d"))) }
+    if t == "rect" {
+        let w = m.num("width", k.vw, 0.0)
+        let h = m.num("height", k.vh, 0.0)
+        if w <= 0.0 || h <= 0.0 { return .None }
+        let rx = m.num("rx", k.vw, -1.0)
+        let ry = m.num("ry", k.vh, -1.0)
+        if rx < 0.0 { rx = std.num.max(ry, 0.0) }
+        if ry < 0.0 { ry = rx }
+        rx = std.num.min(rx, w / 2.0)
+        ry = std.num.min(ry, h / 2.0)
+        o.round_box(m.num("x", k.vw, 0.0), m.num("y", k.vh, 0.0), w, h, [(rx, ry), (rx, ry), (rx, ry), (rx, ry)])
+        return .Some(move o)
+    }
+    if t == "circle" || t == "ellipse" {
+        let rx = m.num(if t == "circle" { "r" } else { "rx" }, k.vw, 0.0)
+        let ry = if t == "circle" { rx } else { m.num("ry", k.vh, 0.0) }
+        if rx <= 0.0 || ry <= 0.0 { return .None }
+        // From three o'clock and clockwise, which is where dashes start.
+        let x = m.num("cx", k.vw, 0.0)
+        let y = m.num("cy", k.vh, 0.0)
+        let c = 0.5522847498307936
+        o.d.move_to(x + rx, y)
+        o.d.cubic_to(x + rx, y + ry * c, x + rx * c, y + ry, x, y + ry)
+        o.d.cubic_to(x - rx * c, y + ry, x - rx, y + ry * c, x - rx, y)
+        o.d.cubic_to(x - rx, y - ry * c, x - rx * c, y - ry, x, y - ry)
+        o.d.cubic_to(x + rx * c, y - ry, x + rx, y - ry * c, x + rx, y)
+        o.d.close()
+        return .Some(move o)
+    }
+    if t == "line" {
+        o.d.move_to(m.num("x1", k.vw, 0.0), m.num("y1", k.vh, 0.0))
+        o.d.line_to(m.num("x2", k.vw, 0.0), m.num("y2", k.vh, 0.0))
+        return .Some(move o)
+    }
+    if t != "polyline" && t != "polygon" { return .None }
+    let n: Vec<f64> = []
+    for p in css_split(m.get("points").replace(",", " "), ' ') { n.push(css_num(p, 0.0)) }
+    if n.len() < 4 { return .None }
+    for i in 0..n.len() / 2 { if i == 0 { o.d.move_to(n[0], n[1]) } else { o.d.line_to(n[i * 2], n[i * 2 + 1]) } }
+    if t == "polygon" { o.d.close() }
+    .Some(move o)
+}
+
+/// The pieces of a line that a list of dashes and gaps leaves.
+fn Path.dashes(p: Path, d: Vec<f64>, shift: f64) -> Path {
+    let whole: f64 = 0.0
+    for x in d { whole += x }
+    if whole <= 0.0 { return p.move_by(0.0, 0.0) }
+    let o = Path.new()
+    for one in p.pieces() {
+        let l = one.length()
+        let at = 0.0 - (shift - std.f64.floor(shift / whole) * whole)
+        let q: u64 = 0
+        let count: u64 = 0
+        while at < l && count < 20000 {
+            let e = at + d[q]
+            if q % 2 == 0 && e >= 0.0 && (d[q] > 0.0) {
+                if at <= 0.0 && e >= l { for c in one.d.cmds { o.d.cmds.push(c) } }
+                else { for c in one.part(std.num.max(at, 0.0), std.num.min(e, l)).d.cmds { o.d.cmds.push(c) } }
+            }
+            at = e
+            q = (q + 1) % d.len()
+            count += 1
+        }
+    }
+    o
+}
+
+/// The outline around a line, as a shape to fill.
+fn Path.around_line(p: Path, width: f64, cap: str, join: str, miter: f64, fine: f64) -> Path {
+    let s = svg.stroke_scratch_new()
+    let o = svg.path_buf_new(64)
+    svg.expand_stroke(p.d, svg.StrokeStyle { width, cap: if cap == "round" { .Round } else if cap == "square" { .Square } else { .Butt }, join: if join == "round" { .Round } else if join == "bevel" { .Bevel } else { .Miter }, miter_limit: miter }, fine, mut s, mut o)
+    Path { d: move o }
+}
+
+/// An SVG drawing in a box of the frame, sharp at any size.
+pub fn Frame.svg(mut f: Frame, mut w: Web, doc: str, to: Place) needs { Native, std.sys.Fs } fails { Refused } { w.tidy(); w.lay_svg(mut f, doc, to, Brush {}, Style.root())? }
+
+fn Web.lay_svg(mut w: Web, mut f: Frame, doc: str, to: Place, brush: Brush, s: Style) needs { Native, std.sys.Fs } fails { Refused } {
+    let d = Drawing.read(doc)
+    let root: u64 = 0
+    for i in 0..d.marks.len() { if d.marks[i].tag == "svg" { root = i; break } }
+    if root == 0 { return }
+    let b = brush
+    let k = Scale { em: s.size, rem: 16.0, vw: to.w, vh: to.h }
+    let v = css_split(d.marks[root].get("viewBox").replace(",", " "), ' ')
+    let m = Matrix {}
+    if v.len() == 4 {
+        let vw = std.num.max(0.0001, css_num(v[2], 1.0))
+        let vh = std.num.max(0.0001, css_num(v[3], 1.0))
+        k.vw = vw
+        k.vh = vh
+        let how = d.marks[root].get("preserveAspectRatio")
+        let (zx, zy) = (to.w / vw, to.h / vh)
+        if how != "none" { let z = if how.contains("slice") { std.num.max(zx, zy) } else { std.num.min(zx, zy) }; zx = z; zy = z }
+        let ax = if how.contains("xMin") || how == "none" { 0.0 } else if how.contains("xMax") { 1.0 } else { 0.5 }
+        let ay = if how.contains("YMin") || how == "none" { 0.0 } else if how.contains("YMax") { 1.0 } else { 0.5 }
+        m = m.move_by(0.0 - css_num(v[0], 0.0), 0.0 - css_num(v[1], 0.0)).scale(zx, zy).move_by((to.w - vw * zx) * ax, (to.h - vh * zy) * ay)
+    }
+    m = m.move_by(to.x, to.y)
+    if b.is_flat() && style_of(d.styles(root), "overflow") != "visible" { let (q, _) = b.lay(to, 1.0); let r = meet(b.clip, b.round, q, 0.0); b.clip = r.0; b.round = r.1 }
+    if b.m is .Some(p) { m = m.then(p) }
+    b.m = .None
+    let c = Coat { fill: "black", stroke: "none", width: 1.0, cap: "butt", join: "miter", miter: 4.0, dash: [], shift: 0.0, fill_a: 1.0, stroke_a: 1.0, odd: false, first: false, color: s.color, seen: true, anchor: "start", base: "", type: s.child(), clip_odd: false }
+    for a in d.styles(root) { if a.0 != "width" && a.0 != "height" { c.set(a.0, a.1, k) } }
+    for q in d.marks[root].kids { w.lay_mark(mut f, d, q, c, m, b, k, false)? }
+}
+
+/// Draws one element and what's inside it. `shape` draws it white and whole, to clip with.
+fn Web.lay_mark(mut w: Web, mut f: Frame, d: Drawing, i: u64, over: Coat, turn: Matrix, b: Brush, k: Scale, shape: bool) needs { Native, std.sys.Fs } fails { Refused } {
+    let tag = d.marks[i].tag.clone()
+    if tag == "defs" || tag == "linearGradient" || tag == "radialGradient" || tag == "clipPath" || tag == "mask" || tag == "filter" || tag == "symbol" || tag == "style" || tag == "title" || tag == "desc" || tag == "pattern" || tag == "marker" { return }
+    let s = d.styles(i)
+    let c = over.again()
+    for a in s { c.set(a.0, a.1, k) }
+    if style_of(s, "display") == "" { for a in s { if a.0 == "display" && a.1 == "none" { return } } }
+    let m = turn
+    let move_it = style_of(s, "transform")
+    let path = d.marks[i].path(k)
+    if move_it != "" {
+        let t = svg_turn(move_it, k)
+        let origin = style_of(s, "transform-origin")
+        if origin != "" {
+            let q = css_spot(origin, k)
+            let r = Place { x: 0.0, y: 0.0, w: k.vw, h: k.vh }
+            if style_of(s, "transform-box") == "fill-box" && path is .Some(p) { r = p.bounds() }
+            t = t.around(r.x + q[0].of(r.w), r.y + q[1].of(r.h))
+        }
+        m = t.then(m)
+    }
+    let clip = style_of(s, "clip-path")
+    let mask = style_of(s, "mask")
+    let filter = style_of(s, "filter")
+    let op = unit(css_num(style_of(s, "opacity"), 1.0))
+    if op <= 0.0 && !shape { return }
+    let flat = d.marks[i].kids.len() == 0 && (c.fill == "none" || c.stroke == "none" || c.stroke == "")
+    if !shape && (clip != "" || mask != "" || filter != "" || op < 1.0 && !flat) || shape && clip != "" {
+        let g = f.open()
+        w.lay_inside(mut g, d, i, tag, path, c, m, Brush {}, k, shape)?
+        let r = if path is .Some(p) { p.bounds() } else { Place { x: 0.0, y: 0.0, w: k.vw, h: k.vh } }
+        if filter.starts_with("url") { if d.find(filter) is .Some(q) {
+            w.svg_filter(mut g, d, q, std.num.max(std.f64.hypot(m.a, m.d), 0.0001))
+            // A filter reaches a tenth past its element, unless it says otherwise.
+            if path is .Some(_) {
+                let n = d.marks[q]
+                let own = n.get("filterUnits") == "userSpaceOnUse"
+                let u = if own { Place { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } } else { r }
+                let e = Path.new()
+                let none: [(f64, f64); 4] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+                e.round_box(u.x + n.num("x", 1.0, -0.1) * u.w, u.y + n.num("y", 1.0, -0.1) * u.h, n.num("width", 1.0, 1.2) * u.w, n.num("height", 1.0, 1.2) * u.h, none)
+                if !own || n.get("width") != "" { let t = g.open(); w.lay_paint(mut t, d, e, false, "white", 1.0, c.color, r, m, Brush {}); g.keep_shape(move t) }
+            }
+        } }
+        else { for one in css_split(filter, ' ') { let (n, a) = css_call(one); op = op * g.css_filter(n, a, k, std.f64.hypot(m.a, m.d)) } }
+        if clip.starts_with("url") && d.find(clip) is .Some(q) {
+            let t = g.open()
+            let u = if d.marks[q].get("clipPathUnits") == "objectBoundingBox" { Matrix {}.scale(r.w, r.h).move_by(r.x, r.y).then(m) } else { m }
+            for j in d.marks[q].kids { w.lay_mark(mut t, d, j, over, u, Brush {}, k, true)? }
+            g.keep_shape(move t)
+        } else if clip != "" && clip_path(clip, r.w, r.h, k) is .Some(p) {
+            let t = g.open()
+            w.lay_paint(mut t, d, p.move_by(r.x, r.y), clip.contains("evenodd"), "white", 1.0, c.color, r, m, Brush {})
+            g.keep_shape(move t)
+        }
+        if mask != "" && d.find(mask) is .Some(q) {
+            let t = g.open()
+            let plain = over.again()
+            plain.fill = "black"
+            plain.stroke = "none"
+            for j in d.marks[q].kids { w.lay_mark(mut t, d, j, plain, m, Brush {}, k, false)? }
+            t.light_as_alpha()
+            g.keep_shape(move t)
+        }
+        f.close(move g, Look { opacity: op * b.opacity, inside: b.clip, radius: b.round })
+        return
+    }
+    let part = b
+    if !shape { part.opacity = part.opacity * op }
+    w.lay_inside(mut f, d, i, tag, path, c, m, part, k, shape)?
+}
+
+fn Web.lay_inside(mut w: Web, mut f: Frame, d: Drawing, i: u64, tag: str, path: Option<Path>, c: Coat, m: Matrix, b: Brush, k: Scale, shape: bool) needs { Native, std.sys.Fs } fails { Refused } {
+    if path is .Some(p) {
+        if !c.seen { return }
+        let r = p.bounds()
+        if shape { w.lay_paint(mut f, d, p, c.clip_odd, "white", 1.0, c.color, r, m, b); return }
+        if c.first { w.lay_line(mut f, d, p, d.marks[i].num("pathLength", 1.0, 0.0), c, r, m, b) }
+        if tag != "line" { w.lay_paint(mut f, d, p, c.odd, c.fill, c.fill_a, c.color, r, m, b) }
+        if !c.first { w.lay_line(mut f, d, p, d.marks[i].num("pathLength", 1.0, 0.0), c, r, m, b) }
+        return
+    }
+    if tag == "text" { let _ = w.lay_line_of_text(mut f, d, i, c, m, b, k, shape)?; return }
+    if tag == "image" {
+        let src = d.marks[i].get("href")
+        if src == "" { return }
+        let (nw, nh) = w.load(src)?
+        let to = Place { x: d.marks[i].num("x", k.vw, 0.0), y: d.marks[i].num("y", k.vh, 0.0), w: d.marks[i].num("width", k.vw, nw), h: d.marks[i].num("height", k.vh, nh) }
+        let how = d.marks[i].get("preserveAspectRatio")
+        let at = if how == "none" { to } else { fitted(to, nw, nh, if how.contains("slice") { "cover" } else { "contain" }, "", k) }
+        let u = b
+        u.m = .Some(m)
+        let (q, look) = u.lay(at, 1.0)
+        if how.contains("slice") && m.is_plain() { let (e, _) = u.lay(to, 1.0); look.inside = meet(b.clip, b.round, e, 0.0).0 }
+        if w.pics.get_view(src) is .Some(p) { f.picture(p, q, look) }
+        return
+    }
+    if tag == "use" {
+        if d.find(d.marks[i].get("href")) is .Some(q) {
+            let u = Matrix {}.move_by(d.marks[i].num("x", k.vw, 0.0), d.marks[i].num("y", k.vh, 0.0)).then(m)
+            if d.marks[q].tag == "symbol" { for j in d.marks[q].kids { w.lay_mark(mut f, d, j, c, u, b, k, shape)? } } else { w.lay_mark(mut f, d, q, c, u, b, k, shape)? }
+        }
+        return
+    }
+    for j in d.marks[i].kids { w.lay_mark(mut f, d, j, c, m, b, k, shape)? }
+}
+
+/// The line around a shape, with its dashes.
+fn Web.lay_line(mut w: Web, mut f: Frame, d: Drawing, p: Path, length: f64, c: Coat, r: Place, m: Matrix, b: Brush) {
+    if c.stroke == "none" || c.stroke == "" || c.width <= 0.0 || c.stroke_a <= 0.0 { return }
+    let z = std.num.max(std.f64.hypot(m.a, m.d), 0.0001)
+    let line = if c.dash.len() > 0 {
+        // `pathLength` says how long the path should count as.
+        let l = if length > 0.0 { p.length() / length } else { 1.0 }
+        let n: Vec<f64> = []
+        for x in c.dash { n.push(x * l) }
+        p.dashes(n, c.shift * l).around_line(c.width, c.cap, c.join, c.miter, 0.1 / z)
+    } else { p.around_line(c.width, c.cap, c.join, c.miter, 0.1 / z) }
+    w.lay_paint(mut f, d, line, false, c.stroke, c.stroke_a, c.color, r, m, b)
+}
+
+/// Fills a path with a colour or a gradient. `r` is the box gradients count from.
+fn Web.lay_paint(mut w: Web, mut f: Frame, d: Drawing, p: Path, even_odd: bool, paint: str, opacity: f64, current: Px, r: Place, m: Matrix, b: Brush) {
+    if paint == "none" || paint == "" || paint == "transparent" { return }
+    let key = std.hash.wymix(std.hash.wyhash(std.bytes.of_str(p.to_d()).view_of(), if even_odd { 11 } else { 12 }), key_of(7, [m.a, m.b, m.c, m.d, m.e, m.f, m.g, m.h, m.i]))
+    let look = Look { opacity: b.opacity * opacity, inside: b.clip, radius: b.round }
+    let from: Option<u64> = if paint.starts_with("url") { d.find(paint) } else { .None }
+    let color = if paint == "currentColor" { current } else if paint.starts_with("url") { Px {} } else { css(paint) }
+    if from is .None && color.a <= 0.0 { return }
+    if f.plan {
+        // On the dry run the outline and the paint say enough. Nothing is drawn.
+        let deep: u64 = 0
+        if from is .Some(g) { deep = d.grade_key(g) }
+        let _ = f.noted(key, [deep.to_f64(), px_rgb(color).to_f64(), color.a.to_f64(), r.x, r.y, r.w, r.h])
+        let _ = f.noted(4, look_notes(look))
+        return
+    }
+    if w.stamps.get_view(key) is .None {
+        let q = p.each { x, y => m.at(x, y) }
+        let e = q.bounds()
+        // Only what can show.
+        let x0 = std.num.max(-4.0, std.f64.floor(e.x) - 2.0)
+        let y0 = std.num.max(-4.0, std.f64.floor(e.y) - 2.0)
+        let x1 = std.num.min(f.w.to_f64() + 4.0, std.f64.ceil(e.x + e.w) + 2.0)
+        let y1 = std.num.min(f.h.to_f64() + 4.0, std.f64.ceil(e.y + e.h) + 2.0)
+        if x1 - x0 < 1.0 || y1 - y0 < 1.0 { return }
+        w.stamps.insert(key, cover(q.d, even_odd, x0, y0, std.num.max(4, ((x1 - x0).to_u64() + 1) / 2 * 2), std.num.max(4, ((y1 - y0).to_u64() + 1) / 2 * 2)))
+    }
+    let .Some(s) = w.stamps.get_view(key) else { return }
+    if from is .Some(g) {
+        if d.shaded(g, s, r, m, current) is .Some(pic) { f.picture(pic, Place { x: s.x, y: s.y, w: s.w.to_f64(), h: s.h.to_f64() }, look) }
+        return
+    }
+    look.opacity = look.opacity * color.a.to_f64()
+    f.stamp(s, 0.0, 0.0, px_ink(color), look)
+}
+
+fn Drawing.grade_key(d: Drawing, g: u64) -> u64 {
+    let k: u64 = 77
+    for a in d.marks[g].attrs { k = std.hash.wymix(k ^ std.hash.wyhash(std.bytes.of_str(a.1).view_of(), 3), 0xE703_7ED1_A0B4_28DB) }
+    for q in d.marks[g].kids { for a in d.marks[q].attrs { k = std.hash.wymix(k ^ std.hash.wyhash(std.bytes.of_str(a.1).view_of(), 5), 0xE703_7ED1_A0B4_28DB) } }
+    if d.marks[g].get("href") != "" && d.find(d.marks[g].get("href")) is .Some(h) { if h != g { k = k ^ d.grade_key(h) } }
+    k >> 12
+}
+
+/// A gradient seen through a mask.
+fn Drawing.shaded(d: Drawing, g: u64, s: Stamp, r: Place, m: Matrix, current: Px) -> Option<Pic> {
+    // Colours can live in another gradient that this one points to.
+    let from = g
+    for _ in 0..4u64 { let n: u64 = 0; for q in d.marks[from].kids { if d.marks[q].tag == "stop" { n += 1 } }; if n == 0 { if d.find(d.marks[from].get("href")) is .Some(h) { from = h } } }
+    let stops: Vec<Stop> = []
+    for q in d.marks[from].kids {
+        if d.marks[q].tag != "stop" { continue }
+        let a = d.styles(q)
+        let c = style_of(a, "stop-color")
+        let color = if c == "" { Px { a: 1.0 } } else if c == "currentColor" { current } else { css(c) }
+        let o = style_of(a, "stop-opacity")
+        let at = unit(css_num(d.marks[q].get("offset"), 0.0))
+        if stops.len() > 0 { at = std.num.max(at, stops[stops.len() - 1].at) }
+        stops.push(Stop { at, rgb: px_rgb(color), alpha: color.a.to_f64() * if o == "" { 1.0 } else { unit(css_num(o, 1.0)) } })
+    }
+    if stops.len() == 0 { return .None }
+    let lut: Vec<[f64; 4]> = []
+    for i in 0..1025u64 { lut.push(plain_stop(stops.view_of(), i.to_f64() / 1024.0)) }
+    let n = d.marks[g]
+    let own = n.get("gradientUnits") == "userSpaceOnUse"
+    let u = if n.get("gradientTransform") == "" { Matrix {} } else { svg_turn(n.get("gradientTransform"), Scale { em: 16.0, rem: 16.0, vw: 1.0, vh: 1.0 }) }
+    if !own { u = u.then(Matrix {}.scale(std.num.max(r.w, 0.0001), std.num.max(r.h, 0.0001)).move_by(r.x, r.y)) }
+    let .Some(back) = u.then(m).back() else { return .None }
+    let line = n.tag == "linearGradient"
+    let spread = n.get("spreadMethod")
+    let (x1, y1, x2, y2) = (n.num("x1", 1.0, 0.0), n.num("y1", 1.0, 0.0), n.num("x2", 1.0, 1.0), n.num("y2", 1.0, 0.0))
+    let l = std.num.max(1.0e-9, (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1))
+    let (cx, cy, rad) = (n.num("cx", 1.0, 0.5), n.num("cy", 1.0, 0.5), std.num.max(1.0e-9f64, n.num("r", 1.0, 0.5)))
+    let fx = n.num("fx", 1.0, cx) - cx
+    let fy = n.num("fy", 1.0, cy) - cy
+    let o: Vec<u8> = Vec.with_capacity<u8>(s.w * s.h * 4)
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let a = s.mask[y * s.w + x]
+            if a == 0 { for _ in 0..4u64 { o.push(0) }; continue }
+            let (px, py) = back.at(s.x + x.to_f64() + 0.5, s.y + y.to_f64() + 0.5)
+            let t = if line { ((px - x1) * (x2 - x1) + (py - y1) * (y2 - y1)) / l } else {
+                // Rays start at the focus and end on the circle.
+                let dx = px - cx - fx
+                let dy = py - cy - fy
+                let qa = dx * dx + dy * dy
+                let qb = fx * dx + fy * dy
+                let qc = fx * fx + fy * fy - rad * rad
+                if qa <= 0.0 { 0.0 } else { qa / (std.f64.sqrt(std.num.max(0.0, qb * qb - qa * qc)) - qb) }
+            }
+            if spread == "repeat" { t -= std.f64.floor(t) } else if spread == "reflect" { let q = t / 2.0 - std.f64.floor(t / 2.0); t = 1.0 - std.f64.abs(q * 2.0 - 1.0) }
+            let c = lut[(unit(t) * 1024.0 + 0.5).to_u64()]
+            for q in 0..3u64 { o.push((c[q] + 0.5).to_u8()) }
+            o.push((c[3] * a.to_f64() + 0.5).to_u8())
+        }
+    }
+    .Some(Pic.of_rgba(s.w, s.h, o.view_of()))
+}
+
+/// The colour between stops as SVG mixes them: colour and transparency each on their own.
+fn plain_stop(s: [Stop], t: f64) -> [f64; 4] requires s.len > 0 {
+    let i: u64 = 0
+    while i < s.len && s[i].at <= t { i += 1 }
+    let a = s[if i == 0 { 0u64 } else { i - 1 }]
+    let b = s[if i == s.len { s.len - 1 } else { i }]
+    let p = if b.at > a.at { unit((t - a.at) / (b.at - a.at)) } else { 0.0 }
+    let o: [f64; 4] = [0.0, 0.0, 0.0, a.alpha + (b.alpha - a.alpha) * p]
+    for c in 0..3u64 { let sh = ((2 - c) * 8).to_u32(); let v = ((a.rgb >> sh) & 255).to_f64(); o[c] = v + (((b.rgb >> sh) & 255).to_f64() - v) * p }
+    o
+}
+
+/// Blurs, shadows and glows of a `<filter>`.
+fn Web.svg_filter(mut w: Web, mut g: Frame, d: Drawing, i: u64, z: f64) {
+    let sigma: f64 = 0.0
+    let glow = false
+    for q in d.marks[i].kids {
+        let n = d.marks[q]
+        if n.tag == "feGaussianBlur" { sigma = n.num("stdDeviation", 1.0, 0.0) * z }
+        else if n.tag == "feDropShadow" {
+            let a = d.styles(q)
+            let c = style_of(a, "flood-color")
+            let o = style_of(a, "flood-opacity")
+            g.drop_shadow(n.num("dx", 1.0, 2.0) * z, n.num("dy", 1.0, 2.0) * z, n.num("stdDeviation", 1.0, 2.0) * z, px_ink(if c == "" { Px { a: 1.0 } } else { css(c) }), if o == "" { 1.0 } else { css_num(o, 1.0) })
+        }
+        else if n.tag == "feMerge" { for k in n.kids { if d.marks[k].get("in") == "SourceGraphic" { glow = true } } }
+        else if (n.tag == "feComposite" || n.tag == "feBlend") && n.get("in") == "SourceGraphic" { glow = true }
+    }
+    let _ = w
+    if sigma <= 0.0 { return }
+    if !glow { g.blur(sigma); return }
+    let o = g.open()
+    g.take_back(mut o)
+    if g.noted(15, [sigma]) { return }
+    o.lay_frame(g, place(0, 0, g.w, g.h), Look {})
+    o.blur(sigma)
+    o.lay_frame(g, place(0, 0, g.w, g.h), Look {})
+    std.mem.swap(mut g.px, mut o.px)
+    std.mem.swap(mut g.alpha, mut o.alpha)
+    g.keep(move o)
+}
+
+/// Turns how light a layer is into how solid it is, for `<mask>`.
+@overflow(wrap)
+fn Frame.light_as_alpha(mut f: Frame) {
+    if f.noted(16, []) { return }
+    for i in 0..f.alpha.len() { let y = f.px[i].to_i32() - 16; f.alpha[i] = clamp8((y * 255 + 109) / 219) }
+}
+
+/// A line of text, with its `tspan`s one after another. Returns where the pen ends.
+fn Web.lay_line_of_text(mut w: Web, mut f: Frame, d: Drawing, i: u64, c: Coat, m: Matrix, b: Brush, k: Scale, shape: bool) -> f64 needs { Native, std.sys.Fs } fails { Refused } {
+    let bits: Vec<(u64, f64, f64)> = []
+    let coats: Vec<Coat> = []
+    let x = d.marks[i].num("x", k.vw, 0.0) + d.marks[i].num("dx", k.vw, 0.0)
+    let y = d.marks[i].num("y", k.vh, 0.0) + d.marks[i].num("dy", k.vh, 0.0)
+    // Words with their pen, then every run between two places of its own is lined up by `text-anchor`.
+    let start: u64 = 0
+    let from = x
+    let anchor = c.anchor.clone()
+    for q in d.marks[i].kids {
+        let own = c.again()
+        let t = q
+        if d.marks[q].tag == "tspan" {
+            for a in d.styles(q) { own.set(a.0, a.1, k) }
+            if d.marks[q].get("x") != "" || d.marks[q].get("y") != "" {
+                w.anchor_run(mut bits, start, anchor, from, x)
+                start = bits.len()
+                x = d.marks[q].num("x", k.vw, x)
+                y = d.marks[q].num("y", k.vh, y)
+                from = x
+                anchor = own.anchor.clone()
+            }
+            x += d.marks[q].num("dx", k.vw, 0.0)
+            y += if d.marks[q].get("dy").ends_with("em") { css_num(d.marks[q].get("dy").replace("em", ""), 0.0) * own.type.size } else { d.marks[q].num("dy", k.vh, 0.0) }
+            if d.marks[q].kids.len() == 0 { continue }
+            t = d.marks[q].kids[0]
+        }
+        if d.marks[t].tag != "#text" { continue }
+        let wide = w.width(own.type, d.marks[t].text)?
+        bits.push((t, x, y))
+        coats.push(move own)
+        x += wide
+    }
+    w.anchor_run(mut bits, start, anchor, from, x)
+    for q in 0..bits.len() {
+        let own = coats[q].again()
+        if !own.seen { continue }
+        let text = d.marks[bits[q].0].text.clone()
+        let (_, _, ex) = w.type.rule(w.pick(own.type, 32))
+        let r = w.type.reach(w.pick(own.type, 32))
+        let yy = bits[q].2 + if own.base == "middle" { ex / 2.0 } else if own.base == "central" { (r.up - r.down) / 2.0 } else if own.base == "hanging" { r.up * 0.8 } else if own.base == "text-before-edge" { r.up } else { 0.0 }
+        let solid = own.fill != "none" && !own.fill.starts_with("url")
+        if solid && !shape && (own.stroke == "none" || own.stroke == "") {
+            let color = if own.fill == "currentColor" { own.color } else { css(own.fill) }
+            w.lay_glyphs(mut f, own.type, text, bits[q].1, yy, 0.0, 0.0, color.scale(1.0), Brush { m: .Some(m), opacity: b.opacity * own.fill_a, clip: b.clip, round: b.round })?
+            continue
+        }
+        let at = bits[q].1
+        for run in w.runs(own.type, text) {
+            let up = w.type.reach(run.1)
+            let p = w.type.letters(run.0, run.1, up.up + up.down)?.move_by(at, yy - std.f64.floor(up.up + 0.5))
+            let box = Place { x: at, y: yy - r.up, w: std.num.max(1.0, w.type.width(run.0, run.1)?), h: r.up + r.down }
+            at += box.w
+            if shape { w.lay_paint(mut f, d, p, false, "white", 1.0, own.color, box, m, b); continue }
+            if own.first { w.lay_line(mut f, d, p, 0.0, own, box, m, b) }
+            w.lay_paint(mut f, d, p, false, own.fill, own.fill_a, own.color, box, m, b)
+            if !own.first { w.lay_line(mut f, d, p, 0.0, own, box, m, b) }
+        }
+    }
+    x
+}
+fn Web.anchor_run(w: Web, mut bits: Vec<(u64, f64, f64)>, start: u64, anchor: str, from: f64, to: f64) {
+    let _ = w
+    let k: f64 = if anchor == "middle" { 0.5 } else if anchor == "end" { 1.0 } else { 0.0 }
+    if k == 0.0 { return }
+    for q in start..bits.len() { bits[q] = (bits[q].0, bits[q].1 - (to - from) * k, bits[q].2) }
+}

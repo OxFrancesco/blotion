@@ -3,10 +3,10 @@ namespace blotion
 // Lays a tree out: blocks under each other, words into lines, flex and grid containers, and what's placed absolutely.
 
 /// Fonts by family name, and everything drawn once and used again. Keep one for the whole video.
-pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, pub root: str }
+pub struct Web { type: Setter, fonts: Vec<Family>, widths: Map<u64, f64>, stamps: Map<u64, Stamp>, pics: Map<str, Pic>, paints: Map<u64, Pic>, spots: Map<str, (f64, f64, f64)>, pub root: str }
 struct Family { name: str, slot: u64, weight: f64, slant: bool, color: bool }
 
-pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), root: "" } }
+pub fn Web.new() -> Web { Web { type: Setter.new(), fonts: [], widths: Map.new(), stamps: Map.new(), pics: Map.new(), paints: Map.new(), spots: Map.new(), root: "" } }
 
 /// The widths, words and shapes kept so far go once there are too many, as when a size changes on every frame.
 fn Web.tidy(mut w: Web) {
@@ -33,7 +33,9 @@ fn Web.pick(w: Web, s: Style, c: u32) -> Font needs { Native } {
     if best is .None && w.fonts.len() > 0 { best = .Some(0) }
     let i = best ?? 0
     let slot = if w.fonts.len() > 0 { w.fonts[i].slot } else { 0 }
-    Font { slot, size: s.size, tracking: s.tracking, weight: if w.fonts.len() > 0 && w.fonts[i].weight == 0.0 { s.weight } else { 0.0 } }
+    if w.fonts.len() == 0 { return Font { slot, size: s.size, tracking: s.tracking } }
+    let f = w.fonts[i]
+    Font { slot, size: s.size, tracking: s.tracking, weight: if f.weight == 0.0 { s.weight } else { 0.0 }, optical: s.size, slant: if s.slant && !f.slant && !f.color { 0.25 } else { 0.0 }, bold: !f.color && f.weight > 0.0 && f.weight < 600.0 && s.weight >= 600.0 }
 }
 fn Web.nearest(w: Web, name: str, s: Style, c: u32) -> Option<u64> needs { Native } {
     let best: Option<u64> = .None
@@ -71,7 +73,7 @@ fn Web.runs(w: Web, s: Style, text: str) -> Vec<(str, Font)> needs { Native } {
 
 fn text_key(text: str, f: Font, extra: u64) -> u64 {
     let b = std.bytes.of_str(text)
-    std.hash.wymix(std.hash.wyhash(b.view_of(), f.slot * 1000 + extra) ^ f.size.to_bits(), (f.weight * 7.0 + f.tracking * 1013.0).to_bits() ^ 0x9E37_79B9_7F4A_7C15)
+    std.hash.wymix(std.hash.wyhash(b.view_of(), f.slot * 1000 + extra) ^ f.size.to_bits(), (f.weight * 7.0 + f.tracking * 1013.0 + f.optical * 0.37 + f.slant * 5.1 + if f.bold { 0.013 } else { 0.0 }).to_bits() ^ 0x9E37_79B9_7F4A_7C15)
 }
 
 fn Web.width(mut w: Web, s: Style, text: str) -> f64 needs { Native } fails { Refused } {
@@ -305,19 +307,46 @@ fn Tree.lay_block(mut t: Tree, mut w: Web, mut f: Frame, i: u64, iw: f64, ih: f6
             continue
         }
         // Margins of neighbours overlap: only the larger one counts.
-        let up = side(t.nodes[c].style.margin[0], iw)
-        gap = std.num.max(gap, up)
+        let up = t.edge_gap(c, true, iw)
+        // The first child's margin stands above this block instead, unless something holds it in.
+        gap = if y == 0.0 && gap == 0.0 && t.is_open(i, true) && t.edge_kid(i, true) is .Some(k) && k == c { 0.0 } else { join_gap(gap, up) }
         t.lay(mut w, mut f, c, iw, ih, -1.0, -1.0)?
         let m = t.nodes[c].style.margin
         let free = iw - t.nodes[c].w - side(m[1], iw) - side(m[3], iw)
         t.nodes[c].x = x0 + side(m[3], iw) + if m[3].auto && m[1].auto { std.num.max(0.0, free / 2.0) } else if m[3].auto { std.num.max(0.0, free) } else { 0.0 }
-        // The first child's margin opens room only when something holds it in.
         t.nodes[c].y = y0 + y + gap
         y += gap + t.nodes[c].h
-        gap = side(m[2], iw)
+        gap = t.edge_gap(c, false, iw)
         q += 1
     }
-    y + gap
+    if t.is_open(i, false) && t.edge_kid(i, false) is .Some(_) { y } else { y + gap }
+}
+
+/// Two margins that touch: the larger one, less any negative one.
+fn join_gap(a: f64, b: f64) -> f64 { std.num.max(std.num.max(a, b), 0.0) + std.num.min(std.num.min(a, b), 0.0) }
+
+/// Whether nothing stands between a block's edge and the margin of its first or last child, so the two become one.
+fn Tree.is_open(t: Tree, c: u64, top: bool) -> bool {
+    let s = t.nodes[c].style
+    let e: u64 = if top { 0 } else { 2 }
+    s.show == Show.Block && s.stand != Stand.Absolute && s.stand != Stand.Fixed && !s.hidden && s.padding[e].px == 0.0 && s.padding[e].part == 0.0 && s.border[e] == 0.0 && (top || s.height.auto) && t.nodes[c].up != c && !t.is_item(c) && !t.nodes[c].is_media() && t.nodes[c].tag != "#root"
+}
+/// The margin above or below a block, together with those of the children it meets.
+fn Tree.edge_gap(t: Tree, c: u64, top: bool, iw: f64) -> f64 {
+    let g = side(t.nodes[c].style.margin[if top { 0u64 } else { 2u64 }], iw)
+    if !t.is_open(c, top) { return g }
+    let k = t.edge_kid(c, top)
+    if k is .Some(q) { join_gap(g, t.edge_gap(q, top, iw)) } else { g }
+}
+/// The first or last block inside, when no text comes before it.
+fn Tree.edge_kid(t: Tree, c: u64, top: bool) -> Option<u64> {
+    let n = t.nodes[c].kids.len()
+    for j in 0..n {
+        let q = t.nodes[c].kids[if top { j } else { n - 1 - j }]
+        if t.nodes[q].is_out() || t.nodes[q].style.show == Show.None || t.nodes[q].tag == "#text" && t.nodes[q].text.trim() == "" { continue }
+        return if t.nodes[q].is_inline() { .None } else { .Some(q) }
+    }
+    .None
 }
 
 /// A word waiting for its line.
@@ -403,6 +432,9 @@ fn Tree.lay_lines(mut t: Tree, mut w: Web, mut f: Frame, i: u64, run: Vec<u64>, 
                 let tall = t.nodes[n].h + side(m[0], iw) + side(m[2], iw)
                 let base = t.baseline(n)
                 let over = if base >= 0.0 { base + side(m[0], iw) } else { tall }
+                let hang = t.nodes[n].style.hang
+                if hang == 1 { let (_, _, ex) = w.type.rule(w.pick(own, 32)); above = std.num.max(above, tall / 2.0 + ex / 2.0); below = std.num.max(below, tall / 2.0 - ex / 2.0); continue }
+                if hang > 1 { if tall > above + below { if hang == 2 { below = tall - above } else { above = tall - below } }; continue }
                 above = std.num.max(above, over - t.nodes[n].style.valign)
                 below = std.num.max(below, tall - over)
                 continue
@@ -426,9 +458,11 @@ fn Tree.lay_lines(mut t: Tree, mut w: Web, mut f: Frame, i: u64, run: Vec<u64>, 
                 let base = t.baseline(n)
                 let over = if base >= 0.0 { base } else { t.nodes[n].h + side(m[2], iw) }
                 t.nodes[n].x = x + side(m[3], iw)
-                t.nodes[n].y = row.base - over + t.nodes[n].style.valign
+                let hang = t.nodes[n].style.hang
+                let tall = t.nodes[n].h + side(m[0], iw) + side(m[2], iw)
+                t.nodes[n].y = if hang == 1 { let (_, _, ex) = w.type.rule(w.pick(own, 32)); row.base - ex / 2.0 - tall / 2.0 + side(m[0], iw) } else if hang == 2 { row.y + side(m[0], iw) } else if hang == 3 { row.y + row.h - tall + side(m[0], iw) } else { row.base - over + t.nodes[n].style.valign }
             }
-            row.bits.push(TextBit { node: n, text: bits[q].text.clone(), x, w: bits[q].w + if q + 1 < end { bits[q].space } else { 0.0 }, lift: t.nodes[n].style.valign, atom: bits[q].atom })
+            row.bits.push(TextBit { node: n, text: bits[q].text.clone(), x, w: bits[q].w + if q + 1 < end && (bits[q + 1].node == n || t.nodes[bits[q + 1].node].up != t.nodes[n].up && t.nodes[n].style.under && t.nodes[bits[q + 1].node].style.under) { bits[q].space } else { 0.0 }, lift: t.nodes[n].style.valign, atom: bits[q].atom })
             x += bits[q].w + bits[q].space + if bits[q].space > 0.0 { extra } else { 0.0 }
         }
         y += row.h
