@@ -6,9 +6,10 @@ fn chalk_dice(i: u64, seed: u64) -> f64 { (std.hash.wymix(i * 0x9E37_79B9_7F4A_7
 /// The same from -1 to 1.
 fn chalk_swing(i: u64, seed: u64) -> f64 { chalk_dice(i, seed) * 2.0 - 1.0 }
 
-/// A point on a stroke. `u` and `v` are metres on the board, `s` the distance from where the stroke began, and `t` the second the chalk gets there.
+/// A point on a stroke. `u` and `v` are metres on the board, `s` the distance from where the stroke began, `t` the second the chalk gets there,
+/// and `wide` how much wider than the look says the line is here.
 @derive(Copy)
-pub struct ChalkPoint { pub u: f64, pub v: f64, pub s: f64, pub t: f64, pub start: bool }
+pub struct ChalkPoint { pub u: f64, pub v: f64, pub s: f64, pub t: f64, pub start: bool, pub wide: f64 = 1.0 }
 
 /// Strokes in the order they're made, each point with its moment. The same strokes can be drawn up to any moment.
 /// `unit` is the size of what's being drawn: the hand moves as fast as it would for writing that tall.
@@ -303,5 +304,15 @@ pub fn ChalkLines.pen(l: ChalkLines, t: f64) -> ChalkPen {
 pub fn ChalkLines.bounds(l: ChalkLines) -> [f64; 4] {
     let o: [f64; 4] = [1.0e18, 1.0e18, -1.0e18, -1.0e18]
     for p in l.at { o[0] = std.num.min(o[0], p.u); o[1] = std.num.min(o[1], p.v); o[2] = std.num.max(o[2], p.u); o[3] = std.num.max(o[3], p.v) }
+    o
+}
+
+/// The same strokes with every point somewhere else, at the same moment: a drawing that bends or turns.
+pub fn ChalkLines.moved(l: ChalkLines, f: (f64, f64) -> (f64, f64)) -> ChalkLines {
+    let o = ChalkLines.new(l.unit, l.seed)
+    for p in l.at {
+        let (u, v) = f(p.u, p.v)
+        o.at.push(ChalkPoint { u, v, ..p })
+    }
     o
 }

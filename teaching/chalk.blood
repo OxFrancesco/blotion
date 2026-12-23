@@ -252,7 +252,7 @@ fn ChalkMask.shape(mut m: ChalkMask, l: ChalkLines, c: ChalkView, half: f64, rea
         if q1 <= q0 { continue }
         let s0 = a.s + (b.s - a.s) * q0
         let s1 = a.s + (b.s - a.s) * q1
-        let r = half
+        let r = half * (a.wide + b.wide) / 2.0
         let force: f64 = 1.0
         if vary {
             let w = (s0 + s1) / 2.0 / half
@@ -260,7 +260,7 @@ fn ChalkMask.shape(mut m: ChalkMask, l: ChalkLines, c: ChalkView, half: f64, rea
             let slow = chalk_noise(m.tile.view_of(), (w * 0.021 + number * 5.1).to_f32(), (number * 1.9 + 60.5 + seed.to_f64()).to_f32()).to_f64()
             // Thicker where the stick lands, thinner and lighter as it goes.
             let land = std.f64.exp(0.0 - w * 0.55)
-            r = half * (0.97 + 0.10 * wave + 0.05 * slow + 0.20 * land)
+            r *= 0.97 + 0.10 * wave + 0.05 * slow + 0.20 * land
             force = 0.93 + 0.13 * wave + 0.12 * slow + 0.16 * land
         }
         // Long pieces are cut up, so a camera at an angle bends them right.
